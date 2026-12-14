@@ -257,6 +257,18 @@ class SettingsScreenState extends State<SettingsScreen> {
                   );
                 },
               ),
+              Consumer<NotificationProvider>(
+                builder: (context, provider, _) {
+                  return SwitchListTile(
+                    title: const Text('Hide silent notifications'),
+                    subtitle: const Text(
+                      'Hide notifications that make no sound or pop-up. They are kept and not dismissed, and show again when you turn this off.',
+                    ),
+                    value: provider.hideSilentNotifications,
+                    onChanged: provider.setHideSilentNotifications,
+                  );
+                },
+              ),
               const Divider(),
 
               // Notification Service Toggle
