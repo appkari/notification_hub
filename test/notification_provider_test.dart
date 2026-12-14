@@ -664,6 +664,7 @@ db.Notification _dbNotification({
     timestamp: DateTime.now(),
     isRemoved: false,
     hasContentIntent: false,
+    isSilent: false,
     channelId: channelId,
     channelName: channelName,
   );
