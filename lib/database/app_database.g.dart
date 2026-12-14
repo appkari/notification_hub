@@ -119,6 +119,21 @@ class $NotificationsTable extends Notifications
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _isSilentMeta = const VerificationMeta(
+    'isSilent',
+  );
+  @override
+  late final GeneratedColumn<bool> isSilent = GeneratedColumn<bool>(
+    'is_silent',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_silent" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   static const VerificationMeta _channelIdMeta = const VerificationMeta(
     'channelId',
   );
@@ -153,6 +168,7 @@ class $NotificationsTable extends Notifications
     isRemoved,
     key,
     hasContentIntent,
+    isSilent,
     channelId,
     channelName,
   ];
@@ -243,6 +259,12 @@ class $NotificationsTable extends Notifications
         ),
       );
     }
+    if (data.containsKey('is_silent')) {
+      context.handle(
+        _isSilentMeta,
+        isSilent.isAcceptableOrUnknown(data['is_silent']!, _isSilentMeta),
+      );
+    }
     if (data.containsKey('channel_id')) {
       context.handle(
         _channelIdMeta,
@@ -315,6 +337,11 @@ class $NotificationsTable extends Notifications
             DriftSqlType.bool,
             data['${effectivePrefix}has_content_intent'],
           )!,
+      isSilent:
+          attachedDatabase.typeMapping.read(
+            DriftSqlType.bool,
+            data['${effectivePrefix}is_silent'],
+          )!,
       channelId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}channel_id'],
@@ -343,6 +370,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   final bool isRemoved;
   final String? key;
   final bool hasContentIntent;
+  final bool isSilent;
   final String? channelId;
   final String? channelName;
   const Notification({
@@ -356,6 +384,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     required this.isRemoved,
     this.key,
     required this.hasContentIntent,
+    required this.isSilent,
     this.channelId,
     this.channelName,
   });
@@ -376,6 +405,7 @@ class Notification extends DataClass implements Insertable<Notification> {
       map['key'] = Variable<String>(key);
     }
     map['has_content_intent'] = Variable<bool>(hasContentIntent);
+    map['is_silent'] = Variable<bool>(isSilent);
     if (!nullToAbsent || channelId != null) {
       map['channel_id'] = Variable<String>(channelId);
     }
@@ -400,6 +430,7 @@ class Notification extends DataClass implements Insertable<Notification> {
       isRemoved: Value(isRemoved),
       key: key == null && nullToAbsent ? const Value.absent() : Value(key),
       hasContentIntent: Value(hasContentIntent),
+      isSilent: Value(isSilent),
       channelId:
           channelId == null && nullToAbsent
               ? const Value.absent()
@@ -427,6 +458,7 @@ class Notification extends DataClass implements Insertable<Notification> {
       isRemoved: serializer.fromJson<bool>(json['isRemoved']),
       key: serializer.fromJson<String?>(json['key']),
       hasContentIntent: serializer.fromJson<bool>(json['hasContentIntent']),
+      isSilent: serializer.fromJson<bool>(json['isSilent']),
       channelId: serializer.fromJson<String?>(json['channelId']),
       channelName: serializer.fromJson<String?>(json['channelName']),
     );
@@ -445,6 +477,7 @@ class Notification extends DataClass implements Insertable<Notification> {
       'isRemoved': serializer.toJson<bool>(isRemoved),
       'key': serializer.toJson<String?>(key),
       'hasContentIntent': serializer.toJson<bool>(hasContentIntent),
+      'isSilent': serializer.toJson<bool>(isSilent),
       'channelId': serializer.toJson<String?>(channelId),
       'channelName': serializer.toJson<String?>(channelName),
     };
@@ -461,6 +494,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     bool? isRemoved,
     Value<String?> key = const Value.absent(),
     bool? hasContentIntent,
+    bool? isSilent,
     Value<String?> channelId = const Value.absent(),
     Value<String?> channelName = const Value.absent(),
   }) => Notification(
@@ -474,6 +508,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     isRemoved: isRemoved ?? this.isRemoved,
     key: key.present ? key.value : this.key,
     hasContentIntent: hasContentIntent ?? this.hasContentIntent,
+    isSilent: isSilent ?? this.isSilent,
     channelId: channelId.present ? channelId.value : this.channelId,
     channelName: channelName.present ? channelName.value : this.channelName,
   );
@@ -493,6 +528,7 @@ class Notification extends DataClass implements Insertable<Notification> {
           data.hasContentIntent.present
               ? data.hasContentIntent.value
               : this.hasContentIntent,
+      isSilent: data.isSilent.present ? data.isSilent.value : this.isSilent,
       channelId: data.channelId.present ? data.channelId.value : this.channelId,
       channelName:
           data.channelName.present ? data.channelName.value : this.channelName,
@@ -512,6 +548,7 @@ class Notification extends DataClass implements Insertable<Notification> {
           ..write('isRemoved: $isRemoved, ')
           ..write('key: $key, ')
           ..write('hasContentIntent: $hasContentIntent, ')
+          ..write('isSilent: $isSilent, ')
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName')
           ..write(')'))
@@ -530,6 +567,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     isRemoved,
     key,
     hasContentIntent,
+    isSilent,
     channelId,
     channelName,
   );
@@ -547,6 +585,7 @@ class Notification extends DataClass implements Insertable<Notification> {
           other.isRemoved == this.isRemoved &&
           other.key == this.key &&
           other.hasContentIntent == this.hasContentIntent &&
+          other.isSilent == this.isSilent &&
           other.channelId == this.channelId &&
           other.channelName == this.channelName);
 }
@@ -562,6 +601,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
   final Value<bool> isRemoved;
   final Value<String?> key;
   final Value<bool> hasContentIntent;
+  final Value<bool> isSilent;
   final Value<String?> channelId;
   final Value<String?> channelName;
   final Value<int> rowid;
@@ -576,6 +616,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     this.isRemoved = const Value.absent(),
     this.key = const Value.absent(),
     this.hasContentIntent = const Value.absent(),
+    this.isSilent = const Value.absent(),
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -591,6 +632,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     this.isRemoved = const Value.absent(),
     this.key = const Value.absent(),
     this.hasContentIntent = const Value.absent(),
+    this.isSilent = const Value.absent(),
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -611,6 +653,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     Expression<bool>? isRemoved,
     Expression<String>? key,
     Expression<bool>? hasContentIntent,
+    Expression<bool>? isSilent,
     Expression<String>? channelId,
     Expression<String>? channelName,
     Expression<int>? rowid,
@@ -626,6 +669,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
       if (isRemoved != null) 'is_removed': isRemoved,
       if (key != null) 'key': key,
       if (hasContentIntent != null) 'has_content_intent': hasContentIntent,
+      if (isSilent != null) 'is_silent': isSilent,
       if (channelId != null) 'channel_id': channelId,
       if (channelName != null) 'channel_name': channelName,
       if (rowid != null) 'rowid': rowid,
@@ -643,6 +687,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     Value<bool>? isRemoved,
     Value<String?>? key,
     Value<bool>? hasContentIntent,
+    Value<bool>? isSilent,
     Value<String?>? channelId,
     Value<String?>? channelName,
     Value<int>? rowid,
@@ -658,6 +703,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
       isRemoved: isRemoved ?? this.isRemoved,
       key: key ?? this.key,
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
+      isSilent: isSilent ?? this.isSilent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
       rowid: rowid ?? this.rowid,
@@ -697,6 +743,9 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     if (hasContentIntent.present) {
       map['has_content_intent'] = Variable<bool>(hasContentIntent.value);
     }
+    if (isSilent.present) {
+      map['is_silent'] = Variable<bool>(isSilent.value);
+    }
     if (channelId.present) {
       map['channel_id'] = Variable<String>(channelId.value);
     }
@@ -722,6 +771,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
           ..write('isRemoved: $isRemoved, ')
           ..write('key: $key, ')
           ..write('hasContentIntent: $hasContentIntent, ')
+          ..write('isSilent: $isSilent, ')
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName, ')
           ..write('rowid: $rowid')
@@ -846,6 +896,21 @@ class $NotificationHistoryTable extends NotificationHistory
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _isSilentMeta = const VerificationMeta(
+    'isSilent',
+  );
+  @override
+  late final GeneratedColumn<bool> isSilent = GeneratedColumn<bool>(
+    'is_silent',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_silent" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   static const VerificationMeta _channelIdMeta = const VerificationMeta(
     'channelId',
   );
@@ -880,6 +945,7 @@ class $NotificationHistoryTable extends NotificationHistory
     isRemoved,
     key,
     hasContentIntent,
+    isSilent,
     channelId,
     channelName,
   ];
@@ -970,6 +1036,12 @@ class $NotificationHistoryTable extends NotificationHistory
         ),
       );
     }
+    if (data.containsKey('is_silent')) {
+      context.handle(
+        _isSilentMeta,
+        isSilent.isAcceptableOrUnknown(data['is_silent']!, _isSilentMeta),
+      );
+    }
     if (data.containsKey('channel_id')) {
       context.handle(
         _channelIdMeta,
@@ -1045,6 +1117,11 @@ class $NotificationHistoryTable extends NotificationHistory
             DriftSqlType.bool,
             data['${effectivePrefix}has_content_intent'],
           )!,
+      isSilent:
+          attachedDatabase.typeMapping.read(
+            DriftSqlType.bool,
+            data['${effectivePrefix}is_silent'],
+          )!,
       channelId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}channel_id'],
@@ -1074,6 +1151,7 @@ class NotificationHistoryData extends DataClass
   final bool isRemoved;
   final String? key;
   final bool hasContentIntent;
+  final bool isSilent;
   final String? channelId;
   final String? channelName;
   const NotificationHistoryData({
@@ -1087,6 +1165,7 @@ class NotificationHistoryData extends DataClass
     required this.isRemoved,
     this.key,
     required this.hasContentIntent,
+    required this.isSilent,
     this.channelId,
     this.channelName,
   });
@@ -1107,6 +1186,7 @@ class NotificationHistoryData extends DataClass
       map['key'] = Variable<String>(key);
     }
     map['has_content_intent'] = Variable<bool>(hasContentIntent);
+    map['is_silent'] = Variable<bool>(isSilent);
     if (!nullToAbsent || channelId != null) {
       map['channel_id'] = Variable<String>(channelId);
     }
@@ -1131,6 +1211,7 @@ class NotificationHistoryData extends DataClass
       isRemoved: Value(isRemoved),
       key: key == null && nullToAbsent ? const Value.absent() : Value(key),
       hasContentIntent: Value(hasContentIntent),
+      isSilent: Value(isSilent),
       channelId:
           channelId == null && nullToAbsent
               ? const Value.absent()
@@ -1158,6 +1239,7 @@ class NotificationHistoryData extends DataClass
       isRemoved: serializer.fromJson<bool>(json['isRemoved']),
       key: serializer.fromJson<String?>(json['key']),
       hasContentIntent: serializer.fromJson<bool>(json['hasContentIntent']),
+      isSilent: serializer.fromJson<bool>(json['isSilent']),
       channelId: serializer.fromJson<String?>(json['channelId']),
       channelName: serializer.fromJson<String?>(json['channelName']),
     );
@@ -1176,6 +1258,7 @@ class NotificationHistoryData extends DataClass
       'isRemoved': serializer.toJson<bool>(isRemoved),
       'key': serializer.toJson<String?>(key),
       'hasContentIntent': serializer.toJson<bool>(hasContentIntent),
+      'isSilent': serializer.toJson<bool>(isSilent),
       'channelId': serializer.toJson<String?>(channelId),
       'channelName': serializer.toJson<String?>(channelName),
     };
@@ -1192,6 +1275,7 @@ class NotificationHistoryData extends DataClass
     bool? isRemoved,
     Value<String?> key = const Value.absent(),
     bool? hasContentIntent,
+    bool? isSilent,
     Value<String?> channelId = const Value.absent(),
     Value<String?> channelName = const Value.absent(),
   }) => NotificationHistoryData(
@@ -1205,6 +1289,7 @@ class NotificationHistoryData extends DataClass
     isRemoved: isRemoved ?? this.isRemoved,
     key: key.present ? key.value : this.key,
     hasContentIntent: hasContentIntent ?? this.hasContentIntent,
+    isSilent: isSilent ?? this.isSilent,
     channelId: channelId.present ? channelId.value : this.channelId,
     channelName: channelName.present ? channelName.value : this.channelName,
   );
@@ -1224,6 +1309,7 @@ class NotificationHistoryData extends DataClass
           data.hasContentIntent.present
               ? data.hasContentIntent.value
               : this.hasContentIntent,
+      isSilent: data.isSilent.present ? data.isSilent.value : this.isSilent,
       channelId: data.channelId.present ? data.channelId.value : this.channelId,
       channelName:
           data.channelName.present ? data.channelName.value : this.channelName,
@@ -1243,6 +1329,7 @@ class NotificationHistoryData extends DataClass
           ..write('isRemoved: $isRemoved, ')
           ..write('key: $key, ')
           ..write('hasContentIntent: $hasContentIntent, ')
+          ..write('isSilent: $isSilent, ')
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName')
           ..write(')'))
@@ -1261,6 +1348,7 @@ class NotificationHistoryData extends DataClass
     isRemoved,
     key,
     hasContentIntent,
+    isSilent,
     channelId,
     channelName,
   );
@@ -1278,6 +1366,7 @@ class NotificationHistoryData extends DataClass
           other.isRemoved == this.isRemoved &&
           other.key == this.key &&
           other.hasContentIntent == this.hasContentIntent &&
+          other.isSilent == this.isSilent &&
           other.channelId == this.channelId &&
           other.channelName == this.channelName);
 }
@@ -1294,6 +1383,7 @@ class NotificationHistoryCompanion
   final Value<bool> isRemoved;
   final Value<String?> key;
   final Value<bool> hasContentIntent;
+  final Value<bool> isSilent;
   final Value<String?> channelId;
   final Value<String?> channelName;
   final Value<int> rowid;
@@ -1308,6 +1398,7 @@ class NotificationHistoryCompanion
     this.isRemoved = const Value.absent(),
     this.key = const Value.absent(),
     this.hasContentIntent = const Value.absent(),
+    this.isSilent = const Value.absent(),
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -1323,6 +1414,7 @@ class NotificationHistoryCompanion
     this.isRemoved = const Value.absent(),
     this.key = const Value.absent(),
     this.hasContentIntent = const Value.absent(),
+    this.isSilent = const Value.absent(),
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -1343,6 +1435,7 @@ class NotificationHistoryCompanion
     Expression<bool>? isRemoved,
     Expression<String>? key,
     Expression<bool>? hasContentIntent,
+    Expression<bool>? isSilent,
     Expression<String>? channelId,
     Expression<String>? channelName,
     Expression<int>? rowid,
@@ -1358,6 +1451,7 @@ class NotificationHistoryCompanion
       if (isRemoved != null) 'is_removed': isRemoved,
       if (key != null) 'key': key,
       if (hasContentIntent != null) 'has_content_intent': hasContentIntent,
+      if (isSilent != null) 'is_silent': isSilent,
       if (channelId != null) 'channel_id': channelId,
       if (channelName != null) 'channel_name': channelName,
       if (rowid != null) 'rowid': rowid,
@@ -1375,6 +1469,7 @@ class NotificationHistoryCompanion
     Value<bool>? isRemoved,
     Value<String?>? key,
     Value<bool>? hasContentIntent,
+    Value<bool>? isSilent,
     Value<String?>? channelId,
     Value<String?>? channelName,
     Value<int>? rowid,
@@ -1390,6 +1485,7 @@ class NotificationHistoryCompanion
       isRemoved: isRemoved ?? this.isRemoved,
       key: key ?? this.key,
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
+      isSilent: isSilent ?? this.isSilent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
       rowid: rowid ?? this.rowid,
@@ -1429,6 +1525,9 @@ class NotificationHistoryCompanion
     if (hasContentIntent.present) {
       map['has_content_intent'] = Variable<bool>(hasContentIntent.value);
     }
+    if (isSilent.present) {
+      map['is_silent'] = Variable<bool>(isSilent.value);
+    }
     if (channelId.present) {
       map['channel_id'] = Variable<String>(channelId.value);
     }
@@ -1454,6 +1553,7 @@ class NotificationHistoryCompanion
           ..write('isRemoved: $isRemoved, ')
           ..write('key: $key, ')
           ..write('hasContentIntent: $hasContentIntent, ')
+          ..write('isSilent: $isSilent, ')
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName, ')
           ..write('rowid: $rowid')
@@ -1490,6 +1590,7 @@ typedef $$NotificationsTableCreateCompanionBuilder =
       Value<bool> isRemoved,
       Value<String?> key,
       Value<bool> hasContentIntent,
+      Value<bool> isSilent,
       Value<String?> channelId,
       Value<String?> channelName,
       Value<int> rowid,
@@ -1506,6 +1607,7 @@ typedef $$NotificationsTableUpdateCompanionBuilder =
       Value<bool> isRemoved,
       Value<String?> key,
       Value<bool> hasContentIntent,
+      Value<bool> isSilent,
       Value<String?> channelId,
       Value<String?> channelName,
       Value<int> rowid,
@@ -1567,6 +1669,11 @@ class $$NotificationsTableFilterComposer
 
   ColumnFilters<bool> get hasContentIntent => $composableBuilder(
     column: $table.hasContentIntent,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isSilent => $composableBuilder(
+    column: $table.isSilent,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1640,6 +1747,11 @@ class $$NotificationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get isSilent => $composableBuilder(
+    column: $table.isSilent,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get channelId => $composableBuilder(
     column: $table.channelId,
     builder: (column) => ColumnOrderings(column),
@@ -1693,6 +1805,9 @@ class $$NotificationsTableAnnotationComposer
     column: $table.hasContentIntent,
     builder: (column) => column,
   );
+
+  GeneratedColumn<bool> get isSilent =>
+      $composableBuilder(column: $table.isSilent, builder: (column) => column);
 
   GeneratedColumn<String> get channelId =>
       $composableBuilder(column: $table.channelId, builder: (column) => column);
@@ -1748,6 +1863,7 @@ class $$NotificationsTableTableManager
                 Value<bool> isRemoved = const Value.absent(),
                 Value<String?> key = const Value.absent(),
                 Value<bool> hasContentIntent = const Value.absent(),
+                Value<bool> isSilent = const Value.absent(),
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -1762,6 +1878,7 @@ class $$NotificationsTableTableManager
                 isRemoved: isRemoved,
                 key: key,
                 hasContentIntent: hasContentIntent,
+                isSilent: isSilent,
                 channelId: channelId,
                 channelName: channelName,
                 rowid: rowid,
@@ -1778,6 +1895,7 @@ class $$NotificationsTableTableManager
                 Value<bool> isRemoved = const Value.absent(),
                 Value<String?> key = const Value.absent(),
                 Value<bool> hasContentIntent = const Value.absent(),
+                Value<bool> isSilent = const Value.absent(),
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -1792,6 +1910,7 @@ class $$NotificationsTableTableManager
                 isRemoved: isRemoved,
                 key: key,
                 hasContentIntent: hasContentIntent,
+                isSilent: isSilent,
                 channelId: channelId,
                 channelName: channelName,
                 rowid: rowid,
@@ -1840,6 +1959,7 @@ typedef $$NotificationHistoryTableCreateCompanionBuilder =
       Value<bool> isRemoved,
       Value<String?> key,
       Value<bool> hasContentIntent,
+      Value<bool> isSilent,
       Value<String?> channelId,
       Value<String?> channelName,
       Value<int> rowid,
@@ -1856,6 +1976,7 @@ typedef $$NotificationHistoryTableUpdateCompanionBuilder =
       Value<bool> isRemoved,
       Value<String?> key,
       Value<bool> hasContentIntent,
+      Value<bool> isSilent,
       Value<String?> channelId,
       Value<String?> channelName,
       Value<int> rowid,
@@ -1917,6 +2038,11 @@ class $$NotificationHistoryTableFilterComposer
 
   ColumnFilters<bool> get hasContentIntent => $composableBuilder(
     column: $table.hasContentIntent,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isSilent => $composableBuilder(
+    column: $table.isSilent,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1990,6 +2116,11 @@ class $$NotificationHistoryTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get isSilent => $composableBuilder(
+    column: $table.isSilent,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get channelId => $composableBuilder(
     column: $table.channelId,
     builder: (column) => ColumnOrderings(column),
@@ -2043,6 +2174,9 @@ class $$NotificationHistoryTableAnnotationComposer
     column: $table.hasContentIntent,
     builder: (column) => column,
   );
+
+  GeneratedColumn<bool> get isSilent =>
+      $composableBuilder(column: $table.isSilent, builder: (column) => column);
 
   GeneratedColumn<String> get channelId =>
       $composableBuilder(column: $table.channelId, builder: (column) => column);
@@ -2109,6 +2243,7 @@ class $$NotificationHistoryTableTableManager
                 Value<bool> isRemoved = const Value.absent(),
                 Value<String?> key = const Value.absent(),
                 Value<bool> hasContentIntent = const Value.absent(),
+                Value<bool> isSilent = const Value.absent(),
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -2123,6 +2258,7 @@ class $$NotificationHistoryTableTableManager
                 isRemoved: isRemoved,
                 key: key,
                 hasContentIntent: hasContentIntent,
+                isSilent: isSilent,
                 channelId: channelId,
                 channelName: channelName,
                 rowid: rowid,
@@ -2139,6 +2275,7 @@ class $$NotificationHistoryTableTableManager
                 Value<bool> isRemoved = const Value.absent(),
                 Value<String?> key = const Value.absent(),
                 Value<bool> hasContentIntent = const Value.absent(),
+                Value<bool> isSilent = const Value.absent(),
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -2153,6 +2290,7 @@ class $$NotificationHistoryTableTableManager
                 isRemoved: isRemoved,
                 key: key,
                 hasContentIntent: hasContentIntent,
+                isSilent: isSilent,
                 channelId: channelId,
                 channelName: channelName,
                 rowid: rowid,

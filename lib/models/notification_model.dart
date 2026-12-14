@@ -11,6 +11,7 @@ class AppNotification {
   final bool isRemoved;
   final String? key; // Android notification key for system tray removal
   final bool hasContentIntent; // Whether the notification has a specific action
+  final bool isSilent; // No sound or heads-up (importance LOW or below)
   final String? channelId;
   final String? channelName;
 
@@ -25,6 +26,7 @@ class AppNotification {
     this.isRemoved = false,
     this.key,
     this.hasContentIntent = false,
+    this.isSilent = false,
     this.channelId,
     this.channelName,
   });
@@ -43,6 +45,7 @@ class AppNotification {
       isRemoved: map['isRemoved'] ?? false,
       key: map['key'],
       hasContentIntent: map['hasContentIntent'] ?? false,
+      isSilent: map['isSilent'] ?? false,
       channelId: map['channelId']?.toString(),
       channelName: map['channelName']?.toString(),
     );
@@ -60,6 +63,7 @@ class AppNotification {
       'isRemoved': isRemoved,
       'key': key,
       'hasContentIntent': hasContentIntent,
+      'isSilent': isSilent,
       'channelId': channelId,
       'channelName': channelName,
     };
@@ -76,6 +80,7 @@ class AppNotification {
     bool? isRemoved,
     String? key,
     bool? hasContentIntent,
+    bool? isSilent,
     String? channelId,
     String? channelName,
   }) {
@@ -90,6 +95,7 @@ class AppNotification {
       isRemoved: isRemoved ?? this.isRemoved,
       key: key ?? this.key,
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
+      isSilent: isSilent ?? this.isSilent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
     );

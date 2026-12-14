@@ -153,6 +153,26 @@ class NotiHubNotificationService : NotificationListenerService() {
         }
     }
 
+    // A notification is silent when it makes no sound and no heads-up
+    // (importance LOW or below). The ranking holds the effective importance,
+    // including any per-channel override the user set in system settings.
+    private fun isSilent(sbn: StatusBarNotification): Boolean {
+        if (Build.VERSION.SDK_INT >= VERSION_CODES.N) {
+            try {
+                val ranking = Ranking()
+                if (currentRanking.getRanking(sbn.key, ranking)) {
+                    val importance = ranking.importance
+                    return importance != NotificationManager.IMPORTANCE_UNSPECIFIED &&
+                        importance <= NotificationManager.IMPORTANCE_LOW
+                }
+            } catch (e: Exception) {
+                Log.w("NotiHubService", "Could not read ranking for ${sbn.key}: ${e.message}")
+            }
+        }
+        @Suppress("DEPRECATION")
+        return sbn.notification.priority <= Notification.PRIORITY_LOW
+    }
+
     private fun forwardPostedNotification(sbn: StatusBarNotification) {
         val packageManager = applicationContext.packageManager
         val appName = try {
@@ -210,6 +230,7 @@ class NotiHubNotificationService : NotificationListenerService() {
             "key" to sbn.key,
             "iconData" to iconData,
             "hasContentIntent" to (contentIntent != null),
+            "isSilent" to isSilent(sbn),
             "channelId" to channelId,
             "channelName" to channelName
         )

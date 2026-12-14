@@ -44,6 +44,8 @@ class NotificationProvider with ChangeNotifier {
   List<AppNotification> _notifications = [];
   List<AppNotification> _notificationHistory = [];
   int _historyDays = 7;
+  static const _hideSilentKey = 'hideSilentNotifications';
+  bool _hideSilentNotifications = false;
   bool _isInitialized = false;
   StreamSubscription<AppNotification>? _subscription;
 
@@ -58,6 +60,22 @@ class NotificationProvider with ChangeNotifier {
   // Getters
   List<AppNotification> get notifications => _notifications;
   List<AppNotification> get notificationHistory => _notificationHistory;
+  bool get hideSilentNotifications => _hideSilentNotifications;
+
+  /// Active notifications currently shown in the app. Silent ones stay stored
+  /// (and in the system tray) while hidden; this only affects what is listed.
+  List<AppNotification> get _visibleNotifications =>
+      _notifications
+          .where(
+            (n) => !n.isRemoved && !(_hideSilentNotifications && n.isSilent),
+          )
+          .toList();
+
+  /// How many active silent notifications are hidden right now.
+  int get hiddenSilentCount =>
+      _hideSilentNotifications
+          ? _notifications.where((n) => !n.isRemoved && n.isSilent).length
+          : 0;
   bool get isListening => _notificationService.isListening;
   bool get isInitialized => _isInitialized;
   NotificationService get notificationService => _notificationService;
@@ -99,6 +117,7 @@ class NotificationProvider with ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _historyDays = prefs.getInt('historyDays') ?? 7;
+      _hideSilentNotifications = prefs.getBool(_hideSilentKey) ?? false;
       await _notificationService.initialize();
       final hasPermission = await _notificationService.isPermissionGranted();
       if (hasPermission) {
@@ -342,13 +361,43 @@ class NotificationProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setHideSilentNotifications(bool value) async {
+    if (_hideSilentNotifications == value) return;
+    _hideSilentNotifications = value;
+    _updatePersistentSummaryNotification();
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_hideSilentKey, value);
+    } catch (e) {
+      debugPrint('NotificationProvider: Failed to persist hide-silent: $e');
+    }
+  }
+
   // Clear all notifications, returns the cleared list for undo
   Future<List<AppNotification>> clearAllNotifications() async {
     debugPrint('NotificationProvider: Clearing all notifications...');
-    final cleared = List<AppNotification>.from(_notifications);
+    // Hidden silent notifications are not cleared: the user cannot see them.
+    final keepHidden = hiddenSilentCount > 0;
+    final cleared =
+        keepHidden
+            ? _visibleNotifications
+            : List<AppNotification>.from(_notifications);
 
     // Add all current notifications to history in the database
     await _archiveNotifications(cleared);
+
+    if (keepHidden) {
+      final clearedIds = <String>{for (final n in cleared) n.id};
+      for (final n in cleared) {
+        await _store.deleteNotification(n.id);
+        await _notificationService.removeNotificationFromSystemTray(n.key);
+      }
+      _notifications.removeWhere((n) => clearedIds.contains(n.id));
+      _updatePersistentSummaryNotification();
+      notifyListeners();
+      return cleared;
+    }
 
     // Clear all notifications from the database
     debugPrint(
@@ -562,8 +611,7 @@ class NotificationProvider with ChangeNotifier {
     final groupedNotifications = <String, List<AppNotification>>{};
     final startIndex = page * pageSize;
 
-    final paginatedNotifications = _notifications
-        .where((n) => !n.isRemoved)
+    final paginatedNotifications = _visibleNotifications
         .skip(startIndex)
         .take(pageSize);
 
@@ -789,6 +837,7 @@ class NotificationProvider with ChangeNotifier {
         isRemoved: Value(notification.isRemoved),
         key: Value(notification.key),
         hasContentIntent: Value(notification.hasContentIntent),
+        isSilent: Value(notification.isSilent),
         channelId: Value(notification.channelId),
         channelName: Value(notification.channelName),
       ),
@@ -832,6 +881,7 @@ class NotificationProvider with ChangeNotifier {
     isRemoved: n.isRemoved,
     key: n.key,
     hasContentIntent: n.hasContentIntent,
+    isSilent: n.isSilent,
     channelId: n.channelId,
     channelName: n.channelName,
   );
@@ -847,6 +897,7 @@ class NotificationProvider with ChangeNotifier {
         isRemoved: n.isRemoved,
         key: n.key,
         hasContentIntent: n.hasContentIntent,
+        isSilent: n.isSilent,
         channelId: n.channelId,
         channelName: n.channelName,
       );
@@ -864,6 +915,7 @@ class NotificationProvider with ChangeNotifier {
       isRemoved: Value(notification.isRemoved),
       key: Value(notification.key),
       hasContentIntent: Value(notification.hasContentIntent),
+      isSilent: Value(notification.isSilent),
       channelId: Value(notification.channelId),
       channelName: Value(notification.channelName),
     );
@@ -882,6 +934,7 @@ class NotificationProvider with ChangeNotifier {
       isRemoved: Value(notification.isRemoved),
       key: Value(notification.key),
       hasContentIntent: Value(notification.hasContentIntent),
+      isSilent: Value(notification.isSilent),
       channelId: Value(notification.channelId),
       channelName: Value(notification.channelName),
     );
@@ -933,11 +986,12 @@ class NotificationProvider with ChangeNotifier {
     if (!_enableSummaryNotificationUpdates) return;
     // Count unique apps with notifications
     final appSet = <String>{};
-    for (final n in _notifications) {
-      if (!n.isRemoved) appSet.add(n.packageName);
+    final visible = _visibleNotifications;
+    for (final n in visible) {
+      appSet.add(n.packageName);
     }
     final appCount = appSet.length;
-    final notifCount = _notifications.where((n) => !n.isRemoved).length;
+    final notifCount = visible.length;
     if (notifCount == 0) {
       _notificationService.cancelPersistentSummaryNotification();
       return;
