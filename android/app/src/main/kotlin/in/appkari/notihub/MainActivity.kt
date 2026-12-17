@@ -108,6 +108,14 @@ class MainActivity : FlutterActivity() {
                         result.error("NOTIFICATION_ERROR", e.message, null)
                     }
                 }
+                "getActiveNotifications" -> {
+                    val service = NotiHubNotificationService.instance
+                    if (service == null) {
+                        result.success(emptyList<Map<String, Any?>>())
+                    } else {
+                        result.success(service.activeNotificationsSnapshot())
+                    }
+                }
                 "clearAllNotifications" -> {
                     NotiHubNotificationService.clearAllNotifications()
                     result.success(null)

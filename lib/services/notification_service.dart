@@ -587,6 +587,25 @@ class NotificationService {
     }
   }
 
+  /// What is in the notification bar right now. Read-only: nothing is dismissed.
+  Future<List<TrayNotification>> getTrayNotifications() async {
+    try {
+      final raw = await _notificationChannel.invokeMethod<List<dynamic>>(
+        'getTrayNotifications',
+      );
+      return (raw ?? const [])
+          .whereType<Map<dynamic, dynamic>>()
+          .map(TrayNotification.fromMap)
+          .where((n) => n.key.isNotEmpty)
+          .toList();
+    } catch (e) {
+      debugPrint(
+        'NotificationService: Failed to read active notifications: $e',
+      );
+      return [];
+    }
+  }
+
   Future<void> removeNotificationFromSystemTray(String? key) async {
     if (key == null) return;
     try {

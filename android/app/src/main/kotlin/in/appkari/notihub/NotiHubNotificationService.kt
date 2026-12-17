@@ -173,6 +173,45 @@ class NotiHubNotificationService : NotificationListenerService() {
         return sbn.notification.priority <= Notification.PRIORITY_LOW
     }
 
+    // Snapshot of what is in the notification bar right now, so the app can
+    // list the silent ones. Does not touch the tray.
+    fun activeNotificationsSnapshot(): List<Map<String, Any?>> {
+        val active = try {
+            activeNotifications ?: emptyArray()
+        } catch (e: Exception) {
+            Log.w("NotiHubService", "Could not read active notifications: ${e.message}")
+            emptyArray()
+        }
+        val pm = applicationContext.packageManager
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return active.map { sbn ->
+            val appName = try {
+                pm.getApplicationLabel(pm.getApplicationInfo(sbn.packageName, 0)).toString()
+            } catch (e: Exception) {
+                sbn.packageName
+            }
+            val extras = sbn.notification.extras
+            val channelId = if (Build.VERSION.SDK_INT >= VERSION_CODES.O) sbn.notification.channelId else null
+            val channelName = if (Build.VERSION.SDK_INT >= VERSION_CODES.O && channelId != null) {
+                manager.getNotificationChannel(channelId)?.name?.toString()
+            } else {
+                null
+            }
+            mapOf(
+                "key" to sbn.key,
+                "id" to sbn.id,
+                "packageName" to sbn.packageName,
+                "appName" to appName,
+                "title" to (extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""),
+                "body" to (extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""),
+                "channelId" to channelId,
+                "channelName" to channelName,
+                "timestamp" to sbn.postTime,
+                "isSilent" to isSilent(sbn)
+            )
+        }
+    }
+
     private fun forwardPostedNotification(sbn: StatusBarNotification) {
         val packageManager = applicationContext.packageManager
         val appName = try {
@@ -230,7 +269,6 @@ class NotiHubNotificationService : NotificationListenerService() {
             "key" to sbn.key,
             "iconData" to iconData,
             "hasContentIntent" to (contentIntent != null),
-            "isSilent" to isSilent(sbn),
             "channelId" to channelId,
             "channelName" to channelName
         )

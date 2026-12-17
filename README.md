@@ -7,7 +7,7 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 - **Centralized Notification Management**: View all your notifications in one place
 - **App Grouping**: Notifications are neatly organized by app for better management
 - **Notification Filtering**: Exclude specific apps from notification capture with a simple long press
-- **Hide Silent Notifications**: Optionally hide notifications that make no sound or pop-up (Settings). They are kept, not dismissed, and reappear when you turn the option off
+- **Hide Silent Notifications**: A screen (speaker-off icon on the home screen, or Settings) lists the silent notifications currently in the notification bar. Tap one to hide it from the list. Hidden notifications are not dismissed and stay in the notification bar; tap again to show them
 - **Dashmon Integration**: View notification statistics and patterns with Dashmon integration
 - **Privacy Focused**: All data stays on your device with no cloud uploads
 
