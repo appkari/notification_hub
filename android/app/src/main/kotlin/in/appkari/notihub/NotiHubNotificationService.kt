@@ -153,28 +153,76 @@ class NotiHubNotificationService : NotificationListenerService() {
         }
     }
 
-    // A notification is silent when it makes no sound and no heads-up
-    // (importance LOW or below). The ranking holds the effective importance,
-    // including any per-channel override the user set in system settings.
-    private fun isSilent(sbn: StatusBarNotification): Boolean {
+    // Title and body with fallbacks. Many apps (for example ones that use
+    // big-text, inbox or messaging styles) leave EXTRA_TITLE / EXTRA_TEXT empty
+    // and put the content elsewhere. The usual fields are tried first, so
+    // notifications that already worked are unchanged.
+    private fun notificationTitle(n: Notification): String {
+        val extras = n.extras
+        val candidates = listOf(
+            extras?.getCharSequence(Notification.EXTRA_TITLE),
+            extras?.getCharSequence(Notification.EXTRA_TITLE_BIG),
+            extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE),
+            n.tickerText
+        )
+        return candidates.firstOrNull { !it.isNullOrBlank() }?.toString() ?: ""
+    }
+
+    private fun notificationText(n: Notification): String {
+        val extras = n.extras ?: return n.tickerText?.toString() ?: ""
+        extras.getCharSequence(Notification.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { return it.toString() }
+        extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.takeIf { it.isNotBlank() }?.let { return it.toString() }
+        extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.filter { !it.isNullOrBlank() }
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return it.joinToString("\n") }
+        try {
+            @Suppress("DEPRECATION")
+            val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            val last = messages?.lastOrNull() as? android.os.Bundle
+            last?.getCharSequence("text")?.takeIf { it.isNotBlank() }?.let { return it.toString() }
+        } catch (e: Exception) {
+            Log.w("NotiHubService", "Could not read messages: ${e.message}")
+        }
+        extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.takeIf { it.isNotBlank() }?.let { return it.toString() }
+        extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.takeIf { it.isNotBlank() }?.let { return it.toString() }
+        return n.tickerText?.toString() ?: ""
+    }
+
+    // Effective importance from the ranking, which includes any per-channel
+    // override the user set in system settings. Null when unknown.
+    private fun importanceOf(sbn: StatusBarNotification): Int? {
         if (Build.VERSION.SDK_INT >= VERSION_CODES.N) {
             try {
                 val ranking = Ranking()
                 if (currentRanking.getRanking(sbn.key, ranking)) {
-                    val importance = ranking.importance
-                    return importance != NotificationManager.IMPORTANCE_UNSPECIFIED &&
-                        importance <= NotificationManager.IMPORTANCE_LOW
+                    return ranking.importance
                 }
             } catch (e: Exception) {
                 Log.w("NotiHubService", "Could not read ranking for ${sbn.key}: ${e.message}")
             }
         }
+        return null
+    }
+
+    // Silent = no sound and no heads-up (importance LOW or below).
+    private fun isSilent(sbn: StatusBarNotification): Boolean {
+        val importance = importanceOf(sbn)
+        if (importance != null && importance != NotificationManager.IMPORTANCE_UNSPECIFIED) {
+            return importance <= NotificationManager.IMPORTANCE_LOW
+        }
         @Suppress("DEPRECATION")
         return sbn.notification.priority <= Notification.PRIORITY_LOW
     }
 
-    // Snapshot of what is in the notification bar right now, so the app can
-    // list the silent ones. Does not touch the tray.
+    // Android does not let a listener remove ongoing or foreground-service
+    // notifications.
+    private fun canRemove(sbn: StatusBarNotification): Boolean {
+        val blocked = Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE
+        return (sbn.notification.flags and blocked) == 0
+    }
+
+    // Snapshot of what is in the notification bar right now. Does not touch the tray.
     fun activeNotificationsSnapshot(): List<Map<String, Any?>> {
         val active = try {
             activeNotifications ?: emptyArray()
@@ -190,7 +238,6 @@ class NotiHubNotificationService : NotificationListenerService() {
             } catch (e: Exception) {
                 sbn.packageName
             }
-            val extras = sbn.notification.extras
             val channelId = if (Build.VERSION.SDK_INT >= VERSION_CODES.O) sbn.notification.channelId else null
             val channelName = if (Build.VERSION.SDK_INT >= VERSION_CODES.O && channelId != null) {
                 manager.getNotificationChannel(channelId)?.name?.toString()
@@ -202,14 +249,37 @@ class NotiHubNotificationService : NotificationListenerService() {
                 "id" to sbn.id,
                 "packageName" to sbn.packageName,
                 "appName" to appName,
-                "title" to (extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""),
-                "body" to (extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""),
+                "title" to notificationTitle(sbn.notification),
+                "body" to notificationText(sbn.notification),
                 "channelId" to channelId,
                 "channelName" to channelName,
                 "timestamp" to sbn.postTime,
-                "isSilent" to isSilent(sbn)
+                "importance" to importanceOf(sbn),
+                "isSilent" to isSilent(sbn),
+                "canRemove" to canRemove(sbn)
             )
         }
+    }
+
+    // Saves each notification into the app through the normal capture path
+    // (so title, body, icon and tap action are kept), then removes it from the
+    // notification bar. Returns the keys that were moved.
+    fun moveToApp(keys: List<String>): List<String> {
+        val wanted = keys.toSet()
+        val moved = mutableListOf<String>()
+        val active = try {
+            activeNotifications ?: emptyArray()
+        } catch (e: Exception) {
+            emptyArray()
+        }
+        for (sbn in active) {
+            if (sbn.key !in wanted || !canRemove(sbn)) continue
+            forwardPostedNotification(sbn)
+            programmaticallyRemovedKeys.add(sbn.key)
+            cancelNotification(sbn.key)
+            moved.add(sbn.key)
+        }
+        return moved
     }
 
     private fun forwardPostedNotification(sbn: StatusBarNotification) {
@@ -222,8 +292,8 @@ class NotiHubNotificationService : NotificationListenerService() {
         }
 
         val extras = sbn.notification.extras
-        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+        val title = notificationTitle(sbn.notification)
+        val text = notificationText(sbn.notification)
         val channelId = if (Build.VERSION.SDK_INT >= VERSION_CODES.O) {
             sbn.notification.channelId
         } else {
@@ -308,8 +378,8 @@ class NotiHubNotificationService : NotificationListenerService() {
             sbn.packageName
         }
         val extras = sbn.notification.extras
-        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+        val title = notificationTitle(sbn.notification)
+        val text = notificationText(sbn.notification)
         val channelId = if (Build.VERSION.SDK_INT >= VERSION_CODES.O) {
             sbn.notification.channelId
         } else {

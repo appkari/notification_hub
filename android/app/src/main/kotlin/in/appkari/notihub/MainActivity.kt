@@ -108,6 +108,11 @@ class MainActivity : FlutterActivity() {
                         result.error("NOTIFICATION_ERROR", e.message, null)
                     }
                 }
+                "moveActiveNotificationsToApp" -> {
+                    val keys = call.argument<List<String>>("keys") ?: emptyList()
+                    val service = NotiHubNotificationService.instance
+                    result.success(service?.moveToApp(keys) ?: emptyList<String>())
+                }
                 "getActiveNotifications" -> {
                     val service = NotiHubNotificationService.instance
                     if (service == null) {

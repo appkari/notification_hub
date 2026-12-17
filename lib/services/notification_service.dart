@@ -587,11 +587,16 @@ class NotificationService {
     }
   }
 
+  /// Channel method names. They must match the handlers in MainActivity.kt;
+  /// a test checks this.
+  static const String getActiveMethod = 'getActiveNotifications';
+  static const String moveActiveMethod = 'moveActiveNotificationsToApp';
+
   /// What is in the notification bar right now. Read-only: nothing is dismissed.
   Future<List<TrayNotification>> getTrayNotifications() async {
     try {
       final raw = await _notificationChannel.invokeMethod<List<dynamic>>(
-        'getTrayNotifications',
+        getActiveMethod,
       );
       return (raw ?? const [])
           .whereType<Map<dynamic, dynamic>>()
@@ -603,6 +608,25 @@ class NotificationService {
         'NotificationService: Failed to read active notifications: $e',
       );
       return [];
+    }
+  }
+
+  /// Saves these notifications in the app and removes them from the
+  /// notification bar. Returns the keys that were actually moved. Ongoing and
+  /// foreground-service notifications are skipped, because Android does not
+  /// let other apps remove them.
+  Future<Set<String>> moveActiveToApp(Iterable<String> keys) async {
+    final list = keys.toList();
+    if (list.isEmpty) return {};
+    try {
+      final moved = await _notificationChannel.invokeMethod<List<dynamic>>(
+        moveActiveMethod,
+        {'keys': list},
+      );
+      return (moved ?? const []).map((e) => e.toString()).toSet();
+    } catch (e) {
+      debugPrint('NotificationService: Failed to move notifications: $e');
+      return {};
     }
   }
 
