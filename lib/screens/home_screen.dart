@@ -32,7 +32,6 @@ import 'notification_history_screen.dart' show NotificationHistoryScreen;
 // Import the new widgets
 import '../widgets/home/permission_request_widget.dart';
 import '../widgets/home/notification_list_view.dart';
-
 // The following two imports are needed in the other files, not here anymore
 // import '../widgets/home/app_notification_card.dart';
 // import '../widgets/home/notification_item_widget.dart';
@@ -148,6 +147,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 },
               ),
               IconButton(
+                icon: const Icon(Icons.volume_off_outlined),
+                tooltip: 'Silent notifications',
+                onPressed: () {
+                  Navigator.pushNamed(context, '/silent');
+                },
+              ),
+              IconButton(
                 icon: const Icon(Icons.history),
                 tooltip: 'Notification History',
                 onPressed: () {
@@ -195,12 +201,12 @@ class _HomeScreenState extends State<HomeScreen> {
             }
 
             if (groupedNotifications.isEmpty) {
-              if (provider.hiddenSilentCount > 0) {
+              if (provider.hiddenCount > 0) {
                 return EmptyState(
-                  icon: Icons.volume_off,
-                  title: 'Only silent notifications',
+                  icon: Icons.visibility_off_outlined,
+                  title: 'Everything is hidden',
                   message:
-                      '${provider.hiddenSilentCount} silent notifications are hidden. Turn off "Hide silent notifications" in Settings to see them.',
+                      '${provider.hiddenCount} hidden notifications. Open Silent notifications to show them again.',
                 );
               }
               return const EmptyState(
