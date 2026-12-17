@@ -19,7 +19,6 @@ class Notifications extends Table {
   TextColumn get key => text().nullable()();
   BoolColumn get hasContentIntent =>
       boolean().withDefault(const Constant(false))();
-  BoolColumn get isSilent => boolean().withDefault(const Constant(false))();
   TextColumn get channelId => text().nullable()();
   TextColumn get channelName => text().nullable()();
 
@@ -39,7 +38,6 @@ class NotificationHistory extends Table {
   TextColumn get key => text().nullable()();
   BoolColumn get hasContentIntent =>
       boolean().withDefault(const Constant(false))();
-  BoolColumn get isSilent => boolean().withDefault(const Constant(false))();
   TextColumn get channelId => text().nullable()();
   TextColumn get channelName => text().nullable()();
 
@@ -52,7 +50,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -96,10 +94,6 @@ class AppDatabase extends _$AppDatabase {
             'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
           ),
         );
-      }
-      if (from < 6) {
-        await m.addColumn(notifications, notifications.isSilent);
-        await m.addColumn(notificationHistory, notificationHistory.isSilent);
       }
     },
   );
