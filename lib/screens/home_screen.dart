@@ -201,14 +201,6 @@ class _HomeScreenState extends State<HomeScreen> {
             }
 
             if (groupedNotifications.isEmpty) {
-              if (provider.hiddenCount > 0) {
-                return EmptyState(
-                  icon: Icons.visibility_off_outlined,
-                  title: 'Everything is hidden',
-                  message:
-                      '${provider.hiddenCount} hidden notifications. Open Silent notifications to show them again.',
-                );
-              }
               return const EmptyState(
                 icon: Icons.notifications_off,
                 title: 'No notifications yet',

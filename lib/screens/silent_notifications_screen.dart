@@ -8,9 +8,9 @@ import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../widgets/empty_state.dart' show EmptyState;
 
-/// Lists the silent notifications that are in the notification bar right now.
-/// Tapping one hides it from the Notification Hub list (or shows it again).
-/// Nothing is dismissed from the notification bar.
+/// Lists what is in the notification bar right now, silent ones first. Tapping
+/// a notification saves it in Notification Hub and removes it from the
+/// notification bar.
 class SilentNotificationsScreen extends StatefulWidget {
   const SilentNotificationsScreen({super.key});
 
@@ -21,6 +21,11 @@ class SilentNotificationsScreen extends StatefulWidget {
 
 class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
   List<TrayNotification>? _active;
+  Set<String> _excludedApps = {};
+  Set<String> _excludedChannels = {};
+
+  static bool _isOwn(TrayNotification n) =>
+      n.packageName.startsWith('in.appkari.notihub');
 
   @override
   void initState() {
@@ -31,8 +36,73 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
   Future<void> _load() async {
     final provider = Provider.of<NotificationProvider>(context, listen: false);
     final active = await provider.notificationService.getTrayNotifications();
+    final excludedApps = await provider.getExcludedApps();
+    final excludedChannels = await provider.getExcludedChannelKeys();
     if (!mounted) return;
-    setState(() => _active = active);
+    setState(() {
+      _active = active.where((n) => !_isOwn(n)).toList();
+      _excludedApps = excludedApps;
+      _excludedChannels = excludedChannels;
+    });
+  }
+
+  bool _isExcluded(NotificationProvider provider, TrayNotification n) {
+    if (_excludedApps.contains(n.packageName)) return true;
+    final channelId = n.channelId;
+    return channelId != null &&
+        _excludedChannels.contains(
+          provider.notificationService.excludedChannelKey(
+            n.packageName,
+            channelId,
+          ),
+        );
+  }
+
+  bool _canMove(NotificationProvider provider, TrayNotification n) =>
+      n.canRemove && !_isExcluded(provider, n);
+
+  Future<void> _move(
+    NotificationProvider provider,
+    List<TrayNotification> items,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final movable = items.where((n) => _canMove(provider, n)).toList();
+    if (movable.isEmpty) return;
+    final moved = await provider.notificationService.moveActiveToApp(
+      movable.map((n) => n.key),
+    );
+    if (!mounted) return;
+    setState(
+      () => _active = _active?.where((n) => !moved.contains(n.key)).toList(),
+    );
+    final skipped = movable.length - moved.length;
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            moved.isEmpty
+                ? 'Could not remove them from the notification bar'
+                : '${moved.length} removed from the notification bar and saved in Notification Hub'
+                    '${skipped > 0 ? ' ($skipped could not be moved)' : ''}',
+          ),
+        ),
+      );
+  }
+
+  Future<void> _openSettings(
+    NotificationProvider provider,
+    TrayNotification n,
+  ) async {
+    final channelId = n.channelId;
+    if (channelId != null) {
+      await provider.openChannelNotificationSettings(
+        packageName: n.packageName,
+        channelId: channelId,
+      );
+    } else {
+      await provider.openAppNotificationSettings(n.packageName);
+    }
   }
 
   @override
@@ -43,12 +113,11 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
         final silent =
             (active ?? const <TrayNotification>[])
                 .where((n) => n.isSilent)
-                .toList()
-              ..sort(
-                (a, b) =>
-                    a.appName.toLowerCase().compareTo(b.appName.toLowerCase()),
-              );
-        final keys = silent.map((n) => n.key).toList();
+                .toList();
+        final other =
+            (active ?? const <TrayNotification>[])
+                .where((n) => !n.isSilent)
+                .toList();
 
         return Scaffold(
           appBar: AppBar(
@@ -61,19 +130,11 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
               ),
               IconButton(
                 icon: const Icon(Icons.visibility_off_outlined),
-                tooltip: 'Hide all',
+                tooltip: 'Remove all silent from the notification bar',
                 onPressed:
-                    keys.isEmpty
-                        ? null
-                        : () => provider.setNotificationsHidden(keys, true),
-              ),
-              IconButton(
-                icon: const Icon(Icons.visibility_outlined),
-                tooltip: 'Show all',
-                onPressed:
-                    keys.isEmpty
-                        ? null
-                        : () => provider.setNotificationsHidden(keys, false),
+                    silent.any((n) => _canMove(provider, n))
+                        ? () => _move(provider, silent)
+                        : null,
               ),
             ],
           ),
@@ -89,66 +150,98 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                     'Turn on notification access to see what is in the notification bar.',
               );
             }
-            if (silent.isEmpty) {
-              return EmptyState(
-                icon: Icons.volume_up_outlined,
-                title: 'No silent notifications',
-                message:
-                    'None of the ${active.length} notifications in the notification bar are silent.',
+            if (active.isEmpty) {
+              return const EmptyState(
+                icon: Icons.notifications_none,
+                title: 'Nothing in the notification bar',
+                message: 'There are no notifications to show right now.',
               );
             }
             return RefreshIndicator(
               onRefresh: _load,
-              child: ListView.builder(
-                itemCount: silent.length + 1,
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                      child: Text(
-                        '${silent.length} of ${active.length} notifications in the notification bar are silent. '
-                        'Tap one to hide it here. It is not dismissed and stays in the notification bar.',
-                        style: Theme.of(context).textTheme.bodySmall,
+              child: ListView(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    child: Text(
+                      'Tap a notification to remove it from the notification bar. '
+                      'It is saved in Notification Hub, so you do not lose it.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  _header(context, 'Silent (${silent.length})'),
+                  if (silent.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
                       ),
-                    );
-                  }
-                  final n = silent[index - 1];
-                  final hidden = provider.isNotificationHidden(n.key);
-                  return ListTile(
-                    leading: _AppIcon(packageName: n.packageName),
-                    title: Text(
-                      n.title.isEmpty ? n.appName : n.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style:
-                          hidden
-                              ? TextStyle(
-                                color: Theme.of(context).disabledColor,
-                              )
-                              : null,
+                      child: Text(
+                        'None of the notifications in the notification bar are silent.',
+                      ),
                     ),
-                    subtitle: Text(
-                      [
-                        n.appName,
-                        if (n.channelName != null) n.channelName!,
-                        if (n.body.isNotEmpty) n.body,
-                      ].join(' - '),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: Icon(
-                      hidden ? Icons.visibility_off : Icons.visibility,
-                      color: hidden ? Theme.of(context).disabledColor : null,
-                    ),
-                    onTap:
-                        () => provider.setNotificationsHidden([n.key], !hidden),
-                  );
-                },
+                  for (final n in silent) _tile(provider, n),
+                  if (other.isNotEmpty) ...[
+                    _header(context, 'Not silent (${other.length})'),
+                    for (final n in other) _tile(provider, n),
+                  ],
+                ],
               ),
             );
           }(),
         );
       },
+    );
+  }
+
+  Widget _header(BuildContext context, String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+    child: Text(text, style: Theme.of(context).textTheme.titleSmall),
+  );
+
+  Widget _tile(NotificationProvider provider, TrayNotification n) {
+    final excluded = _isExcluded(provider, n);
+    final blocked = !n.canRemove;
+    final disabled = blocked || excluded;
+    final note =
+        blocked
+            ? 'Ongoing - Android does not let apps remove it. Tap for its notification settings.'
+            : excluded
+            ? 'This app is excluded in Manage Apps, so it would not be saved.'
+            : null;
+    final lines = <String>[
+      n.appName,
+      if (n.channelName != null) n.channelName!,
+      'Importance: ${n.importanceLabel}',
+    ].join(' - ');
+
+    return ListTile(
+      leading: _AppIcon(packageName: n.packageName),
+      title: Text(
+        n.title.isEmpty ? n.appName : n.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        [
+          if (n.body.isNotEmpty) n.body,
+          lines,
+          if (note != null) note,
+        ].join('\n'),
+        maxLines: 4,
+        overflow: TextOverflow.ellipsis,
+      ),
+      isThreeLine: true,
+      trailing: Icon(
+        blocked ? Icons.settings_outlined : Icons.visibility_off_outlined,
+        color: disabled && !blocked ? Theme.of(context).disabledColor : null,
+      ),
+      onTap:
+          blocked
+              ? () => _openSettings(provider, n)
+              : excluded
+              ? null
+              : () => _move(provider, [n]),
     );
   }
 }
