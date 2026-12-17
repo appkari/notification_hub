@@ -60,32 +60,48 @@ void main() {
   group('silent notifications screen', () {
     const channel = MethodChannel('notification_capture');
     final calls = <MethodCall>[];
+    var nativeState = 'ok';
 
     void mockNative(WidgetTester tester) {
       calls.clear();
+      nativeState = 'ok';
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         call,
       ) async {
         calls.add(call);
         switch (call.method) {
           case NotificationService.getActiveMethod:
-            return [
-              _tray('quiet-key', 'com.quiet', 'Quiet title', silent: true),
-              _tray('loud-key', 'com.loud', 'Loud title', silent: false),
-              _tray(
-                'ongoing-key',
-                'com.ongoing',
-                'Ongoing title',
-                silent: true,
-                canRemove: false,
-              ),
-              _tray(
-                'excluded-key',
-                'com.whatsapp',
-                'Excluded title',
-                silent: true,
-              ),
-            ];
+            if (nativeState == 'disconnected') {
+              return {
+                'connected': false,
+                'error': 'The notification listener is not connected yet',
+                'items': <Object?>[],
+              };
+            }
+            if (nativeState == 'throws') {
+              throw PlatformException(code: 'X', message: 'boom');
+            }
+            return {
+              'connected': true,
+              'error': null,
+              'items': [
+                _tray('quiet-key', 'com.quiet', 'Quiet title', silent: true),
+                _tray('loud-key', 'com.loud', 'Loud title', silent: false),
+                _tray(
+                  'ongoing-key',
+                  'com.ongoing',
+                  'Ongoing title',
+                  silent: true,
+                  canRemove: false,
+                ),
+                _tray(
+                  'excluded-key',
+                  'com.whatsapp',
+                  'Excluded title',
+                  silent: true,
+                ),
+              ],
+            };
           case NotificationService.moveActiveMethod:
             return List<String>.from((call.arguments as Map)['keys'] as List);
         }
@@ -122,12 +138,48 @@ void main() {
     ) async {
       await pumpScreen(tester);
 
+      expect(find.textContaining('Read 4 notifications'), findsOneWidget);
       expect(find.text('Silent (3)'), findsOneWidget);
       expect(find.text('Not silent (1)'), findsOneWidget);
       expect(find.text('Quiet title'), findsOneWidget);
       expect(find.text('Loud title'), findsOneWidget);
       expect(find.textContaining('Importance: Low'), findsWidgets);
       expect(find.textContaining('Importance: Default'), findsOneWidget);
+    });
+
+    testWidgets('says so when the listener is not connected', (tester) async {
+      mockNative(tester);
+      nativeState = 'disconnected';
+      final provider = _ListeningProvider();
+      addTearDown(provider.dispose);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: SilentNotificationsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Cannot read the notification bar'), findsOneWidget);
+      expect(find.textContaining('not connected yet'), findsOneWidget);
+      expect(find.text('Nothing in the notification bar'), findsNothing);
+    });
+
+    testWidgets('says so when the native call fails', (tester) async {
+      mockNative(tester);
+      nativeState = 'throws';
+      final provider = _ListeningProvider();
+      addTearDown(provider.dispose);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: SilentNotificationsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Cannot read the notification bar'), findsOneWidget);
+      expect(find.textContaining('boom'), findsOneWidget);
     });
 
     testWidgets('tapping a notification moves it out of the bar', (
