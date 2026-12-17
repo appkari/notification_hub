@@ -105,6 +105,9 @@ class TrayNotification {
     required this.title,
     required this.body,
     required this.isSilent,
+    required this.canRemove,
+    this.importance,
+    this.channelId,
     this.channelName,
   });
 
@@ -113,8 +116,37 @@ class TrayNotification {
   final String appName;
   final String title;
   final String body;
+
+  /// No sound and no pop-up (importance LOW or below).
   final bool isSilent;
+
+  /// False for ongoing and foreground-service notifications, which Android
+  /// does not let other apps remove.
+  final bool canRemove;
+
+  /// Android importance level, if known (1 = min, 2 = low, 3 = default ...).
+  final int? importance;
+  final String? channelId;
   final String? channelName;
+
+  String get importanceLabel {
+    switch (importance) {
+      case 0:
+        return 'Blocked';
+      case 1:
+        return 'Min';
+      case 2:
+        return 'Low';
+      case 3:
+        return 'Default';
+      case 4:
+        return 'High';
+      case 5:
+        return 'Max';
+      default:
+        return 'Unknown';
+    }
+  }
 
   factory TrayNotification.fromMap(Map<dynamic, dynamic> map) {
     return TrayNotification(
@@ -124,6 +156,9 @@ class TrayNotification {
       title: map['title']?.toString() ?? '',
       body: map['body']?.toString() ?? '',
       isSilent: map['isSilent'] == true,
+      canRemove: map['canRemove'] != false,
+      importance: map['importance'] is int ? map['importance'] as int : null,
+      channelId: map['channelId']?.toString(),
       channelName: map['channelName']?.toString(),
     );
   }

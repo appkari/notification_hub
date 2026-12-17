@@ -407,7 +407,7 @@ class SettingsScreenState extends State<SettingsScreen> {
               ListTile(
                 title: const Text('Silent notifications'),
                 subtitle: const Text(
-                  'Choose which silent notifications to hide from the list',
+                  'Move silent notifications out of the notification bar',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/silent'),
