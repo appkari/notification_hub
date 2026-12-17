@@ -116,9 +116,24 @@ class MainActivity : FlutterActivity() {
                 "getActiveNotifications" -> {
                     val service = NotiHubNotificationService.instance
                     if (service == null) {
-                        result.success(emptyList<Map<String, Any?>>())
+                        // The listener is not running: ask Android to reconnect it
+                        // so a later refresh works.
+                        try {
+                            android.service.notification.NotificationListenerService.requestRebind(
+                                android.content.ComponentName(this, NotiHubNotificationService::class.java)
+                            )
+                        } catch (e: Exception) {
+                            Log.w("MainActivity", "requestRebind failed: ${e.message}")
+                        }
+                        result.success(
+                            mapOf(
+                                "connected" to false,
+                                "error" to "The notification listener service is not running",
+                                "items" to emptyList<Map<String, Any?>>()
+                            )
+                        )
                     } else {
-                        result.success(service.activeNotificationsSnapshot())
+                        result.success(service.activeNotificationsResult())
                     }
                 }
                 "clearAllNotifications" -> {

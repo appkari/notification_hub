@@ -164,6 +164,39 @@ class TrayNotification {
   }
 }
 
+/// What the native side reports about the notification bar.
+class TraySnapshot {
+  const TraySnapshot({
+    required this.items,
+    required this.connected,
+    this.error,
+  });
+
+  final List<TrayNotification> items;
+
+  /// False when the notification listener is not connected, so the list is
+  /// not a real "nothing is there".
+  final bool connected;
+  final String? error;
+
+  factory TraySnapshot.failed(String error) =>
+      TraySnapshot(items: const [], connected: false, error: error);
+
+  factory TraySnapshot.fromMap(Map<dynamic, dynamic> map) {
+    final raw = map['items'];
+    return TraySnapshot(
+      items:
+          (raw is List ? raw : const [])
+              .whereType<Map<dynamic, dynamic>>()
+              .map(TrayNotification.fromMap)
+              .where((n) => n.key.isNotEmpty)
+              .toList(),
+      connected: map['connected'] != false,
+      error: map['error']?.toString(),
+    );
+  }
+}
+
 class NotificationChannelInfo {
   const NotificationChannelInfo({
     required this.packageName,
