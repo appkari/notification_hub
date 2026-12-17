@@ -3,7 +3,7 @@ import 'dart:typed_data' show Uint8List;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart' show Consumer, Provider;
 
-import '../models/notification_model.dart' show TrayNotification;
+import '../models/notification_model.dart' show TrayNotification, TraySnapshot;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../widgets/empty_state.dart' show EmptyState;
@@ -21,6 +21,7 @@ class SilentNotificationsScreen extends StatefulWidget {
 
 class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
   List<TrayNotification>? _active;
+  TraySnapshot? _snapshot;
   Set<String> _excludedApps = {};
   Set<String> _excludedChannels = {};
 
@@ -35,12 +36,13 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
 
   Future<void> _load() async {
     final provider = Provider.of<NotificationProvider>(context, listen: false);
-    final active = await provider.notificationService.getTrayNotifications();
+    final snapshot = await provider.notificationService.getTraySnapshot();
     final excludedApps = await provider.getExcludedApps();
     final excludedChannels = await provider.getExcludedChannelKeys();
     if (!mounted) return;
     setState(() {
-      _active = active.where((n) => !_isOwn(n)).toList();
+      _snapshot = snapshot;
+      _active = snapshot.items.where((n) => !_isOwn(n)).toList();
       _excludedApps = excludedApps;
       _excludedChannels = excludedChannels;
     });
@@ -150,6 +152,16 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                     'Turn on notification access to see what is in the notification bar.',
               );
             }
+            final snapshot = _snapshot;
+            if (snapshot != null && !snapshot.connected) {
+              return EmptyState(
+                icon: Icons.error_outline,
+                title: 'Cannot read the notification bar',
+                message:
+                    '${snapshot.error ?? 'Unknown error'}\n\n'
+                    'Tap refresh. If it keeps failing, turn notification access off and on again for this app in system settings.',
+              );
+            }
             if (active.isEmpty) {
               return const EmptyState(
                 icon: Icons.notifications_none,
@@ -164,7 +176,9 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                     child: Text(
-                      'Tap a notification to remove it from the notification bar. '
+                      'Read ${active.length} notifications from the notification bar: '
+                      '${silent.length} silent, ${other.length} not silent. '
+                      'Tap one to remove it from the notification bar. '
                       'It is saved in Notification Hub, so you do not lose it.',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),

@@ -593,21 +593,17 @@ class NotificationService {
   static const String moveActiveMethod = 'moveActiveNotificationsToApp';
 
   /// What is in the notification bar right now. Read-only: nothing is dismissed.
-  Future<List<TrayNotification>> getTrayNotifications() async {
+  Future<TraySnapshot> getTraySnapshot() async {
     try {
-      final raw = await _notificationChannel.invokeMethod<List<dynamic>>(
-        getActiveMethod,
-      );
-      return (raw ?? const [])
-          .whereType<Map<dynamic, dynamic>>()
-          .map(TrayNotification.fromMap)
-          .where((n) => n.key.isNotEmpty)
-          .toList();
+      final raw = await _notificationChannel
+          .invokeMethod<Map<dynamic, dynamic>>(getActiveMethod);
+      if (raw == null) return TraySnapshot.failed('No answer from Android');
+      return TraySnapshot.fromMap(raw);
     } catch (e) {
       debugPrint(
         'NotificationService: Failed to read active notifications: $e',
       );
-      return [];
+      return TraySnapshot.failed(e.toString());
     }
   }
 

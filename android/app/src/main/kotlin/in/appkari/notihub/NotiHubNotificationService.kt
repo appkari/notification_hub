@@ -223,13 +223,28 @@ class NotiHubNotificationService : NotificationListenerService() {
     }
 
     // Snapshot of what is in the notification bar right now. Does not touch the tray.
-    fun activeNotificationsSnapshot(): List<Map<String, Any?>> {
+    fun activeNotificationsResult(): Map<String, Any?> {
         val active = try {
-            activeNotifications ?: emptyArray()
+            activeNotifications
         } catch (e: Exception) {
             Log.w("NotiHubService", "Could not read active notifications: ${e.message}")
-            emptyArray()
+            return mapOf(
+                "connected" to false,
+                "error" to (e.message ?: e.javaClass.simpleName),
+                "items" to emptyList<Map<String, Any?>>()
+            )
         }
+        if (active == null) {
+            return mapOf(
+                "connected" to false,
+                "error" to "The notification listener is not connected yet",
+                "items" to emptyList<Map<String, Any?>>()
+            )
+        }
+        return mapOf("connected" to true, "error" to null, "items" to snapshotOf(active))
+    }
+
+    private fun snapshotOf(active: Array<StatusBarNotification>): List<Map<String, Any?>> {
         val pm = applicationContext.packageManager
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         return active.map { sbn ->
