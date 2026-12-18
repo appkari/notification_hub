@@ -49,6 +49,11 @@ jobs:
           USER_FRACTION: ${{ inputs.user_fraction }}
         run: |
           set -euo pipefail
+          # The secret may hold the raw JSON key or a base64 copy of it.
+          if [[ "${GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS:0:1}" != "{" ]]; then
+            GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS="$(printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS" | base64 -d)"
+            export GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS
+          fi
           args=(
             --package-name in.appkari.notihub
             --source-track "$SOURCE_TRACK"
