@@ -41,7 +41,7 @@ jobs:
 
       - name: Promote release
         env:
-          GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT }}
           SOURCE_TRACK: ${{ inputs.source_track }}
           TARGET_TRACK: ${{ inputs.target_track }}
           VERSION_CODE: ${{ inputs.version_code }}
