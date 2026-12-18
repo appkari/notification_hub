@@ -143,24 +143,24 @@ void main() {
             .where((c) => c.method == NotificationService.moveActiveMethod)
             .toList();
 
-    testWidgets('lists silent first, then the rest, with importance', (
-      tester,
-    ) async {
-      await pumpScreen(tester);
+    testWidgets(
+      'lists not silent, then silent, then ongoing, with importance',
+      (tester) async {
+        await pumpScreen(tester);
 
-      expect(find.textContaining('Read 4 notifications'), findsOneWidget);
-      expect(find.text('Silent (2)'), findsOneWidget);
-      expect(find.text('Not silent (1)'), findsOneWidget);
-      expect(find.text('Ongoing (1)'), findsOneWidget);
-      expect(
-        tester.getTopLeft(find.text('Ongoing title')).dy,
-        greaterThan(tester.getTopLeft(find.text('Loud title')).dy),
-      );
-      expect(find.text('Quiet title'), findsOneWidget);
-      expect(find.text('Loud title'), findsOneWidget);
-      expect(find.textContaining('Importance: Low'), findsWidgets);
-      expect(find.textContaining('Importance: Default'), findsOneWidget);
-    });
+        expect(find.textContaining('Read 4 notifications'), findsOneWidget);
+        expect(find.text('Silent (2)'), findsOneWidget);
+        expect(find.text('Not silent (1)'), findsOneWidget);
+        expect(find.text('Ongoing (1)'), findsOneWidget);
+        double top(String text) => tester.getTopLeft(find.text(text)).dy;
+        expect(top('Quiet title'), greaterThan(top('Loud title')));
+        expect(top('Ongoing title'), greaterThan(top('Quiet title')));
+        expect(find.text('Quiet title'), findsOneWidget);
+        expect(find.text('Loud title'), findsOneWidget);
+        expect(find.textContaining('Importance: Low'), findsWidgets);
+        expect(find.textContaining('Importance: Default'), findsOneWidget);
+      },
+    );
 
     testWidgets('says so when the listener is not connected', (tester) async {
       mockNative(tester);
