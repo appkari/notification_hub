@@ -1,8 +1,10 @@
 import 'dart:async' show StreamSubscription, Timer;
 import 'dart:ui' show AppLifecycleState;
+
 import 'package:flutter/foundation.dart'
     show ChangeNotifier, debugPrint, visibleForTesting;
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
+
 import '../models/notification_model.dart'
     show AppNotification, NotificationChannelInfo;
 import '../services/notification_service.dart' show NotificationService;
@@ -15,6 +17,7 @@ import '../database/app_database.dart'
         NotificationHistoryCompanion;
 import '../services/notification_store.dart'
     show DriftNotificationStore, NotificationStore;
+
 import 'package:shared_preferences/shared_preferences.dart'
     show SharedPreferences;
 import 'package:drift/drift.dart' show Value;
