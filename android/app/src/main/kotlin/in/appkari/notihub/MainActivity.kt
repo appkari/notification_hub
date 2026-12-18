@@ -91,6 +91,12 @@ class MainActivity : FlutterActivity() {
                     NotiHubKeepaliveService.start(this)
                     result.success(true)
                 }
+                "updateSummary" -> {
+                    val count = call.argument<Int>("count") ?: 0
+                    val packages = call.argument<List<String>>("packages") ?: emptyList()
+                    NotiHubKeepaliveService.updateSummary(this, count, packages)
+                    result.success(true)
+                }
                 "stopListening" -> {
                     NotiHubNotificationService.isListening = false
                     NotiHubKeepaliveService.setListeningEnabled(this, false)
