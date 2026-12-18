@@ -1,46 +1,12 @@
-import 'package:flutter/material.dart'
-    show
-        AppBar,
-        BorderRadius,
-        BoxDecoration,
-        BuildContext,
-        Card,
-        Center,
-        CircleAvatar,
-        Colors,
-        Column,
-        Container,
-        CrossAxisAlignment,
-        EdgeInsets,
-        Expanded,
-        FontWeight,
-        ListTile,
-        ListView,
-        MainAxisAlignment,
-        MemoryImage,
-        Padding,
-        Radius,
-        Row,
-        Scaffold,
-        SingleTickerProviderStateMixin,
-        SizedBox,
-        State,
-        StatefulWidget,
-        Tab,
-        TabBar,
-        TabBarView,
-        TabController,
-        Text,
-        TextStyle,
-        Theme,
-        Widget;
-import 'package:provider/provider.dart' show Consumer; // Already uses show
-import 'package:intl/intl.dart' show DateFormat; // Already uses show
-import 'dart:convert' show base64Decode; // Already uses show
-import '../providers/notification_provider.dart'
-    show NotificationProvider; // Already uses show
-import '../models/notification_model.dart'
-    show AppNotification; // Already uses show
+import 'dart:convert' show base64Decode;
+
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show DateFormat;
+import 'package:provider/provider.dart' show Consumer;
+
+import '../models/notification_model.dart' show AppNotification;
+import '../providers/notification_provider.dart' show NotificationProvider;
+import '../theme/app_theme.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -85,8 +51,11 @@ class _DashboardScreenState extends State<DashboardScreen>
               provider.notifications.where((n) => !n.isRemoved).toList();
 
           if (notifications.isEmpty) {
-            return const Center(
-              child: Text('No notification data available to analyze'),
+            return Center(
+              child: Text(
+                'No notification data available to analyze',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             );
           }
 
@@ -145,26 +114,20 @@ class _DashboardScreenState extends State<DashboardScreen>
     final avgPerDay =
         days > 0 ? (totalNotifications / days).toStringAsFixed(1) : 'N/A';
 
-    return Padding(
-      padding: const EdgeInsets.all(16.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Notification Summary',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 24),
-          _buildStatCard('Total Notifications', totalNotifications.toString()),
-          _buildStatCard('Apps', appSet.length.toString()),
-          _buildStatCard('Today', todayCount.toString()),
-          _buildStatCard(
-            'Most Active App',
-            '$mostActiveApp ($mostActiveCount)',
-          ),
-          _buildStatCard('Average Daily', avgPerDay),
-        ],
-      ),
+    return ListView(
+      padding: const EdgeInsets.all(AppSpace.m),
+      children: [
+        Text(
+          'Notification Summary',
+          style: Theme.of(context).textTheme.headlineSmall,
+        ),
+        const SizedBox(height: AppSpace.m),
+        _buildStatRow('Total Notifications', totalNotifications.toString()),
+        _buildStatRow('Apps', appSet.length.toString()),
+        _buildStatRow('Today', todayCount.toString()),
+        _buildStatRow('Most Active App', '$mostActiveApp ($mostActiveCount)'),
+        _buildStatRow('Average Daily', avgPerDay),
+      ],
     );
   }
 
@@ -189,8 +152,9 @@ class _DashboardScreenState extends State<DashboardScreen>
         appCounts.keys.toList()
           ..sort((a, b) => appCounts[b]!.compareTo(appCounts[a]!));
 
-    return ListView.builder(
+    return ListView.separated(
       itemCount: apps.length,
+      separatorBuilder: (_, _) => const Divider(),
       itemBuilder: (context, index) {
         final app = apps[index];
         final count = appCounts[app]!;
@@ -208,49 +172,42 @@ class _DashboardScreenState extends State<DashboardScreen>
           }
         }
 
-        // Prepare the avatar widget
-        Widget avatarWidget;
+        final scheme = Theme.of(context).colorScheme;
+        final textTheme = Theme.of(context).textTheme;
+        Widget avatarWidget = Container(
+          width: 40,
+          height: 40,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            app.isEmpty ? '?' : app.characters.first.toUpperCase(),
+            style: textTheme.titleSmall,
+          ),
+        );
         if (iconData != null) {
           try {
-            final iconBytes = base64Decode(iconData);
-            avatarWidget = CircleAvatar(
-              backgroundImage: MemoryImage(iconBytes),
-              backgroundColor: Colors.transparent,
+            avatarWidget = ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.memory(
+                base64Decode(iconData),
+                width: 40,
+                height: 40,
+                gaplessPlayback: true,
+              ),
             );
           } catch (e) {
-            avatarWidget = CircleAvatar(
-              backgroundColor: Theme.of(context).primaryColor,
-              child: Text(app[0].toUpperCase()),
-            );
+            // Keep the letter avatar.
           }
-        } else {
-          avatarWidget = CircleAvatar(
-            backgroundColor: Theme.of(context).primaryColor,
-            child: Text(app[0].toUpperCase()),
-          );
         }
 
-        return Card(
-          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: ListTile(
-            leading: avatarWidget,
-            title: Text(app),
-            subtitle: Text('Last notification: $timeAgo'),
-            trailing: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Theme.of(context).primaryColor.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Text(
-                count.toString(),
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: Theme.of(context).primaryColor,
-                ),
-              ),
-            ),
-          ),
+        return ListTile(
+          leading: avatarWidget,
+          title: Text(app, style: textTheme.titleSmall),
+          subtitle: Text('Last notification: $timeAgo'),
+          trailing: Text(count.toString(), style: textTheme.titleLarge),
         );
       },
     );
@@ -280,37 +237,28 @@ class _DashboardScreenState extends State<DashboardScreen>
         final dateKey = sortedDates[index];
         final dayNotifications = groupedByDay[dateKey]!;
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Text(
-                dateKey,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpace.m,
+            AppSpace.m,
+            AppSpace.m,
+            AppSpace.s,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(dateKey, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: AppSpace.xs),
+              Text(
+                'Total: ${dayNotifications.length} notifications',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-            ),
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Theme.of(context).primaryColor.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Total: ${dayNotifications.length} notifications'),
-                  const SizedBox(height: 8),
-                  _buildTimeDistributionChart(dayNotifications),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
+              const SizedBox(height: AppSpace.s),
+              _buildTimeDistributionChart(dayNotifications),
+              const SizedBox(height: AppSpace.s),
+              const Divider(),
+            ],
+          ),
         );
       },
     );
@@ -342,17 +290,17 @@ class _DashboardScreenState extends State<DashboardScreen>
                 Container(
                   height: height,
                   decoration: BoxDecoration(
-                    color: Theme.of(context).primaryColor,
+                    color: Theme.of(context).colorScheme.primary,
                     borderRadius: const BorderRadius.only(
-                      topLeft: Radius.circular(4),
-                      topRight: Radius.circular(4),
+                      topLeft: Radius.circular(AppRadius.sm),
+                      topRight: Radius.circular(AppRadius.sm),
                     ),
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   hour.toString().padLeft(2, '0'),
-                  style: const TextStyle(fontSize: 10),
+                  style: Theme.of(context).textTheme.labelSmall,
                 ),
               ],
             ),
@@ -362,22 +310,30 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
-  Widget _buildStatCard(String label, String value) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 16),
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(label, style: const TextStyle(fontSize: 16)),
-            Text(
-              value,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-          ],
+  Widget _buildStatRow(String label, String value) {
+    final textTheme = Theme.of(context).textTheme;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: AppSpace.m),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Text(label, style: textTheme.bodyMedium),
+              Flexible(
+                child: Text(
+                  value,
+                  style: textTheme.titleLarge,
+                  textAlign: TextAlign.end,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
+        const Divider(),
+      ],
     );
   }
 

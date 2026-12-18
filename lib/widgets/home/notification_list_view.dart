@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/notification_provider.dart';
+import '../../theme/app_theme.dart' show AppSpace;
 import 'app_notification_card.dart';
 import 'notification_bar_view.dart';
 
@@ -40,7 +41,7 @@ class _NotificationListViewState extends State<NotificationListView> {
             children: [
               Expanded(
                 child: ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
+                  padding: const EdgeInsets.only(bottom: 96),
                   itemCount: appEntries.length + (appEntries.isEmpty ? 2 : 1),
                   addAutomaticKeepAlives: false,
                   addRepaintBoundaries: true,
@@ -48,10 +49,29 @@ class _NotificationListViewState extends State<NotificationListView> {
                     // Below the saved notifications, like the Silent section
                     // of the notification shade.
                     if (appEntries.isEmpty && index == 0) {
-                      return const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Text(
-                          'No notifications yet. Notifications will appear here as they arrive.',
+                      final theme = Theme.of(context);
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpace.m,
+                          AppSpace.l,
+                          AppSpace.m,
+                          0,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Nothing saved yet',
+                              style: theme.textTheme.headlineMedium,
+                            ),
+                            const SizedBox(height: AppSpace.s),
+                            Text(
+                              'No notifications yet. Notifications will appear here as they arrive.',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
                       );
                     }

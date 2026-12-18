@@ -1,65 +1,18 @@
-import 'package:flutter/material.dart'
-    show
-        AlertDialog,
-        Alignment,
-        BorderRadius,
-        BorderSide,
-        BoxDecoration,
-        BuildContext,
-        Card,
-        CircleAvatar,
-        Colors,
-        Column,
-        Container,
-        CrossAxisAlignment,
-        DismissDirection,
-        Dismissible,
-        EdgeInsets,
-        Expanded,
-        FontWeight,
-        FutureBuilder,
-        Icon,
-        Icons,
-        InkWell,
-        ListTile,
-        MainAxisSize,
-        MemoryImage,
-        Navigator,
-        Offset,
-        Padding,
-        RoundedRectangleBorder,
-        Row,
-        Radius,
-        ScaffoldMessenger,
-        SafeArea,
-        SizedBox,
-        SnackBar,
-        SnackBarAction,
-        State,
-        StatefulWidget,
-        Text,
-        TextButton,
-        TextStyle,
-        TextOverflow,
-        Theme,
-        ValueKey,
-        Widget,
-        Wrap,
-        WrapCrossAlignment,
-        showDialog,
-        showModalBottomSheet,
-        BoxShadow,
-        LinearGradient;
-import 'package:provider/provider.dart' show Consumer, Consumer2, Provider;
-import 'package:flutter/foundation.dart' show Uint8List, VoidCallback;
 import 'dart:convert' show base64Decode;
+
+import 'package:flutter/foundation.dart' show Uint8List, VoidCallback;
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart' show Consumer, Provider;
 
 import '../../models/notification_model.dart' show AppNotification;
 import '../../providers/notification_provider.dart' show NotificationProvider;
-import '../../providers/subscription_provider.dart' show SubscriptionProvider;
-import '../../services/icon_cache_service.dart' show IconCacheService;
+import '../../theme/app_theme.dart' show AppSpace;
+import '../app_icon.dart' show AppIcon;
 import 'notification_item.dart' show DismissibleNotificationItem;
 
+/// One app's saved notifications: a header row with the app icon, name and
+/// count, then the notifications grouped by channel. Flat, separated from the
+/// next app by a hairline. Swipe the whole group away to clear the app.
 class AppNotificationCard extends StatefulWidget {
   final String packageName;
   final List<AppNotification> appNotifications;
@@ -77,25 +30,6 @@ class AppNotificationCard extends StatefulWidget {
 }
 
 class AppNotificationCardState extends State<AppNotificationCard> {
-  // Cached icon future — must not be recreated on every build or FutureBuilder
-  // resets to ConnectionState.waiting on each rebuild, causing icon flicker and
-  // redundant SharedPreferences reads.
-  late Future<Uint8List?> _iconFuture;
-
-  @override
-  void initState() {
-    super.initState();
-    _iconFuture = IconCacheService().getIcon(widget.packageName);
-  }
-
-  @override
-  void didUpdateWidget(AppNotificationCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.packageName != widget.packageName) {
-      _iconFuture = IconCacheService().getIcon(widget.packageName);
-    }
-  }
-
   Future<void> _showExcludeAppDialog(String packageName) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -161,9 +95,6 @@ class AppNotificationCardState extends State<AppNotificationCard> {
 
     await showModalBottomSheet<void>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
       builder: (context) {
         return SafeArea(
           child: Column(
@@ -208,9 +139,6 @@ class AppNotificationCardState extends State<AppNotificationCard> {
 
     await showModalBottomSheet<void>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
       builder: (context) {
         return SafeArea(
           child: Column(
@@ -264,80 +192,38 @@ class AppNotificationCardState extends State<AppNotificationCard> {
     );
   }
 
-  // void _showClearAppNotificationsDialog(String packageName) {
-  //   showDialog(
-  //     context: context,
-  //     builder:
-  //         (context) => AlertDialog(
-  //           title: const Text('Clear Notifications'),
-  //           content: const Text(
-  //             'Are you sure you want to clear all notifications for this app?',
-  //           ),
-  //           actions: [
-  //             TextButton(
-  //               onPressed: () => Navigator.pop(context),
-  //               child: const Text('Cancel'),
-  //             ),
-  //             TextButton(
-  //               onPressed: () {
-  //                 Provider.of<NotificationProvider>(
-  //                   context,
-  //                   listen: false,
-  //                 ).clearAppNotifications(packageName);
-  //                 Navigator.pop(context);
-  //               },
-  //               child: const Text('Clear'),
-  //             ),
-  //           ],
-  //         ),
-  //   );
-  // }
-
-  Widget _buildDefaultIcon() {
-    return CircleAvatar(
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-      child: Icon(
-        Icons.notifications,
-        color: Theme.of(context).colorScheme.primary,
-      ),
-    );
-  }
-
   String _headerSummary(NotificationProvider provider) {
     final channelCount =
         provider.getNotificationsByChannel(widget.appNotifications).length;
-    final notificationCount = widget.appNotifications.length;
     final channelText = '$channelCount channel${channelCount == 1 ? '' : 's'}';
-    final notificationText =
-        '$notificationCount notification${notificationCount == 1 ? '' : 's'}';
-    return '$notificationText • $channelText';
+    return channelCount > 1 ? channelText : '';
+  }
+
+  Uint8List? _embeddedIcon(AppNotification n) {
+    final data = n.iconData;
+    if (data == null || data.isEmpty) return null;
+    try {
+      return base64Decode(data);
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final mostRecentNotification = widget.appNotifications.first;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final newest = widget.appNotifications.first;
     final appName =
-        (mostRecentNotification.appName.isNotEmpty &&
-                mostRecentNotification.appName !=
-                    mostRecentNotification.packageName)
-            ? mostRecentNotification.appName
+        (newest.appName.isNotEmpty && newest.appName != newest.packageName)
+            ? newest.appName
             : widget.packageName.split('.').last;
 
     return Dismissible(
       key: ValueKey(widget.packageName),
       direction: DismissDirection.horizontal,
-      background: Container(
-        color: Colors.redAccent,
-        alignment: Alignment.centerLeft,
-        padding: const EdgeInsets.only(left: 24.0),
-        child: const Icon(Icons.delete, color: Colors.white, size: 32),
-      ),
-      secondaryBackground: Container(
-        color: Colors.redAccent,
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 24.0),
-        child: const Icon(Icons.delete, color: Colors.white, size: 32),
-      ),
+      background: _swipeBackground(scheme, Alignment.centerLeft),
+      secondaryBackground: _swipeBackground(scheme, Alignment.centerRight),
       onDismissed: (direction) async {
         final provider = Provider.of<NotificationProvider>(
           context,
@@ -364,179 +250,83 @@ class AppNotificationCardState extends State<AppNotificationCard> {
             ),
           );
       },
-      child: Card(
-        elevation: 0,
-        margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-        color: Theme.of(context).colorScheme.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
-          side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surface,
+          border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
         ),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10),
+          padding: const EdgeInsets.only(bottom: AppSpace.s),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              FutureBuilder<Uint8List?>(
-                future: _iconFuture,
-                builder: (context, snapshot) {
-                  Widget leadingWidget;
-
-                  if (snapshot.hasData && snapshot.data != null) {
-                    leadingWidget = CircleAvatar(
-                      backgroundImage: MemoryImage(snapshot.data!),
-                      backgroundColor: Colors.transparent,
-                      radius: 22,
-                    );
-                  } else if (mostRecentNotification.iconData?.isNotEmpty ==
-                      true) {
-                    try {
-                      leadingWidget = CircleAvatar(
-                        backgroundImage: MemoryImage(
-                          base64Decode(mostRecentNotification.iconData!),
-                        ),
-                        backgroundColor: Colors.transparent,
-                        radius: 22,
+              Consumer<NotificationProvider>(
+                builder: (context, provider, _) {
+                  final summary = _headerSummary(provider);
+                  return InkWell(
+                    onTap: () async {
+                      final success = await provider.launchApp(
+                        widget.packageName,
                       );
-                    } catch (e) {
-                      leadingWidget = _buildDefaultIcon();
-                    }
-                  } else {
-                    leadingWidget = _buildDefaultIcon();
-                  }
-
-                  return Consumer2<NotificationProvider, SubscriptionProvider>(
-                    builder: (context, provider, subscriptionProvider, _) {
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(20),
-                        onTap: () async {
-                          final success = await provider.launchApp(
-                            widget.packageName,
-                          );
-                          if (!success) {
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Could not launch $appName'),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        },
-                        onLongPress: () {
-                          _showAppActionsSheet(widget.packageName, appName);
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 8, 18, 6),
-                          child: Row(
-                            children: [
-                              leadingWidget,
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      appName,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      _headerSummary(provider),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color:
-                                            Theme.of(
-                                              context,
-                                            ).colorScheme.onSurfaceVariant,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (subscriptionProvider.isPremium) ...[
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.amber.withValues(
-                                          alpha: 0.18,
-                                        ),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: const Icon(
-                                        Icons.star,
-                                        size: 12,
-                                        color: Colors.amber,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        colors: [
-                                          Theme.of(context).colorScheme.primary,
-                                          Theme.of(
-                                            context,
-                                          ).colorScheme.tertiary,
-                                        ],
-                                      ),
-                                      borderRadius: BorderRadius.circular(999),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary
-                                              .withValues(alpha: 0.18),
-                                          blurRadius: 12,
-                                          offset: const Offset(0, 4),
-                                        ),
-                                      ],
-                                    ),
-                                    child: Text(
-                                      '${widget.appNotifications.length}',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
+                      if (!success) {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Could not launch $appName'),
+                            duration: const Duration(seconds: 2),
                           ),
-                        ),
-                      );
+                        );
+                      }
                     },
+                    onLongPress:
+                        () => _showAppActionsSheet(widget.packageName, appName),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppSpace.m,
+                        AppSpace.m,
+                        AppSpace.m,
+                        AppSpace.s,
+                      ),
+                      child: Row(
+                        children: [
+                          AppIcon(
+                            packageName: widget.packageName,
+                            label: appName,
+                            fallbackBytes: _embeddedIcon(newest),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  appName,
+                                  style: theme.textTheme.titleMedium,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (summary.isNotEmpty)
+                                  Text(
+                                    summary,
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            '${widget.appNotifications.length}',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   );
                 },
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                child: Container(
-                  height: 1,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.outlineVariant,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
               ),
               Consumer<NotificationProvider>(
                 builder: (context, provider, _) {
@@ -555,126 +345,25 @@ class AppNotificationCardState extends State<AppNotificationCard> {
                                 .toLowerCase();
                         return channelA.compareTo(channelB);
                       });
+                  final showChannelLabels = channelEntries.length > 1;
 
                   return Column(
-                    children:
-                        channelEntries.map((entry) {
-                          final channelNotifications = entry.value;
-                          final channelLabel = provider.displayChannelName(
-                            channelNotifications.first,
-                          );
-                          final channelId =
-                              channelNotifications.first.channelId;
-
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 18,
-                                  ),
-                                  child: Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      InkWell(
-                                        borderRadius: BorderRadius.circular(
-                                          999,
-                                        ),
-                                        onTap:
-                                            channelId == null ||
-                                                    channelId.isEmpty
-                                                ? null
-                                                : () async {
-                                                  final success = await provider
-                                                      .openChannelNotificationSettings(
-                                                        packageName:
-                                                            widget.packageName,
-                                                        channelId: channelId,
-                                                      );
-                                                  if (!context.mounted ||
-                                                      success) {
-                                                    return;
-                                                  }
-                                                  ScaffoldMessenger.of(
-                                                    context,
-                                                  ).showSnackBar(
-                                                    const SnackBar(
-                                                      content: Text(
-                                                        'Could not open channel settings',
-                                                      ),
-                                                      duration: Duration(
-                                                        seconds: 2,
-                                                      ),
-                                                    ),
-                                                  );
-                                                },
-                                        onLongPress:
-                                            channelId == null ||
-                                                    channelId.isEmpty
-                                                ? null
-                                                : () =>
-                                                    _showChannelActionsSheet(
-                                                      appName: appName,
-                                                      channelId: channelId,
-                                                      channelLabel:
-                                                          channelLabel,
-                                                    ),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                            vertical: 4,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color:
-                                                Theme.of(context)
-                                                    .colorScheme
-                                                    .surfaceContainerHighest,
-                                            borderRadius: BorderRadius.circular(
-                                              999,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            channelLabel,
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.w600,
-                                              fontSize: 12,
-                                              color:
-                                                  Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        '${channelNotifications.length} notification${channelNotifications.length == 1 ? '' : 's'}',
-                                        style: TextStyle(
-                                          color:
-                                              Theme.of(
-                                                context,
-                                              ).colorScheme.onSurfaceVariant,
-                                          fontSize: 11,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                ...channelNotifications.map(
-                                  (notification) => DismissibleNotificationItem(
-                                    notification: notification,
-                                    onDismissed: (notificationId) {},
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        }).toList(),
+                    children: [
+                      for (final entry in channelEntries) ...[
+                        if (showChannelLabels)
+                          _channelLabel(
+                            context,
+                            provider,
+                            appName,
+                            entry.value,
+                          ),
+                        for (final notification in entry.value)
+                          DismissibleNotificationItem(
+                            notification: notification,
+                            onDismissed: (notificationId) {},
+                          ),
+                      ],
+                    ],
                   );
                 },
               ),
@@ -684,4 +373,74 @@ class AppNotificationCardState extends State<AppNotificationCard> {
       ),
     );
   }
+
+  Widget _channelLabel(
+    BuildContext context,
+    NotificationProvider provider,
+    String appName,
+    List<AppNotification> channelNotifications,
+  ) {
+    final theme = Theme.of(context);
+    final label = provider.displayChannelName(channelNotifications.first);
+    final channelId = channelNotifications.first.channelId;
+    final hasChannel = channelId != null && channelId.isNotEmpty;
+    return InkWell(
+      onTap:
+          hasChannel
+              ? () async {
+                final success = await provider.openChannelNotificationSettings(
+                  packageName: widget.packageName,
+                  channelId: channelId,
+                );
+                if (!context.mounted || success) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Could not open channel settings'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              }
+              : null,
+      onLongPress:
+          hasChannel
+              ? () => _showChannelActionsSheet(
+                appName: appName,
+                channelId: channelId,
+                channelLabel: label,
+              )
+              : null,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.m + 36 + 12,
+          AppSpace.s,
+          AppSpace.m,
+          2,
+        ),
+        child: Row(
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                style: theme.textTheme.labelMedium,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: AppSpace.s),
+            Text(
+              '${channelNotifications.length}',
+              style: theme.textTheme.labelSmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _swipeBackground(ColorScheme scheme, Alignment alignment) => Container(
+    color: scheme.errorContainer,
+    alignment: alignment,
+    padding: const EdgeInsets.symmetric(horizontal: AppSpace.l),
+    child: Icon(Icons.delete_outline, color: scheme.onErrorContainer),
+  );
 }

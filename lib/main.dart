@@ -1,21 +1,10 @@
 import 'package:flutter/material.dart'
     show
         BuildContext,
-        ColorScheme,
-        Colors,
         MaterialApp,
-        Brightness,
-        CardThemeData,
-        AppBarTheme,
-        BorderRadius,
         StatelessWidget,
-        RoundedRectangleBorder,
-        SnackBarBehavior,
-        SnackBarThemeData,
-        ThemeData,
         Widget,
         WidgetsFlutterBinding,
-        Color,
         debugPrint,
         runApp,
         Builder;
@@ -34,6 +23,7 @@ import 'screens/dashboard_screen.dart' show DashboardScreen;
 import 'screens/app_management_screen.dart' show AppManagementScreen;
 import 'screens/subscription_screen.dart' show SubscriptionScreen;
 import 'providers/theme_provider.dart';
+import 'theme/app_theme.dart' show AppTheme;
 import 'flavors.dart';
 
 void main() async {
@@ -75,65 +65,10 @@ class MyApp extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final themeProvider = Provider.of<ThemeProvider>(context);
-          final lightScheme = ColorScheme.fromSeed(
-            seedColor: const Color(0xFF1E3A5F),
-            brightness: Brightness.light,
-          );
-          final darkScheme = ColorScheme.fromSeed(
-            seedColor: const Color(0xFF7DD3FC),
-            brightness: Brightness.dark,
-          );
           return MaterialApp(
             title: FlavorConfig.title,
-            theme: ThemeData(
-              colorScheme: lightScheme,
-              useMaterial3: true,
-              brightness: Brightness.light,
-              scaffoldBackgroundColor: const Color(0xFFF4F7FB),
-              cardTheme: CardThemeData(
-                color: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
-                ),
-              ),
-              appBarTheme: AppBarTheme(
-                backgroundColor: const Color(0xFFF4F7FB),
-                foregroundColor: lightScheme.onSurface,
-                elevation: 0,
-                centerTitle: false,
-              ),
-              snackBarTheme: SnackBarThemeData(
-                behavior: SnackBarBehavior.floating,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-            ),
-            darkTheme: ThemeData(
-              colorScheme: darkScheme,
-              useMaterial3: true,
-              brightness: Brightness.dark,
-              scaffoldBackgroundColor: const Color(0xFF07111F),
-              cardTheme: CardThemeData(
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
-                ),
-              ),
-              appBarTheme: AppBarTheme(
-                backgroundColor: const Color(0xFF07111F),
-                foregroundColor: darkScheme.onSurface,
-                elevation: 0,
-                centerTitle: false,
-              ),
-              snackBarTheme: SnackBarThemeData(
-                behavior: SnackBarBehavior.floating,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-            ),
+            theme: AppTheme.light,
+            darkTheme: AppTheme.dark,
             themeMode: themeProvider.themeMode,
             initialRoute: '/',
             routes: {
