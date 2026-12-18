@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show jsonDecode, jsonEncode;
 
 import 'package:flutter/material.dart' show debugPrint;
 import 'package:flutter/services.dart'
@@ -646,6 +647,33 @@ class NotificationService {
       debugPrint('NotificationService: Failed to snooze notifications: $e');
       return {};
     }
+  }
+
+  static const String _snoozedKey = 'snoozedOngoing';
+
+  Future<List<SnoozedNotification>> loadSnoozed() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_snoozedKey);
+      if (raw == null) return [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      return decoded
+          .map(SnoozedNotification.fromJson)
+          .whereType<SnoozedNotification>()
+          .toList();
+    } catch (e) {
+      debugPrint('NotificationService: Failed to load snoozed: $e');
+      return [];
+    }
+  }
+
+  Future<void> saveSnoozed(List<SnoozedNotification> items) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _snoozedKey,
+      jsonEncode(items.map((e) => e.toJson()).toList()),
+    );
   }
 
   Future<void> removeNotificationFromSystemTray(String? key) async {

@@ -33,8 +33,6 @@ import 'screens/settings_screen.dart' show SettingsScreen;
 import 'screens/dashboard_screen.dart' show DashboardScreen;
 import 'screens/app_management_screen.dart' show AppManagementScreen;
 import 'screens/subscription_screen.dart' show SubscriptionScreen;
-import 'screens/silent_notifications_screen.dart'
-    show SilentNotificationsScreen;
 import 'providers/theme_provider.dart';
 import 'flavors.dart';
 
@@ -143,7 +141,6 @@ class MyApp extends StatelessWidget {
               '/settings': (context) => const SettingsScreen(),
               '/dashboard': (context) => const DashboardScreen(),
               '/apps': (context) => const AppManagementScreen(),
-              '/silent': (context) => const SilentNotificationsScreen(),
               '/subscription': (context) => const SubscriptionScreen(),
             },
           );

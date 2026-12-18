@@ -931,8 +931,9 @@ class NotificationProvider with ChangeNotifier {
 
   void _updatePersistentSummaryNotification() {
     if (!_enableSummaryNotificationUpdates) return;
-    final saved = _notifications.where((n) => !n.isRemoved).toList()
-      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final saved =
+        _notifications.where((n) => !n.isRemoved).toList()
+          ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
     final packages = <String>[];
     for (final n in saved) {
       if (!packages.contains(n.packageName)) packages.add(n.packageName);
