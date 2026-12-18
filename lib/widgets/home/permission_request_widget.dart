@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart'
     show
         BuildContext,
-        EdgeInsets,
-        ElevatedButton,
+        FilledButton,
         Icons,
         ScaffoldMessenger,
         SnackBar,
@@ -23,11 +22,11 @@ class PermissionRequestWidget extends StatelessWidget {
     final provider = Provider.of<NotificationProvider>(context);
 
     return EmptyState(
-      icon: Icons.notifications_active,
+      icon: Icons.notifications_none,
       title: 'Notification Access Required',
       message:
           'This app needs notification access permissions to capture and display notifications.',
-      action: ElevatedButton(
+      action: FilledButton(
         onPressed: () {
           provider.openNotificationSettings();
           ScaffoldMessenger.of(context)
@@ -45,9 +44,6 @@ class PermissionRequestWidget extends StatelessWidget {
               ),
             );
         },
-        style: ElevatedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-        ),
         child: const Text('Grant Permission'),
       ),
     );

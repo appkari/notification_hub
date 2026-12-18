@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart'
     show
-        Colors,
+        Theme,
         EdgeInsets,
         ScaffoldMessenger,
         Icon,
@@ -54,20 +54,20 @@ class _DismissibleNotificationItemState
     return Dismissible(
       key: ValueKey(widget.notification.id),
       direction: DismissDirection.horizontal,
-      background: Container(
-        color: Colors.red,
-        alignment: Alignment.centerLeft,
-        padding: const EdgeInsets.only(left: 20.0),
-        child: const Icon(Icons.delete, color: Colors.white),
-      ),
-      secondaryBackground: Container(
-        color: Colors.red,
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 20.0),
-        child: const Icon(Icons.delete, color: Colors.white),
-      ),
+      background: _swipeBackground(context, Alignment.centerLeft),
+      secondaryBackground: _swipeBackground(context, Alignment.centerRight),
       onDismissed: (direction) => _handleDismiss(),
       child: NotificationItemWidget(notification: widget.notification),
+    );
+  }
+
+  Widget _swipeBackground(BuildContext context, Alignment alignment) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      color: scheme.errorContainer,
+      alignment: alignment,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Icon(Icons.delete_outline, color: scheme.onErrorContainer),
     );
   }
 

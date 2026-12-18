@@ -1,12 +1,12 @@
-import 'dart:typed_data' show Uint8List;
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart' show Consumer, Provider;
 
 import '../../models/notification_model.dart'
     show SnoozedNotification, TrayNotification, TraySnapshot;
 import '../../providers/notification_provider.dart' show NotificationProvider;
-import '../../services/icon_cache_service.dart' show IconCacheService;
+import '../../theme/app_theme.dart' show AppSpace;
+import '../app_icon.dart' show AppIcon;
+import '../section_header.dart' show SectionHeader;
 
 /// The silent and ongoing notifications in the notification bar, shown below
 /// the saved notifications. Tapping a silent one saves it in Notification Hub
@@ -186,16 +186,16 @@ class NotificationBarViewState extends State<NotificationBarView> {
 
   Future<void> _openSettings(
     NotificationProvider provider,
-    TrayNotification n,
+    String packageName,
+    String? channelId,
   ) async {
-    final channelId = n.channelId;
     if (channelId != null) {
       await provider.openChannelNotificationSettings(
-        packageName: n.packageName,
+        packageName: packageName,
         channelId: channelId,
       );
     } else {
-      await provider.openAppNotificationSettings(n.packageName);
+      await provider.openAppNotificationSettings(packageName);
     }
   }
 
@@ -239,43 +239,37 @@ class NotificationBarViewState extends State<NotificationBarView> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (silent.isNotEmpty) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: _header(
-                      context,
-                      'Silent (${silent.length})',
-                      'No sound, shown in the Silent section. Tap to save in Notification Hub and remove from the bar.',
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.visibility_off_outlined),
-                    tooltip: 'Remove all silent from the notification bar',
+              SectionHeader(
+                title: 'Silent',
+                count: silent.length,
+                subtitle:
+                    'No sound. Tap one to save it here and remove it from the notification bar.',
+                trailing: Tooltip(
+                  message: 'Remove all silent from the notification bar',
+                  child: TextButton(
                     onPressed:
                         silent.any((n) => _canMove(provider, n))
                             ? () => _move(provider, silent)
                             : null,
+                    child: const Text('Save all'),
                   ),
-                ],
+                ),
               ),
               for (final n in silent) _tile(provider, n),
             ],
             if (ongoing.isNotEmpty || _snoozed.isNotEmpty) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: _header(
-                      context,
-                      'Ongoing - cannot be removed (${ongoing.length + _snoozed.length})',
-                      'Running services and similar. Tap one to snooze it (Android may refuse), or use the settings button.',
-                    ),
-                  ),
-                  if (ongoing.isNotEmpty)
-                    TextButton(
-                      onPressed: () => _snooze(provider, ongoing),
-                      child: const Text('Snooze all'),
-                    ),
-                ],
+              SectionHeader(
+                title: 'Ongoing',
+                count: ongoing.length + _snoozed.length,
+                subtitle:
+                    'Android will not let any app remove these. Tap one to snooze it, or open its settings.',
+                trailing:
+                    ongoing.isEmpty
+                        ? null
+                        : TextButton(
+                          onPressed: () => _snooze(provider, ongoing),
+                          child: const Text('Snooze all'),
+                        ),
               ),
               for (final n in ongoing) _tile(provider, n),
               for (final n in _snoozed) _snoozedTile(provider, n),
@@ -286,53 +280,90 @@ class NotificationBarViewState extends State<NotificationBarView> {
     );
   }
 
-  Widget _header(BuildContext context, String title, String subtitle) =>
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-        child: Column(
+  /// A row in the notification bar lists. Shared by live and snoozed ones.
+  Widget _row({
+    required String packageName,
+    required String appName,
+    required String title,
+    required String body,
+    required String meta,
+    required Widget trailing,
+    VoidCallback? onTap,
+    bool dimmed = false,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final content = InkWell(
+      onTap: onTap,
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+        ),
+        padding: const EdgeInsets.fromLTRB(AppSpace.m, 12, AppSpace.s, 12),
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
-            Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+            AppIcon(packageName: packageName, label: appName),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title.isEmpty ? appName : title,
+                    style: theme.textTheme.titleSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (body.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        body,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      meta,
+                      style: theme.textTheme.labelSmall,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            trailing,
           ],
         ),
-      );
+      ),
+    );
+    return dimmed ? Opacity(opacity: 0.7, child: content) : content;
+  }
 
   Widget _snoozedTile(NotificationProvider provider, SnoozedNotification n) {
     final until = TimeOfDay.fromDateTime(n.until).format(context);
     final sameDay = n.until.difference(DateTime.now()).inHours < 24;
     final when = sameDay ? until : '${n.until.day}/${n.until.month} $until';
-    return ListTile(
-      leading: _AppIcon(packageName: n.packageName),
-      title: Text(
-        n.title.isEmpty ? n.appName : n.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      subtitle: Text(
-        [
-          if (n.body.isNotEmpty) n.body,
-          '${n.appName}${n.channelName != null ? ' - ${n.channelName}' : ''}',
-          'Snoozed till $when',
-        ].join('\n'),
-        maxLines: 4,
-        overflow: TextOverflow.ellipsis,
-      ),
-      isThreeLine: true,
+    return _row(
+      packageName: n.packageName,
+      appName: n.appName,
+      title: n.title,
+      body: n.body,
+      meta:
+          '${n.appName}${n.channelName != null ? ' - ${n.channelName}' : ''}'
+          '\nSnoozed till $when',
+      dimmed: true,
       trailing: IconButton(
         icon: const Icon(Icons.settings_outlined),
         tooltip: 'Open notification settings',
-        onPressed: () {
-          final channelId = n.channelId;
-          if (channelId != null) {
-            provider.openChannelNotificationSettings(
-              packageName: n.packageName,
-              channelId: channelId,
-            );
-          } else {
-            provider.openAppNotificationSettings(n.packageName);
-          }
-        },
+        onPressed: () => _openSettings(provider, n.packageName, n.channelId),
       ),
     );
   }
@@ -346,39 +377,38 @@ class NotificationBarViewState extends State<NotificationBarView> {
             : excluded
             ? 'This app is excluded in Manage Apps, so it would not be saved.'
             : null;
-    final lines = <String>[
-      n.appName,
-      if (n.channelName != null) n.channelName!,
-      'Importance: ${n.importanceLabel}',
-    ].join(' - ');
+    final meta = [
+      [
+        n.appName,
+        if (n.channelName != null) n.channelName!,
+        'Importance: ${n.importanceLabel}',
+      ].join(' - '),
+      if (note != null) note,
+    ].join('\n');
 
-    return ListTile(
-      leading: _AppIcon(packageName: n.packageName),
-      title: Text(
-        n.title.isEmpty ? n.appName : n.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      subtitle: Text(
-        [
-          if (n.body.isNotEmpty) n.body,
-          lines,
-          if (note != null) note,
-        ].join('\n'),
-        maxLines: 4,
-        overflow: TextOverflow.ellipsis,
-      ),
-      isThreeLine: true,
+    return _row(
+      packageName: n.packageName,
+      appName: n.appName,
+      title: n.title,
+      body: n.body,
+      meta: meta,
       trailing:
           blocked
               ? IconButton(
                 icon: const Icon(Icons.settings_outlined),
                 tooltip: 'Open notification settings',
-                onPressed: () => _openSettings(provider, n),
+                onPressed:
+                    () => _openSettings(provider, n.packageName, n.channelId),
               )
-              : Icon(
-                Icons.visibility_off_outlined,
-                color: excluded ? Theme.of(context).disabledColor : null,
+              : Padding(
+                padding: const EdgeInsets.all(12),
+                child: Icon(
+                  Icons.archive_outlined,
+                  color:
+                      excluded
+                          ? Theme.of(context).disabledColor
+                          : Theme.of(context).colorScheme.onSurface,
+                ),
               ),
       onTap:
           blocked
@@ -386,37 +416,6 @@ class NotificationBarViewState extends State<NotificationBarView> {
               : excluded
               ? null
               : () => _move(provider, [n]),
-    );
-  }
-}
-
-class _AppIcon extends StatefulWidget {
-  const _AppIcon({required this.packageName});
-
-  final String packageName;
-
-  @override
-  State<_AppIcon> createState() => _AppIconState();
-}
-
-class _AppIconState extends State<_AppIcon> {
-  late final Future<Uint8List?> _icon = IconCacheService().getIcon(
-    widget.packageName,
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 40,
-      height: 40,
-      child: FutureBuilder<Uint8List?>(
-        future: _icon,
-        builder: (context, snapshot) {
-          final bytes = snapshot.data;
-          if (bytes == null) return const Icon(Icons.notifications_outlined);
-          return Image.memory(bytes, gaplessPlayback: true);
-        },
-      ),
     );
   }
 }

@@ -13,17 +13,14 @@ import 'package:flutter/material.dart'
         StatelessWidget,
         Theme,
         EdgeInsets,
-        MainAxisAlignment,
         CrossAxisAlignment,
         InkWell,
-        TextStyle,
+        FontFeature,
+        TextBaseline,
         ScaffoldMessenger,
         SnackBar,
-        Icon,
-        Icons,
         SizedBox,
         SnackBarAction,
-        Colors,
         debugPrint;
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart' show Provider;
@@ -32,6 +29,7 @@ import '../../models/notification_model.dart' show AppNotification;
 import '../../screens/notification_detail_screen.dart'
     show NotificationDetailScreen;
 import '../../providers/notification_provider.dart' show NotificationProvider;
+import '../../theme/app_theme.dart' show AppSpace;
 
 class NotificationItemWidget extends StatelessWidget {
   final AppNotification notification;
@@ -43,28 +41,24 @@ class NotificationItemWidget extends StatelessWidget {
     this.enableInteractions = true,
   });
 
+  /// "12:41" today, "Yesterday", otherwise "18 Dec".
+  static String timeLabel(DateTime timestamp, DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(timestamp.year, timestamp.month, timestamp.day);
+    if (day == today) return DateFormat('HH:mm').format(timestamp);
+    if (day == today.subtract(const Duration(days: 1))) return 'Yesterday';
+    return DateFormat('d MMM').format(timestamp);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final notificationDate = DateTime(
-      notification.timestamp.year,
-      notification.timestamp.month,
-      notification.timestamp.day,
-    );
-
-    final timeFormat = DateFormat('HH:mm');
-    final dateFormat = DateFormat('dd/MM/yyyy');
-    String timeText;
-
-    if (notificationDate == today) {
-      timeText = 'Today, ${timeFormat.format(notification.timestamp)}';
-    } else if (notificationDate == today.subtract(const Duration(days: 1))) {
-      timeText = 'Yesterday, ${timeFormat.format(notification.timestamp)}';
-    } else {
-      timeText =
-          '${dateFormat.format(notification.timestamp)}, ${timeFormat.format(notification.timestamp)}';
-    }
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final timeText = timeLabel(notification.timestamp, DateTime.now());
+    final channel =
+        notification.channelName?.isNotEmpty == true
+            ? notification.channelName!
+            : notification.channelId;
 
     return InkWell(
       onTap: () async {
@@ -102,10 +96,8 @@ class NotificationItemWidget extends StatelessWidget {
             SnackBar(
               content: Text('Could not open ${notification.appName}'),
               duration: const Duration(seconds: 2),
-              backgroundColor: Colors.red[300],
               action: SnackBarAction(
                 label: 'Try Again',
-                textColor: Colors.white,
                 onPressed: () async {
                   final retrySuccess = await provider.launchApp(
                     notification.packageName,
@@ -141,75 +133,57 @@ class NotificationItemWidget extends StatelessWidget {
         );
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.m + 36 + 12,
+          AppSpace.s,
+          AppSpace.m,
+          AppSpace.s,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if ((notification.channelName?.isNotEmpty ?? false) ||
-                          (notification.channelId?.isNotEmpty ?? false))
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 2),
-                          child: Text(
-                            notification.channelName?.isNotEmpty == true
-                                ? notification.channelName!
-                                : notification.channelId!,
-                            style: TextStyle(
-                              color:
-                                  Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
-                              fontSize: 11,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      if (notification.title.isNotEmpty)
-                        Text(
-                          notification.title,
-                          style: Theme.of(context).textTheme.bodyMedium,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                    ],
+                  child: Text(
+                    notification.title.isNotEmpty
+                        ? notification.title
+                        : notification.appName,
+                    style: theme.textTheme.titleSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                Row(
-                  children: [
-                    Icon(
-                      enableInteractions
-                          ? notification.hasContentIntent
-                              ? Icons.open_in_new
-                              : Icons.launch
-                          : Icons.history,
-                      size: 14,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      timeText,
-                      style: TextStyle(
-                        color: Theme.of(context).textTheme.bodySmall?.color,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
+                const SizedBox(width: AppSpace.s),
+                Text(
+                  timeText,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ],
             ),
             if (notification.body.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.only(top: 4),
+                padding: const EdgeInsets.only(top: 2),
                 child: Text(
                   notification.body,
                   maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            if (!enableInteractions && channel != null && channel.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  channel,
+                  style: theme.textTheme.labelSmall,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),

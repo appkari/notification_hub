@@ -1,33 +1,11 @@
-import 'package:flutter/material.dart'
-    show
-        AppBar,
-        BuildContext,
-        Card,
-        Center,
-        CircleAvatar,
-        Colors,
-        EdgeInsets,
-        FontWeight,
-        Icon,
-        Icons,
-        ListTile,
-        ListView,
-        MemoryImage,
-        NeverScrollableScrollPhysics,
-        Opacity,
-        Padding,
-        Scaffold,
-        State,
-        StatefulWidget,
-        Text,
-        TextStyle,
-        Widget,
-        Column,
-        CrossAxisAlignment;
-import 'package:provider/provider.dart' show Consumer;
 import 'dart:convert' show base64Decode;
-import '../providers/notification_provider.dart' show NotificationProvider;
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart' show Consumer;
+
 import '../models/notification_model.dart' show AppNotification;
+import '../providers/notification_provider.dart' show NotificationProvider;
+import '../theme/app_theme.dart';
 import '../widgets/home/notification_item_widget.dart';
 
 class NotificationHistoryScreen extends StatefulWidget {
@@ -39,15 +17,52 @@ class NotificationHistoryScreen extends StatefulWidget {
 }
 
 class _NotificationHistoryScreenState extends State<NotificationHistoryScreen> {
+  Widget _icon(BuildContext context, String appName, String? iconData) {
+    final scheme = Theme.of(context).colorScheme;
+    Widget fallback() => Container(
+      width: 36,
+      height: 36,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Text(
+        appName.isEmpty ? '?' : appName.characters.first.toUpperCase(),
+        style: Theme.of(context).textTheme.titleSmall,
+      ),
+    );
+    if (iconData == null || iconData.isEmpty) return fallback();
+    try {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(9),
+        child: Image.memory(
+          base64Decode(iconData),
+          width: 36,
+          height: 36,
+          gaplessPlayback: true,
+        ),
+      );
+    } catch (e) {
+      return fallback();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('Notification History')),
       body: Consumer<NotificationProvider>(
         builder: (context, provider, child) {
           final history = provider.notificationHistory;
           if (history.isEmpty) {
-            return const Center(child: Text('No cleared notifications.'));
+            return Center(
+              child: Text(
+                'No cleared notifications.',
+                style: theme.textTheme.bodySmall,
+              ),
+            );
           }
           // Group by package to avoid merging separate apps with the same label.
           final Map<String, List<AppNotification>> grouped = {};
@@ -60,122 +75,85 @@ class _NotificationHistoryScreenState extends State<NotificationHistoryScreen> {
                   grouped[a]!.first.timestamp,
                 ),
               );
-          return ListView.builder(
+          return ListView.separated(
+            padding: const EdgeInsets.only(bottom: AppSpace.l),
             itemCount: apps.length,
+            separatorBuilder: (_, _) => const Divider(),
             itemBuilder: (context, index) {
               final packageName = apps[index];
               final appNotifications = grouped[packageName]!;
               final appName = appNotifications.first.appName;
               final iconData = appNotifications.first.iconData;
-              Widget leadingWidget;
-              if (iconData != null && iconData.isNotEmpty) {
-                try {
-                  leadingWidget = CircleAvatar(
-                    backgroundImage: MemoryImage(base64Decode(iconData)),
-                    backgroundColor: Colors.white,
-                    radius: 22,
-                  );
-                } catch (e) {
-                  leadingWidget = const CircleAvatar(
-                    child: Icon(Icons.notifications),
-                  );
-                }
-              } else {
-                leadingWidget = const CircleAvatar(
-                  child: Icon(Icons.notifications),
-                );
-              }
-              return Opacity(
-                opacity: 0.5,
-                child: Card(
-                  margin: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Column(
+              final groupedByChannel = provider.getNotificationsByChannel(
+                appNotifications,
+              );
+              final channelEntries =
+                  groupedByChannel.entries.toList()..sort((a, b) {
+                    final channelA =
+                        provider
+                            .displayChannelName(a.value.first)
+                            .toLowerCase();
+                    final channelB =
+                        provider
+                            .displayChannelName(b.value.first)
+                            .toLowerCase();
+                    return channelA.compareTo(channelB);
+                  });
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpace.m,
+                      AppSpace.m,
+                      AppSpace.m,
+                      AppSpace.xs,
+                    ),
+                    child: Row(
                       children: [
-                        ListTile(
-                          leading: leadingWidget,
-                          title: Text(
-                            appName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 18,
-                            ),
+                        _icon(context, appName, iconData),
+                        const SizedBox(width: AppSpace.m),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                appName,
+                                style: theme.textTheme.titleMedium,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                '${appNotifications.length} cleared',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
                           ),
-                          subtitle: Text('${appNotifications.length} cleared'),
-                        ),
-                        Consumer<NotificationProvider>(
-                          builder: (context, provider, _) {
-                            final groupedByChannel = provider
-                                .getNotificationsByChannel(appNotifications);
-                            final channelEntries =
-                                groupedByChannel.entries.toList()..sort((a, b) {
-                                  final channelA =
-                                      provider
-                                          .displayChannelName(a.value.first)
-                                          .toLowerCase();
-                                  final channelB =
-                                      provider
-                                          .displayChannelName(b.value.first)
-                                          .toLowerCase();
-                                  return channelA.compareTo(channelB);
-                                });
-
-                            return Column(
-                              children:
-                                  channelEntries.map((entry) {
-                                    final channelNotifications = entry.value;
-                                    final channelLabel = provider
-                                        .displayChannelName(
-                                          channelNotifications.first,
-                                        );
-
-                                    return Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                            16,
-                                            4,
-                                            16,
-                                            0,
-                                          ),
-                                          child: Text(
-                                            '$channelLabel (${channelNotifications.length})',
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                        ListView.builder(
-                                          shrinkWrap: true,
-                                          physics:
-                                              const NeverScrollableScrollPhysics(),
-                                          itemCount:
-                                              channelNotifications.length,
-                                          itemBuilder: (context, idx) {
-                                            final notification =
-                                                channelNotifications[idx];
-                                            return NotificationItemWidget(
-                                              notification: notification,
-                                              enableInteractions: false,
-                                            );
-                                          },
-                                        ),
-                                      ],
-                                    );
-                                  }).toList(),
-                            );
-                          },
                         ),
                       ],
                     ),
                   ),
-                ),
+                  for (final entry in channelEntries) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppSpace.m,
+                        AppSpace.s,
+                        AppSpace.m,
+                        0,
+                      ),
+                      child: Text(
+                        '${provider.displayChannelName(entry.value.first)} (${entry.value.length})',
+                        style: theme.textTheme.labelMedium,
+                      ),
+                    ),
+                    for (final notification in entry.value)
+                      NotificationItemWidget(
+                        notification: notification,
+                        enableInteractions: false,
+                      ),
+                  ],
+                  const SizedBox(height: AppSpace.s),
+                ],
               );
             },
           );

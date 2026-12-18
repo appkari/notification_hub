@@ -167,9 +167,9 @@ void main() {
     testWidgets('lists silent, then ongoing, with importance', (tester) async {
       await pumpScreen(tester);
 
-      expect(find.text('Silent (2)'), findsOneWidget);
+      expect(find.text('Silent'), findsOneWidget);
       expect(find.text('Alerting (1)'), findsNothing);
-      expect(find.text('Ongoing - cannot be removed (1)'), findsOneWidget);
+      expect(find.text('Ongoing'), findsOneWidget);
       double top(String text) => tester.getTopLeft(find.text(text)).dy;
       expect(top('Ongoing title'), greaterThan(top('Quiet title')));
       expect(find.text('Quiet title'), findsOneWidget);
@@ -227,7 +227,7 @@ void main() {
       expect(moves(), hasLength(1));
       expect((moves().single.arguments as Map)['keys'], ['quiet-key']);
       expect(find.text('Quiet title'), findsNothing);
-      expect(find.text('Silent (1)'), findsOneWidget);
+      expect(find.text('Silent'), findsOneWidget);
     });
 
     testWidgets('ongoing is snoozed and stays listed, excluded is not moved', (
@@ -250,7 +250,7 @@ void main() {
       // The snoozed notification stays listed with its return time.
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Snoozed till'), findsOneWidget);
-      expect(find.text('Ongoing - cannot be removed (1)'), findsOneWidget);
+      expect(find.text('Ongoing'), findsOneWidget);
       expect(find.text('Excluded title'), findsOneWidget);
     });
 

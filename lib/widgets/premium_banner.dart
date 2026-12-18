@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/subscription_provider.dart';
+import '../theme/app_theme.dart';
 
 class PremiumBanner extends StatelessWidget {
   final String message;
@@ -23,92 +24,41 @@ class PremiumBanner extends StatelessWidget {
           return const SizedBox.shrink();
         }
 
+        final theme = Theme.of(context);
+        final scheme = theme.colorScheme;
+
         return Container(
-          margin: const EdgeInsets.all(16),
-          child: Material(
-            elevation: 2,
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Colors.deepPurple.shade50,
-                    Colors.deepPurple.shade100,
-                  ],
-                ),
-                border: Border.all(
-                  color: Colors.deepPurple.withValues(alpha: 0.3),
-                  width: 1,
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
+          margin: const EdgeInsets.all(AppSpace.m),
+          padding: const EdgeInsets.all(AppSpace.m),
+          decoration: BoxDecoration(
+            border: Border.all(color: scheme.outlineVariant),
+            borderRadius: AppRadius.medium,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Icon(
-                        Icons.star,
-                        color: Colors.amber,
-                        size: 20,
-                      ),
+                    Text(
+                      'Premium Features Available',
+                      style: theme.textTheme.titleSmall,
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Premium Features Available',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            message,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey[600],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (showUpgradeButton) ...[
-                      const SizedBox(width: 8),
-                      ElevatedButton(
-                        onPressed:
-                            onTap ??
-                            () => Navigator.pushNamed(context, '/subscription'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.deepPurple,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: const Text(
-                          'Upgrade',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ],
+                    const SizedBox(height: AppSpace.xs),
+                    Text(message, style: theme.textTheme.bodySmall),
                   ],
                 ),
               ),
-            ),
+              if (showUpgradeButton) ...[
+                const SizedBox(width: AppSpace.s),
+                FilledButton(
+                  onPressed:
+                      onTap ??
+                      () => Navigator.pushNamed(context, '/subscription'),
+                  child: const Text('Upgrade'),
+                ),
+              ],
+            ],
           ),
         );
       },
