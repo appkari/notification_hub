@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Fades and lifts [child] in once, when it first appears. [index] staggers
 /// siblings; it is capped so long lists do not feel slow. Uses a single
