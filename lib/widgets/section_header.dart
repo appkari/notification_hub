@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart' show AppSpace;
 
-/// A titled section of a list: serif title, a quiet count, an optional line
+/// A titled section of a list: bold title, a quiet count, an optional line
 /// of explanation and an optional action on the right.
 class SectionHeader extends StatelessWidget {
   const SectionHeader({

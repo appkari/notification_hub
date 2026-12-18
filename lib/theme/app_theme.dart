@@ -34,8 +34,7 @@ class AppColors {
   static const accentDark = Color(0xFFFF7A59);
 }
 
-const _sans = 'Instrument Sans';
-const _serif = 'Instrument Serif';
+const _sans = 'DM Sans';
 
 FontWeight _weightFor(double wght) {
   final index = ((wght.clamp(100, 900) - 100) / 100).round();
@@ -56,24 +55,21 @@ TextStyle _sansStyle(
   letterSpacing: letterSpacing,
 );
 
-TextStyle _serifStyle(double size, {double height = 1.1}) => TextStyle(
-  fontFamily: _serif,
-  fontSize: size,
-  fontWeight: FontWeight.w400,
-  height: height,
-  letterSpacing: -0.2,
-);
+TextStyle _headingStyle(double size, {double height = 1.2}) =>
+    _sansStyle(size, 600, height: height, letterSpacing: -0.4);
 
-/// Serif display style for screen and section titles.
-TextStyle serifTitle(BuildContext context, {double size = 24}) =>
-    _serifStyle(size).copyWith(color: Theme.of(context).colorScheme.onSurface);
+/// Display style for screen and section titles.
+TextStyle headingTitle(BuildContext context, {double size = 22}) =>
+    _headingStyle(
+      size,
+    ).copyWith(color: Theme.of(context).colorScheme.onSurface);
 
 TextTheme _textTheme(Color ink, Color muted) {
   return TextTheme(
-    displaySmall: _serifStyle(36).copyWith(color: ink),
-    headlineMedium: _serifStyle(30).copyWith(color: ink),
-    headlineSmall: _serifStyle(24).copyWith(color: ink),
-    titleLarge: _serifStyle(22).copyWith(color: ink),
+    displaySmall: _headingStyle(30).copyWith(color: ink),
+    headlineMedium: _headingStyle(26).copyWith(color: ink),
+    headlineSmall: _headingStyle(21).copyWith(color: ink),
+    titleLarge: _headingStyle(19).copyWith(color: ink),
     titleMedium: _sansStyle(16, 600).copyWith(color: ink),
     titleSmall: _sansStyle(14, 600).copyWith(color: ink),
     bodyLarge: _sansStyle(16, 400, height: 1.4).copyWith(color: ink),
@@ -189,7 +185,7 @@ class AppTheme {
         elevation: 0,
         centerTitle: false,
         titleSpacing: AppSpace.m,
-        titleTextStyle: _serifStyle(28).copyWith(color: scheme.onSurface),
+        titleTextStyle: _headingStyle(24).copyWith(color: scheme.onSurface),
         iconTheme: IconThemeData(color: scheme.onSurface, size: 22),
         actionsIconTheme: IconThemeData(color: scheme.onSurface, size: 22),
       ),
@@ -279,7 +275,7 @@ class AppTheme {
           borderRadius: AppRadius.large,
           side: hairline,
         ),
-        titleTextStyle: _serifStyle(24).copyWith(color: scheme.onSurface),
+        titleTextStyle: _headingStyle(21).copyWith(color: scheme.onSurface),
         contentTextStyle: text.bodyMedium,
       ),
       bottomSheetTheme: BottomSheetThemeData(
