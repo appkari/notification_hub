@@ -30,6 +30,7 @@ import '../../screens/notification_detail_screen.dart'
     show NotificationDetailScreen;
 import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../theme/app_theme.dart' show AppSpace;
+import 'otp_copy_chip.dart' show OtpCopyChip;
 
 class NotificationItemWidget extends StatelessWidget {
   final AppNotification notification;
@@ -177,6 +178,8 @@ class NotificationItemWidget extends StatelessWidget {
                   ),
                 ),
               ),
+            if (enableInteractions)
+              OtpCopyChip(title: notification.title, body: notification.body),
             if (!enableInteractions && channel != null && channel.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 2),

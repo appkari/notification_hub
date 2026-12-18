@@ -7,6 +7,7 @@ import 'package:provider/provider.dart' show Provider;
 import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../theme/app_theme.dart';
+import '../widgets/home/otp_copy_chip.dart' show OtpCopyChip;
 
 class NotificationDetailScreen extends StatelessWidget {
   final AppNotification notification;
@@ -93,6 +94,26 @@ class NotificationDetailScreen extends StatelessWidget {
               const SizedBox(height: AppSpace.s),
               Text(notification.body, style: theme.textTheme.bodyLarge),
             ],
+            OtpCopyChip(title: notification.title, body: notification.body),
+            if (notification.channelId?.isNotEmpty == true) ...[
+              const SizedBox(height: AppSpace.l),
+              const Divider(),
+              Text('Channel controls', style: theme.textTheme.titleLarge),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.block_outlined),
+                title: const Text('Stop saving this channel'),
+                subtitle: Text(_channelLabel),
+                onTap: () => _stopSavingChannel(context),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.notifications_outlined),
+                title: const Text('Open system channel settings'),
+                subtitle: Text(_channelLabel),
+                onTap: () => _openSystemSettings(context),
+              ),
+            ],
             const SizedBox(height: AppSpace.l),
             const Divider(),
             const SizedBox(height: AppSpace.m),
@@ -118,6 +139,51 @@ class NotificationDetailScreen extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String get _channelLabel =>
+      notification.channelName?.isNotEmpty == true
+          ? notification.channelName!
+          : notification.channelId ?? '';
+
+  Future<void> _stopSavingChannel(BuildContext context) async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    await provider.setChannelEnabled(
+      packageName: notification.packageName,
+      channelId: notification.channelId!,
+      enabled: false,
+    );
+    navigator.pop();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('$_channelLabel will be ignored'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed:
+              () => provider.setChannelEnabled(
+                packageName: notification.packageName,
+                channelId: notification.channelId!,
+                enabled: true,
+              ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSystemSettings(BuildContext context) async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await provider.openChannelNotificationSettings(
+      packageName: notification.packageName,
+      channelId: notification.channelId!,
+    );
+    if (!ok) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not open settings for $_channelLabel')),
+      );
+    }
   }
 
   Widget _buildDetailRow(BuildContext context, String label, String value) {

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart' show Consumer;
 import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../theme/app_theme.dart';
+import '../utils/notification_search.dart' show notificationMatches;
 import '../widgets/home/notification_item_widget.dart';
 
 class NotificationHistoryScreen extends StatefulWidget {
@@ -17,6 +18,15 @@ class NotificationHistoryScreen extends StatefulWidget {
 }
 
 class _NotificationHistoryScreenState extends State<NotificationHistoryScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Widget _icon(BuildContext context, String appName, String? iconData) {
     final scheme = Theme.of(context).colorScheme;
     Widget fallback() => Container(
@@ -55,8 +65,8 @@ class _NotificationHistoryScreenState extends State<NotificationHistoryScreen> {
       appBar: AppBar(title: const Text('Notification History')),
       body: Consumer<NotificationProvider>(
         builder: (context, provider, child) {
-          final history = provider.notificationHistory;
-          if (history.isEmpty) {
+          final allHistory = provider.notificationHistory;
+          if (allHistory.isEmpty) {
             return Center(
               child: Text(
                 'No cleared notifications.',
@@ -64,6 +74,8 @@ class _NotificationHistoryScreenState extends State<NotificationHistoryScreen> {
               ),
             );
           }
+          final history =
+              allHistory.where((n) => notificationMatches(n, _query)).toList();
           // Group by package to avoid merging separate apps with the same label.
           final Map<String, List<AppNotification>> grouped = {};
           for (final n in history) {
@@ -75,7 +87,50 @@ class _NotificationHistoryScreenState extends State<NotificationHistoryScreen> {
                   grouped[a]!.first.timestamp,
                 ),
               );
-          return ListView.separated(
+          final searchField = Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpace.m,
+              AppSpace.s,
+              AppSpace.m,
+              AppSpace.xs,
+            ),
+            child: TextField(
+              controller: _searchController,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                hintText: 'Search title, text, app or channel',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon:
+                    _query.isEmpty
+                        ? null
+                        : IconButton(
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.close),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _query = '');
+                          },
+                        ),
+              ),
+              onChanged: (value) => setState(() => _query = value),
+            ),
+          );
+          if (history.isEmpty) {
+            return Column(
+              children: [
+                searchField,
+                Expanded(
+                  child: Center(
+                    child: Text(
+                      'No matches for "$_query".',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          }
+          final list = ListView.separated(
             padding: const EdgeInsets.only(bottom: AppSpace.l),
             itemCount: apps.length,
             separatorBuilder: (_, _) => const Divider(),
@@ -157,6 +212,7 @@ class _NotificationHistoryScreenState extends State<NotificationHistoryScreen> {
               );
             },
           );
+          return Column(children: [searchField, Expanded(child: list)]);
         },
       ),
     );
