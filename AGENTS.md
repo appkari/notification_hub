@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Android-only Flutter app that captures, organizes, and manages notifications from all installed apps via `NotificationListenerService`. Built with Flutter 3.32, Dart SDK ^3.7.0.
+Android-only Flutter app that captures, organizes, and manages notifications from all installed apps via `NotificationListenerService`. Built with Flutter 3.50.3 (pinned in `.fvmrc`, also read by Codemagic), Gradle 9.3.1, AGP 9.1.1 with built-in Kotlin.
 
 **Package**: `in.appkari.notihub` (production) / `in.appkari.notihub.dev` (development)  
 **Min SDK**: Android API 21+
@@ -114,7 +114,9 @@ flutter test                             # run tests
 
 ## Release Process (Codemagic)
 
-Codemagic watches git tags and handles all builds + Play Store deploys.
+Codemagic watches git tags and handles all builds + Play Store deploys. The Codemagic workflow's Flutter version is set to "from FVM configuration", so the version in `.fvmrc` is the one used. Change it in the same PR as any toolchain upgrade, never to a floating value like `stable`.
+
+Prod tags build the production flavor and upload to the Play **internal** track; the promote workflow then moves the same release to **alpha** (below). Version bumps go through a PR (`scripts/release.sh` pushes straight to `main`, so for a protected flow bump `pubspec.yaml` in a PR, merge it, then tag the merged `main` commit `prod@X.Y.Z`).
 
 **Creating a release (manual):**
 ```bash
