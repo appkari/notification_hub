@@ -249,7 +249,7 @@ void main() {
       expect(moves(), isEmpty);
       // The snoozed notification stays listed with its return time.
       expect(find.text('Ongoing title'), findsOneWidget);
-      expect(find.textContaining('Snoozed - comes back'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
       expect(find.text('Ongoing - cannot be removed (1)'), findsOneWidget);
       expect(find.text('Excluded title'), findsOneWidget);
     });
