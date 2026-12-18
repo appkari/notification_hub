@@ -207,16 +207,23 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                       'Read ${active.length} notifications from the notification bar: '
                       '${silent.length} silent, ${other.length} not silent, '
                       '${ongoing.length} ongoing. '
-                      'Tap one to remove it from the notification bar. '
-                      'It is saved in Notification Hub, so you do not lose it.',
+                      'Removed notifications are saved in Notification Hub.',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
                   if (other.isNotEmpty) ...[
-                    _header(context, 'Not silent (${other.length})'),
+                    _header(
+                      context,
+                      'Alerting (${other.length})',
+                      'Make a sound or pop up. Tap to save in Notification Hub and remove from the bar.',
+                    ),
                     for (final n in other) _tile(provider, n),
                   ],
-                  _header(context, 'Silent (${silent.length})'),
+                  _header(
+                    context,
+                    'Silent (${silent.length})',
+                    'No sound, shown in the Silent section. Tap to save in Notification Hub and remove from the bar.',
+                  ),
                   if (silent.isEmpty)
                     const Padding(
                       padding: EdgeInsets.symmetric(
@@ -235,7 +242,7 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                         children: [
                           Expanded(
                             child: Text(
-                              'Ongoing (${ongoing.length})',
+                              'Ongoing - cannot be removed (${ongoing.length})',
                               style: Theme.of(context).textTheme.titleSmall,
                             ),
                           ),
@@ -249,8 +256,7 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                     const Padding(
                       padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
                       child: Text(
-                        'Apps cannot remove these. Snooze asks Android to hide them for 7 days; it may refuse. '
-                        'The settings button opens the notification settings of the app.',
+                        'Running services and similar. Tap to snooze for 7 days (Android may refuse), or use the settings button.',
                       ),
                     ),
                     for (final n in ongoing) _tile(provider, n),
@@ -264,10 +270,17 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
     );
   }
 
-  Widget _header(BuildContext context, String text) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-    child: Text(text, style: Theme.of(context).textTheme.titleSmall),
-  );
+  Widget _header(BuildContext context, String title, String subtitle) =>
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      );
 
   Widget _tile(NotificationProvider provider, TrayNotification n) {
     final excluded = _isExcluded(provider, n);
