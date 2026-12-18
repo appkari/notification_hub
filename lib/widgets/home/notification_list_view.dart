@@ -3,9 +3,17 @@ import 'package:provider/provider.dart';
 
 import '../../providers/notification_provider.dart';
 import 'app_notification_card.dart';
+import 'notification_bar_view.dart';
 
-class NotificationListView extends StatelessWidget {
+class NotificationListView extends StatefulWidget {
   const NotificationListView({super.key});
+
+  @override
+  State<NotificationListView> createState() => _NotificationListViewState();
+}
+
+class _NotificationListViewState extends State<NotificationListView> {
+  final _bar = GlobalKey<NotificationBarViewState>();
 
   @override
   Widget build(BuildContext context) {
@@ -24,16 +32,33 @@ class NotificationListView extends StatelessWidget {
         );
 
         return RefreshIndicator(
-          onRefresh: () async => await provider.loadNotifications(),
+          onRefresh: () async {
+            await provider.loadNotifications();
+            await _bar.currentState?.refresh();
+          },
           child: Column(
             children: [
               Expanded(
                 child: ListView.builder(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
-                  itemCount: appEntries.length,
+                  itemCount: appEntries.length + (appEntries.isEmpty ? 2 : 1),
                   addAutomaticKeepAlives: false,
                   addRepaintBoundaries: true,
                   itemBuilder: (context, index) {
+                    // Below the saved notifications, like the Silent section
+                    // of the notification shade.
+                    if (appEntries.isEmpty && index == 0) {
+                      return const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text(
+                          'No notifications yet. Notifications will appear here as they arrive.',
+                        ),
+                      );
+                    }
+                    if (index ==
+                        appEntries.length + (appEntries.isEmpty ? 1 : 0)) {
+                      return NotificationBarView(key: _bar);
+                    }
                     final packageName = appEntries[index].key;
                     // Already sorted descending by getNotificationsByApp().
                     final appNotifications = appEntries[index].value;
