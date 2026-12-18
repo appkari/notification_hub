@@ -252,7 +252,6 @@ class AppNotificationCardState extends State<AppNotificationCard> {
       },
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: scheme.surface,
           border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
         ),
         child: Padding(
