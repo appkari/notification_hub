@@ -85,14 +85,9 @@ flutter:
     - shorebird.yaml
 
   fonts:
-    - family: Instrument Sans
+    - family: DM Sans
       fonts:
-        - asset: assets/fonts/InstrumentSans.ttf
-    - family: Instrument Serif
-      fonts:
-        - asset: assets/fonts/InstrumentSerif-Regular.ttf
-        - asset: assets/fonts/InstrumentSerif-Italic.ttf
-          style: italic
+        - asset: assets/fonts/DMSans.ttf
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
