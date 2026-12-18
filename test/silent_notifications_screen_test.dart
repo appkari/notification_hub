@@ -55,6 +55,7 @@ void main() {
         ).readAsStringSync();
     expect(kotlin, contains('"${NotificationService.getActiveMethod}" ->'));
     expect(kotlin, contains('"${NotificationService.moveActiveMethod}" ->'));
+    expect(kotlin, contains('"${NotificationService.snoozeActiveMethod}" ->'));
   });
 
   group('silent notifications screen', () {
@@ -103,6 +104,7 @@ void main() {
               ],
             };
           case NotificationService.moveActiveMethod:
+          case NotificationService.snoozeActiveMethod:
             return List<String>.from((call.arguments as Map)['keys'] as List);
         }
         return null;
@@ -119,6 +121,9 @@ void main() {
       mockNative(tester);
       final provider = _ListeningProvider();
       addTearDown(provider.dispose);
+      tester.view.physicalSize = const Size(800, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         ChangeNotifierProvider<NotificationProvider>.value(
           value: provider,
@@ -127,6 +132,11 @@ void main() {
       );
       await tester.pumpAndSettle();
     }
+
+    List<MethodCall> snoozes() =>
+        calls
+            .where((c) => c.method == NotificationService.snoozeActiveMethod)
+            .toList();
 
     List<MethodCall> moves() =>
         calls
@@ -139,8 +149,13 @@ void main() {
       await pumpScreen(tester);
 
       expect(find.textContaining('Read 4 notifications'), findsOneWidget);
-      expect(find.text('Silent (3)'), findsOneWidget);
+      expect(find.text('Silent (2)'), findsOneWidget);
       expect(find.text('Not silent (1)'), findsOneWidget);
+      expect(find.text('Ongoing (1)'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Ongoing title')).dy,
+        greaterThan(tester.getTopLeft(find.text('Loud title')).dy),
+      );
       expect(find.text('Quiet title'), findsOneWidget);
       expect(find.text('Loud title'), findsOneWidget);
       expect(find.textContaining('Importance: Low'), findsWidgets);
@@ -193,10 +208,10 @@ void main() {
       expect(moves(), hasLength(1));
       expect((moves().single.arguments as Map)['keys'], ['quiet-key']);
       expect(find.text('Quiet title'), findsNothing);
-      expect(find.text('Silent (2)'), findsOneWidget);
+      expect(find.text('Silent (1)'), findsOneWidget);
     });
 
-    testWidgets('ongoing and excluded notifications are not moved', (
+    testWidgets('ongoing is snoozed, ongoing and excluded are not moved', (
       tester,
     ) async {
       await pumpScreen(tester);
@@ -206,6 +221,8 @@ void main() {
       await tester.tap(find.text('Excluded title'));
       await tester.pumpAndSettle();
 
+      expect(snoozes(), hasLength(1));
+      expect((snoozes().single.arguments as Map)['keys'], ['ongoing-key']);
       expect(moves(), isEmpty);
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.text('Excluded title'), findsOneWidget);

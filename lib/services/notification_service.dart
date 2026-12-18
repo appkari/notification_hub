@@ -591,6 +591,7 @@ class NotificationService {
   /// a test checks this.
   static const String getActiveMethod = 'getActiveNotifications';
   static const String moveActiveMethod = 'moveActiveNotificationsToApp';
+  static const String snoozeActiveMethod = 'snoozeActiveNotifications';
 
   /// What is in the notification bar right now. Read-only: nothing is dismissed.
   Future<TraySnapshot> getTraySnapshot() async {
@@ -622,6 +623,27 @@ class NotificationService {
       return (moved ?? const []).map((e) => e.toString()).toSet();
     } catch (e) {
       debugPrint('NotificationService: Failed to move notifications: $e');
+      return {};
+    }
+  }
+
+  /// Asks Android to snooze notifications that cannot be removed. Returns the
+  /// keys Android accepted; read the notification bar again to see whether
+  /// they really went away.
+  Future<Set<String>> snoozeActive(
+    Iterable<String> keys, {
+    Duration duration = const Duration(days: 7),
+  }) async {
+    final list = keys.toList();
+    if (list.isEmpty) return {};
+    try {
+      final accepted = await _notificationChannel.invokeMethod<List<dynamic>>(
+        snoozeActiveMethod,
+        {'keys': list, 'durationMs': duration.inMilliseconds},
+      );
+      return (accepted ?? const []).map((e) => e.toString()).toSet();
+    } catch (e) {
+      debugPrint('NotificationService: Failed to snooze notifications: $e');
       return {};
     }
   }

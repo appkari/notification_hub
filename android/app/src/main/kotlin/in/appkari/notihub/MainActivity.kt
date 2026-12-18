@@ -119,6 +119,12 @@ class MainActivity : FlutterActivity() {
                     val service = NotiHubNotificationService.instance
                     result.success(service?.moveToApp(keys) ?: emptyList<String>())
                 }
+                "snoozeActiveNotifications" -> {
+                    val keys = call.argument<List<String>>("keys") ?: emptyList()
+                    val durationMs = call.argument<Number>("durationMs")?.toLong() ?: 0L
+                    val service = NotiHubNotificationService.instance
+                    result.success(service?.snooze(keys, durationMs) ?: emptyList<String>())
+                }
                 "getActiveNotifications" -> {
                     val service = NotiHubNotificationService.instance
                     if (service == null) {
