@@ -5,9 +5,6 @@ import 'package:flutter/material.dart'
         BuildContext,
         Center,
         CircularProgressIndicator,
-        Colors,
-        FloatingActionButton,
-        FloatingActionButtonLocation,
         Icon,
         IconButton,
         Icons,
@@ -16,14 +13,10 @@ import 'package:flutter/material.dart'
         Scaffold,
         ScaffoldMessenger,
         SnackBar,
-        SingleTickerProviderStateMixin,
+        Stack,
         SnackBarAction,
         State,
         StatefulWidget,
-        Tab,
-        TabBar,
-        TabBarView,
-        TabController,
         Text,
         TextButton,
         Widget,
@@ -37,7 +30,7 @@ import 'notification_history_screen.dart' show NotificationHistoryScreen;
 // Import the new widgets
 import '../widgets/home/permission_request_widget.dart';
 import '../widgets/home/notification_list_view.dart';
-import '../widgets/home/notification_bar_view.dart';
+import '../widgets/home/draggable_clear_button.dart';
 // The following two imports are needed in the other files, not here anymore
 // import '../widgets/home/app_notification_card.dart';
 // import '../widgets/home/notification_item_widget.dart';
@@ -49,10 +42,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabs;
-
+class _HomeScreenState extends State<HomeScreen> {
   // Remove infinite scrolling state from here
   // final ScrollController _scrollController = ScrollController();
   // bool _hasMoreData = true;
@@ -60,16 +50,12 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 2, vsync: this)..addListener(() {
-      if (mounted) setState(() {});
-    });
     // Remove infinite scrolling listener from here
     // _scrollController.addListener(_onScroll);
   }
 
   @override
   void dispose() {
-    _tabs.dispose();
     // Remove infinite scrolling controller disposal from here
     // _scrollController.dispose();
     super.dispose();
@@ -147,13 +133,7 @@ class _HomeScreenState extends State<HomeScreen>
       builder: (context, provider, child) {
         final groupedNotifications = provider.getNotificationsByApp();
         final showClearAllButton =
-            provider.isListening &&
-            groupedNotifications.isNotEmpty &&
-            _tabs.index == 0;
-        final showTabs =
-            provider.isInitialized &&
-            provider.initError == null &&
-            provider.isListening;
+            provider.isListening && groupedNotifications.isNotEmpty;
 
         return Scaffold(
           appBar: AppBar(
@@ -178,31 +158,7 @@ class _HomeScreenState extends State<HomeScreen>
                 },
               ),
             ],
-            bottom:
-                showTabs
-                    ? TabBar(
-                      controller: _tabs,
-                      tabs: const [
-                        Tab(text: 'Saved'),
-                        Tab(text: 'Notification bar'),
-                      ],
-                    )
-                    : null,
           ),
-          floatingActionButton:
-              showClearAllButton
-                  ? FloatingActionButton.extended(
-                    onPressed: () {
-                      _confirmClearAllNotifications(context, provider);
-                    },
-                    backgroundColor: Colors.red,
-                    foregroundColor: Colors.white,
-                    icon: const Icon(Icons.delete_sweep),
-                    label: const Text('Clear All'),
-                  )
-                  : null,
-          floatingActionButtonLocation:
-              FloatingActionButtonLocation.centerFloat,
           body: () {
             if (!provider.isInitialized) {
               return const Center(child: CircularProgressIndicator());
@@ -222,17 +178,14 @@ class _HomeScreenState extends State<HomeScreen>
               return const PermissionRequestWidget();
             }
 
-            return TabBarView(
-              controller: _tabs,
+            return Stack(
               children: [
-                groupedNotifications.isEmpty
-                    ? const EmptyState(
-                      icon: Icons.notifications_off,
-                      title: 'No notifications yet',
-                      message: 'Notifications will appear here as they arrive',
-                    )
-                    : const NotificationListView(),
-                const NotificationBarView(),
+                const NotificationListView(),
+                if (showClearAllButton)
+                  DraggableClearButton(
+                    onPressed:
+                        () => _confirmClearAllNotifications(context, provider),
+                  ),
               ],
             );
           }(),

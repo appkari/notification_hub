@@ -7,24 +7,24 @@ import '../../models/notification_model.dart'
     show SnoozedNotification, TrayNotification, TraySnapshot;
 import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../services/icon_cache_service.dart' show IconCacheService;
-import '../empty_state.dart' show EmptyState;
 
-/// Lists what is in the notification bar right now: alerting, silent, then
-/// ongoing. Tapping an alerting or silent one saves it in Notification Hub and
-/// removes it from the notification bar. Ongoing ones can be snoozed.
+/// The silent and ongoing notifications in the notification bar, shown below
+/// the saved notifications. Tapping a silent one saves it in Notification Hub
+/// and removes it from the notification bar. Ongoing ones can be snoozed.
 class NotificationBarView extends StatefulWidget {
   const NotificationBarView({super.key});
 
   @override
-  State<NotificationBarView> createState() => _NotificationBarViewState();
+  State<NotificationBarView> createState() => NotificationBarViewState();
 }
 
-class _NotificationBarViewState extends State<NotificationBarView> {
+class NotificationBarViewState extends State<NotificationBarView> {
   List<TrayNotification>? _active;
   TraySnapshot? _snapshot;
   Set<String> _excludedApps = {};
   Set<String> _excludedChannels = {};
   List<SnoozedNotification> _snoozed = [];
+  int _lastSavedCount = -1;
 
   static bool _isOwn(TrayNotification n) =>
       n.packageName.startsWith('in.appkari.notihub');
@@ -199,27 +199,54 @@ class _NotificationBarViewState extends State<NotificationBarView> {
     }
   }
 
+  /// Reloads the notification bar. Called by the home list on pull-to-refresh.
+  Future<void> refresh() => _load();
+
   @override
   Widget build(BuildContext context) {
     return Consumer<NotificationProvider>(
       builder: (context, provider, _) {
+        // A new saved notification usually means the notification bar changed.
+        final savedCount = provider.notifications.length;
+        if (_lastSavedCount != savedCount) {
+          final first = _lastSavedCount == -1;
+          _lastSavedCount = savedCount;
+          if (!first) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _load();
+            });
+          }
+        }
         final active = _active;
-        final all = active ?? const <TrayNotification>[];
-        final silent = all.where((n) => n.canRemove && n.isSilent).toList();
-        final other = all.where((n) => n.canRemove && !n.isSilent).toList();
-        final ongoing = all.where((n) => !n.canRemove).toList();
+        if (active == null || !provider.isListening) {
+          return const SizedBox.shrink();
+        }
+        final snapshot = _snapshot;
+        if (snapshot != null && !snapshot.connected) {
+          return Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              'Cannot read the notification bar: ${snapshot.error ?? 'Unknown error'}. '
+              'Pull down to retry. If it keeps failing, turn notification access off and on again for this app in system settings.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          );
+        }
+        final silent = active.where((n) => n.canRemove && n.isSilent).toList();
+        final ongoing = active.where((n) => !n.canRemove).toList();
 
         return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+            if (silent.isNotEmpty) ...[
+              Row(
                 children: [
-                  IconButton(
-                    icon: const Icon(Icons.refresh),
-                    tooltip: 'Refresh',
-                    onPressed: _load,
+                  Expanded(
+                    child: _header(
+                      context,
+                      'Silent (${silent.length})',
+                      'No sound, shown in the Silent section. Tap to save in Notification Hub and remove from the bar.',
+                    ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.visibility_off_outlined),
@@ -231,109 +258,28 @@ class _NotificationBarViewState extends State<NotificationBarView> {
                   ),
                 ],
               ),
-            ),
-            Expanded(
-              child: () {
-                if (active == null) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (!provider.isListening) {
-                  return const EmptyState(
-                    icon: Icons.notifications_off,
-                    title: 'Notification access is off',
-                    message:
-                        'Turn on notification access to see what is in the notification bar.',
-                  );
-                }
-                final snapshot = _snapshot;
-                if (snapshot != null && !snapshot.connected) {
-                  return EmptyState(
-                    icon: Icons.error_outline,
-                    title: 'Cannot read the notification bar',
-                    message:
-                        '${snapshot.error ?? 'Unknown error'}\n\n'
-                        'Tap refresh. If it keeps failing, turn notification access off and on again for this app in system settings.',
-                  );
-                }
-                if (active.isEmpty && _snoozed.isEmpty) {
-                  return const EmptyState(
-                    icon: Icons.notifications_none,
-                    title: 'Nothing in the notification bar',
-                    message: 'There are no notifications to show right now.',
-                  );
-                }
-                return RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                        child: Text(
-                          'Read ${active.length} notifications from the notification bar: '
-                          '${silent.length} silent, ${other.length} not silent, '
-                          '${ongoing.length} ongoing. '
-                          'Removed notifications are saved in Notification Hub.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      if (other.isNotEmpty) ...[
-                        _header(
-                          context,
-                          'Alerting (${other.length})',
-                          'Make a sound or pop up. Tap to save in Notification Hub and remove from the bar.',
-                        ),
-                        for (final n in other) _tile(provider, n),
-                      ],
-                      _header(
-                        context,
-                        'Silent (${silent.length})',
-                        'No sound, shown in the Silent section. Tap to save in Notification Hub and remove from the bar.',
-                      ),
-                      if (silent.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
-                          child: Text(
-                            'None of the notifications in the notification bar are silent.',
-                          ),
-                        ),
-                      for (final n in silent) _tile(provider, n),
-                      if (ongoing.isNotEmpty || _snoozed.isNotEmpty) ...[
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 16, 8, 0),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  'Ongoing - cannot be removed (${ongoing.length + _snoozed.length})',
-                                  style:
-                                      Theme.of(context).textTheme.titleMedium,
-                                ),
-                              ),
-                              if (ongoing.isNotEmpty)
-                                TextButton(
-                                  onPressed: () => _snooze(provider, ongoing),
-                                  child: const Text('Snooze all'),
-                                ),
-                            ],
-                          ),
-                        ),
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
-                          child: Text(
-                            'Running services and similar. Tap one to snooze it (Android may refuse), or use the settings button.',
-                          ),
-                        ),
-                        for (final n in ongoing) _tile(provider, n),
-                        for (final n in _snoozed) _snoozedTile(provider, n),
-                      ],
-                    ],
+              for (final n in silent) _tile(provider, n),
+            ],
+            if (ongoing.isNotEmpty || _snoozed.isNotEmpty) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: _header(
+                      context,
+                      'Ongoing - cannot be removed (${ongoing.length + _snoozed.length})',
+                      'Running services and similar. Tap one to snooze it (Android may refuse), or use the settings button.',
+                    ),
                   ),
-                );
-              }(),
-            ),
+                  if (ongoing.isNotEmpty)
+                    TextButton(
+                      onPressed: () => _snooze(provider, ongoing),
+                      child: const Text('Snooze all'),
+                    ),
+                ],
+              ),
+              for (final n in ongoing) _tile(provider, n),
+              for (final n in _snoozed) _snoozedTile(provider, n),
+            ],
           ],
         );
       },

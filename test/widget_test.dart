@@ -323,10 +323,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Clear All'));
+    await tester.tap(find.byTooltip('Clear all (drag to move)'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Clear All').last);
+    await tester.tap(find.text('Clear All'));
     await tester.pumpAndSettle();
 
     expect(provider.notifications, isEmpty);

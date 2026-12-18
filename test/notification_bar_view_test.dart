@@ -164,22 +164,16 @@ void main() {
             .where((c) => c.method == NotificationService.moveActiveMethod)
             .toList();
 
-    testWidgets('lists alerting, then silent, then ongoing, with importance', (
-      tester,
-    ) async {
+    testWidgets('lists silent, then ongoing, with importance', (tester) async {
       await pumpScreen(tester);
 
-      expect(find.textContaining('Read 4 notifications'), findsOneWidget);
       expect(find.text('Silent (2)'), findsOneWidget);
-      expect(find.text('Alerting (1)'), findsOneWidget);
+      expect(find.text('Alerting (1)'), findsNothing);
       expect(find.text('Ongoing - cannot be removed (1)'), findsOneWidget);
       double top(String text) => tester.getTopLeft(find.text(text)).dy;
-      expect(top('Quiet title'), greaterThan(top('Loud title')));
       expect(top('Ongoing title'), greaterThan(top('Quiet title')));
       expect(find.text('Quiet title'), findsOneWidget);
-      expect(find.text('Loud title'), findsOneWidget);
       expect(find.textContaining('Importance: Low'), findsWidgets);
-      expect(find.textContaining('Importance: Default'), findsOneWidget);
     });
 
     testWidgets('says so when the listener is not connected', (tester) async {
@@ -195,9 +189,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Cannot read the notification bar'), findsOneWidget);
+      expect(
+        find.textContaining('Cannot read the notification bar'),
+        findsOneWidget,
+      );
       expect(find.textContaining('not connected yet'), findsOneWidget);
-      expect(find.text('Nothing in the notification bar'), findsNothing);
     });
 
     testWidgets('says so when the native call fails', (tester) async {
@@ -213,7 +209,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Cannot read the notification bar'), findsOneWidget);
+      expect(
+        find.textContaining('Cannot read the notification bar'),
+        findsOneWidget,
+      );
       expect(find.textContaining('boom'), findsOneWidget);
     });
 
@@ -267,7 +266,6 @@ void main() {
 
       expect(moves(), hasLength(1));
       expect((moves().single.arguments as Map)['keys'], ['quiet-key']);
-      expect(find.text('Loud title'), findsOneWidget);
     });
   });
 }
