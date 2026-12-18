@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart' show AppSpace;
+import '../theme/gradients.dart' show AppGradients;
 
 /// A titled section of a list: bold title, a quiet count, an optional line
 /// of explanation and an optional action on the right.
@@ -39,15 +40,36 @@ class SectionHeader extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.baseline,
                   textBaseline: TextBaseline.alphabetic,
                   children: [
+                    Container(
+                      width: 4,
+                      height: 20,
+                      margin: const EdgeInsets.only(right: AppSpace.s),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(2),
+                        gradient: AppGradients.brand(theme.brightness),
+                      ),
+                    ),
                     Text(title, style: theme.textTheme.headlineSmall),
                     if (count != null) ...[
                       const SizedBox(width: AppSpace.s),
-                      Text(
-                        '$count',
-                        key: ValueKey('count-$title'),
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          gradient: AppGradients.brand(
+                            theme.brightness,
+                          ).scale(0.18),
+                        ),
+                        child: Text(
+                          '$count',
+                          key: ValueKey('count-$title'),
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: theme.colorScheme.onSurface,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
                     ],

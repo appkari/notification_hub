@@ -5,6 +5,7 @@ import 'package:flutter/material.dart'
         BuildContext,
         Center,
         CircularProgressIndicator,
+        Colors,
         Icon,
         IconButton,
         Icons,
@@ -18,12 +19,14 @@ import 'package:flutter/material.dart'
         State,
         StatefulWidget,
         Text,
+        Theme,
         TextButton,
         Widget,
         showDialog;
 import 'package:provider/provider.dart' show Consumer;
 
 import '../providers/notification_provider.dart' show NotificationProvider;
+import '../theme/gradients.dart' show AuroraBackground, GradientText;
 import '../widgets/empty_state.dart' show EmptyState;
 import 'notification_history_screen.dart' show NotificationHistoryScreen;
 
@@ -93,61 +96,69 @@ class _HomeScreenState extends State<HomeScreen> {
         final showClearAllButton =
             provider.isListening && groupedNotifications.isNotEmpty;
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Notification Hub'),
-            actions: [
-              IconButton(
-                icon: const Icon(Icons.settings_outlined),
-                tooltip: 'Settings',
-                onPressed: () {
-                  Navigator.pushNamed(context, '/settings');
-                },
+        return AuroraBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(
+              backgroundColor: Colors.transparent,
+              title: GradientText(
+                'Notification Hub',
+                style: Theme.of(context).appBarTheme.titleTextStyle,
               ),
-              IconButton(
-                icon: const Icon(Icons.history),
-                tooltip: 'Notification History',
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const NotificationHistoryScreen(),
-                    ),
-                  );
-                },
-              ),
-            ],
-          ),
-          body: () {
-            if (!provider.isInitialized) {
-              return const Center(child: CircularProgressIndicator());
-            }
-
-            if (provider.initError != null) {
-              return Center(
-                child: EmptyState(
-                  icon: Icons.error_outline,
-                  title: 'Could not start',
-                  message: provider.initError!,
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.settings_outlined),
+                  tooltip: 'Settings',
+                  onPressed: () {
+                    Navigator.pushNamed(context, '/settings');
+                  },
                 ),
-              );
-            }
-
-            if (!provider.isListening) {
-              return const PermissionRequestWidget();
-            }
-
-            return Stack(
-              children: [
-                const NotificationListView(),
-                if (showClearAllButton)
-                  DraggableClearButton(
-                    onPressed:
-                        () => _confirmClearAllNotifications(context, provider),
-                  ),
+                IconButton(
+                  icon: const Icon(Icons.history),
+                  tooltip: 'Notification History',
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const NotificationHistoryScreen(),
+                      ),
+                    );
+                  },
+                ),
               ],
-            );
-          }(),
+            ),
+            body: () {
+              if (!provider.isInitialized) {
+                return const Center(child: CircularProgressIndicator());
+              }
+
+              if (provider.initError != null) {
+                return Center(
+                  child: EmptyState(
+                    icon: Icons.error_outline,
+                    title: 'Could not start',
+                    message: provider.initError!,
+                  ),
+                );
+              }
+
+              if (!provider.isListening) {
+                return const PermissionRequestWidget();
+              }
+
+              return Stack(
+                children: [
+                  const NotificationListView(),
+                  if (showClearAllButton)
+                    DraggableClearButton(
+                      onPressed:
+                          () =>
+                              _confirmClearAllNotifications(context, provider),
+                    ),
+                ],
+              );
+            }(),
+          ),
         );
       },
     );
