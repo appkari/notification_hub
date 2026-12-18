@@ -9,7 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:notihub/database/app_database.dart' as db;
 import 'package:notihub/models/notification_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
-import 'package:notihub/screens/silent_notifications_screen.dart';
+import 'package:notihub/widgets/home/notification_bar_view.dart';
 import 'package:notihub/services/notification_service.dart';
 import 'package:notihub/services/notification_store.dart';
 
@@ -62,10 +62,13 @@ void main() {
     const channel = MethodChannel('notification_capture');
     final calls = <MethodCall>[];
     var nativeState = 'ok';
+    final snoozedKeys = <String>{};
 
     void mockNative(WidgetTester tester) {
       calls.clear();
       nativeState = 'ok';
+      snoozedKeys.clear();
+      SharedPreferences.setMockInitialValues({});
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         call,
       ) async {
@@ -85,26 +88,44 @@ void main() {
             return {
               'connected': true,
               'error': null,
-              'items': [
-                _tray('quiet-key', 'com.quiet', 'Quiet title', silent: true),
-                _tray('loud-key', 'com.loud', 'Loud title', silent: false),
-                _tray(
-                  'ongoing-key',
-                  'com.ongoing',
-                  'Ongoing title',
-                  silent: true,
-                  canRemove: false,
-                ),
-                _tray(
-                  'excluded-key',
-                  'com.whatsapp',
-                  'Excluded title',
-                  silent: true,
-                ),
-              ],
+              'items':
+                  <Object?>[
+                        _tray(
+                          'quiet-key',
+                          'com.quiet',
+                          'Quiet title',
+                          silent: true,
+                        ),
+                        _tray(
+                          'loud-key',
+                          'com.loud',
+                          'Loud title',
+                          silent: false,
+                        ),
+                        _tray(
+                          'ongoing-key',
+                          'com.ongoing',
+                          'Ongoing title',
+                          silent: true,
+                          canRemove: false,
+                        ),
+                        _tray(
+                          'excluded-key',
+                          'com.whatsapp',
+                          'Excluded title',
+                          silent: true,
+                        ),
+                      ]
+                      .where((m) => !snoozedKeys.contains((m as Map)['key']))
+                      .toList(),
             };
-          case NotificationService.moveActiveMethod:
           case NotificationService.snoozeActiveMethod:
+            final keys = List<String>.from(
+              (call.arguments as Map)['keys'] as List,
+            );
+            snoozedKeys.addAll(keys);
+            return keys;
+          case NotificationService.moveActiveMethod:
             return List<String>.from((call.arguments as Map)['keys'] as List);
         }
         return null;
@@ -127,7 +148,7 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<NotificationProvider>.value(
           value: provider,
-          child: const MaterialApp(home: SilentNotificationsScreen()),
+          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
         ),
       );
       await tester.pumpAndSettle();
@@ -169,7 +190,7 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<NotificationProvider>.value(
           value: provider,
-          child: const MaterialApp(home: SilentNotificationsScreen()),
+          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
         ),
       );
       await tester.pumpAndSettle();
@@ -187,7 +208,7 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<NotificationProvider>.value(
           value: provider,
-          child: const MaterialApp(home: SilentNotificationsScreen()),
+          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
         ),
       );
       await tester.pumpAndSettle();
@@ -210,20 +231,27 @@ void main() {
       expect(find.text('Silent (1)'), findsOneWidget);
     });
 
-    testWidgets('ongoing is snoozed, ongoing and excluded are not moved', (
+    testWidgets('ongoing is snoozed and stays listed, excluded is not moved', (
       tester,
     ) async {
       await pumpScreen(tester);
 
       await tester.tap(find.text('Ongoing title'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('1 hour'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Excluded title'));
       await tester.pumpAndSettle();
 
       expect(snoozes(), hasLength(1));
       expect((snoozes().single.arguments as Map)['keys'], ['ongoing-key']);
+      expect((snoozes().single.arguments as Map)['durationMs'], 3600000);
       expect(moves(), isEmpty);
+      // The snoozed notification stays listed with its return time.
       expect(find.text('Ongoing title'), findsOneWidget);
+      expect(find.textContaining('Snoozed - comes back'), findsOneWidget);
+      expect(find.text('Ongoing - cannot be removed (1)'), findsOneWidget);
       expect(find.text('Excluded title'), findsOneWidget);
     });
 
