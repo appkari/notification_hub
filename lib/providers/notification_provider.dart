@@ -931,20 +931,15 @@ class NotificationProvider with ChangeNotifier {
 
   void _updatePersistentSummaryNotification() {
     if (!_enableSummaryNotificationUpdates) return;
-    // Count unique apps with notifications
-    final appSet = <String>{};
-    for (final n in _notifications) {
-      if (!n.isRemoved) appSet.add(n.packageName);
+    final saved = _notifications.where((n) => !n.isRemoved).toList()
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final packages = <String>[];
+    for (final n in saved) {
+      if (!packages.contains(n.packageName)) packages.add(n.packageName);
     }
-    final appCount = appSet.length;
-    final notifCount = _notifications.where((n) => !n.isRemoved).length;
-    if (notifCount == 0) {
-      _notificationService.cancelPersistentSummaryNotification();
-      return;
-    }
-    _notificationService.showPersistentSummaryNotification(
-      appCount: appCount,
-      notifCount: notifCount,
+    _notificationService.updateSummaryNotification(
+      count: saved.length,
+      packages: packages.take(8).toList(),
     );
   }
 
