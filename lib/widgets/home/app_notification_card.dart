@@ -1,7 +1,7 @@
 import 'dart:convert' show base64Decode;
 
 import 'package:flutter/foundation.dart' show Uint8List, VoidCallback;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Consumer, Provider;
 
 import '../../models/notification_model.dart' show AppNotification;

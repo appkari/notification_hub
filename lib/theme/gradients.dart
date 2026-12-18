@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Brand gradients. One family (coral to pink to violet) is used everywhere
 /// so the colour reads as a single system, not scattered decoration.

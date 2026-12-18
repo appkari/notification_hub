@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Provider;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import 'package:installed_apps/installed_apps.dart'
