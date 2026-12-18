@@ -7,7 +7,7 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 - **Centralized Notification Management**: View all your notifications in one place
 - **App Grouping**: Notifications are neatly organized by app for better management
 - **Notification Filtering**: Exclude specific apps from notification capture with a simple long press
-- **Silent Notifications Screen**: Lists what is in the notification bar (speaker-off icon on the home screen, or Settings). Tap a silent notification to save it in Notification Hub and remove it from the bar. Ongoing notifications (for example from foreground services) cannot be removed by any app; tapping one opens its Android settings
+- **Notification Bar Tab**: The home screen has a Notification bar tab that lists what is in the notification bar, in three sections: Alerting, Silent and Ongoing. Tap an alerting or silent notification to save it in Notification Hub and remove it from the bar. Ongoing notifications (for example foreground services) cannot be removed by any app; tap one to snooze it for a chosen time (Android may refuse). Snoozed ones stay listed with their return time, and each ongoing row has a button for the app's Android notification settings
 - **Single Status Notification**: One persistent notification shows icons of the latest apps and how many notifications are saved
 - **Dashmon Integration**: View notification statistics and patterns with Dashmon integration
 - **Privacy Focused**: All data stays on your device with no cloud uploads

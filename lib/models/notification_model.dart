@@ -216,3 +216,68 @@ class NotificationChannelInfo {
 
   String get storageKey => '$packageName|$channelId';
 }
+
+/// An ongoing notification the user asked Android to snooze. Android has no
+/// way to bring a snoozed notification back early, so the app remembers it to
+/// keep showing it until [until].
+class SnoozedNotification {
+  const SnoozedNotification({
+    required this.key,
+    required this.packageName,
+    required this.appName,
+    required this.title,
+    required this.body,
+    required this.until,
+    this.channelId,
+    this.channelName,
+  });
+
+  final String key;
+  final String packageName;
+  final String appName;
+  final String title;
+  final String body;
+  final DateTime until;
+  final String? channelId;
+  final String? channelName;
+
+  factory SnoozedNotification.from(TrayNotification n, DateTime until) =>
+      SnoozedNotification(
+        key: n.key,
+        packageName: n.packageName,
+        appName: n.appName,
+        title: n.title,
+        body: n.body,
+        until: until,
+        channelId: n.channelId,
+        channelName: n.channelName,
+      );
+
+  Map<String, Object?> toJson() => {
+    'key': key,
+    'packageName': packageName,
+    'appName': appName,
+    'title': title,
+    'body': body,
+    'until': until.millisecondsSinceEpoch,
+    'channelId': channelId,
+    'channelName': channelName,
+  };
+
+  static SnoozedNotification? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final key = raw['key'];
+    final until = raw['until'];
+    if (key is! String || key.isEmpty || until is! int) return null;
+    return SnoozedNotification(
+      key: key,
+      packageName: (raw['packageName'] ?? '').toString(),
+      appName: (raw['appName'] ?? '').toString(),
+      title: (raw['title'] ?? '').toString(),
+      body: (raw['body'] ?? '').toString(),
+      until: DateTime.fromMillisecondsSinceEpoch(until),
+      channelId: raw['channelId'] as String?,
+      channelName: raw['channelName'] as String?,
+    );
+  }
+}
