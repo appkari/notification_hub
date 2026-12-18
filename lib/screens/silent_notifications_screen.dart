@@ -105,9 +105,10 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
     await Future<void>.delayed(const Duration(milliseconds: 800));
     await _load();
     if (!mounted) return;
-    final still = (_active ?? const <TrayNotification>[])
-        .where((n) => keys.contains(n.key))
-        .length;
+    final still =
+        (_active ?? const <TrayNotification>[])
+            .where((n) => keys.contains(n.key))
+            .length;
     final gone = keys.length - still;
     messenger
       ..clearSnackBars()
@@ -211,6 +212,10 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
+                  if (other.isNotEmpty) ...[
+                    _header(context, 'Not silent (${other.length})'),
+                    for (final n in other) _tile(provider, n),
+                  ],
                   _header(context, 'Silent (${silent.length})'),
                   if (silent.isEmpty)
                     const Padding(
@@ -223,10 +228,6 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                       ),
                     ),
                   for (final n in silent) _tile(provider, n),
-                  if (other.isNotEmpty) ...[
-                    _header(context, 'Not silent (${other.length})'),
-                    for (final n in other) _tile(provider, n),
-                  ],
                   if (ongoing.isNotEmpty) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 16, 8, 0),
