@@ -219,7 +219,7 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
     final disabled = blocked || excluded;
     final note =
         blocked
-            ? 'Ongoing - Android does not let apps remove it. Tap for its notification settings.'
+            ? 'Ongoing - Android does not let any app remove it. Tap to open its settings and turn this notification off there.'
             : excluded
             ? 'This app is excluded in Manage Apps, so it would not be saved.'
             : null;

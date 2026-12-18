@@ -7,9 +7,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import android.widget.RemoteViews
 
 /**
  * A minimal foreground service whose only purpose is to keep the app process alive.
@@ -32,6 +35,91 @@ class NotiHubKeepaliveService : Service() {
         private const val NOTIFICATION_ID = 9998
         private const val PREFS_NAME = "notihub_prefs"
         private const val PREF_LISTENING_ENABLED = "pref_listening_enabled"
+
+        private const val MAX_ICONS = 8
+        private const val ICON_PX = 72
+
+        @Volatile private var savedCount = 0
+        @Volatile private var savedPackages: List<String> = emptyList()
+        @Volatile private var running = false
+
+        /** Updates the saved-count summary shown in the persistent notification. */
+        fun updateSummary(context: Context, count: Int, packages: List<String>) {
+            savedCount = count
+            savedPackages = packages
+            if (!running) return
+            try {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.notify(NOTIFICATION_ID, buildNotification(context))
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to update summary notification: ${e.message}")
+            }
+        }
+
+        private fun iconBitmap(context: Context, packageName: String): Bitmap? {
+            return try {
+                val drawable = context.packageManager.getApplicationIcon(packageName)
+                val bitmap = Bitmap.createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                drawable.setBounds(0, 0, ICON_PX, ICON_PX)
+                drawable.draw(canvas)
+                bitmap
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        private fun buildNotification(context: Context): Notification {
+            val tapIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getActivity(context, 0, tapIntent, pendingFlags)
+
+            val count = savedCount
+            val text = when (count) {
+                0 -> "Listening for notifications"
+                1 -> "1 notification saved."
+                else -> "$count notifications saved."
+            }
+
+            val view = RemoteViews(context.packageName, R.layout.notification_summary)
+            view.setTextViewText(R.id.summary_text, text)
+            view.removeAllViews(R.id.summary_icons)
+            for (pkg in savedPackages.take(MAX_ICONS)) {
+                val bitmap = iconBitmap(context, pkg) ?: continue
+                val iconView = RemoteViews(context.packageName, R.layout.notification_summary_icon)
+                iconView.setImageViewBitmap(R.id.summary_icon, bitmap)
+                view.addView(R.id.summary_icons, iconView)
+            }
+
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+
+            builder
+                .setContentTitle("Notification Hub")
+                .setContentText(text)
+                .setSmallIcon(R.drawable.ic_stat_bell)
+                .setContentIntent(pendingIntent)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setShowWhen(true)
+                .setCustomContentView(view)
+                .setStyle(Notification.DecoratedCustomViewStyle())
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                builder.setVisibility(Notification.VISIBILITY_SECRET)
+            }
+            return builder.build()
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, NotiHubKeepaliveService::class.java)
@@ -74,43 +162,15 @@ class NotiHubKeepaliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        running = false
         Log.d(TAG, "Keepalive service destroyed")
         super.onDestroy()
     }
 
     private fun startForegroundWithNotification() {
         ensureChannel()
-
-        val tapIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val pendingIntent = PendingIntent.getActivity(this, 0, tapIntent, pendingFlags)
-
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-
-        builder
-            .setContentTitle("Notification Hub")
-            .setContentText("Listening for notifications")
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-            .setAutoCancel(false)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            builder.setVisibility(Notification.VISIBILITY_SECRET)
-        }
-
-        startForeground(NOTIFICATION_ID, builder.build())
+        running = true
+        startForeground(NOTIFICATION_ID, buildNotification(this))
         Log.d(TAG, "Foreground notification posted")
     }
 

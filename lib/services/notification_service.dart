@@ -643,44 +643,28 @@ class NotificationService {
     _programmaticallyRemovedKeys.remove(key);
   }
 
-  Future<void> showPersistentSummaryNotification({
-    required int appCount,
-    required int notifCount,
+  /// Updates the single persistent notification (app icons and the saved
+  /// count). It is the same notification that keeps the listener alive.
+  Future<void> updateSummaryNotification({
+    required int count,
+    required List<String> packages,
   }) async {
-    await _initializeLocalNotifications();
-    const AndroidNotificationDetails androidPlatformChannelSpecifics =
-        AndroidNotificationDetails(
-          'summary_channel_silent',
-          'Notification Summary',
-          channelDescription: 'Shows a persistent summary of notifications',
-          importance:
-              Importance.min, // Minimize importance to reduce interference
-          priority: Priority.min,
-          ongoing: true,
-          onlyAlertOnce: true,
-          showWhen: false,
-          playSound: false,
-          enableVibration: false,
-          autoCancel: false,
-          silent: true, // Make it completely silent
-          category: AndroidNotificationCategory.status,
-        );
-    const NotificationDetails platformChannelSpecifics = NotificationDetails(
-      android: androidPlatformChannelSpecifics,
-    );
-    await _localNotificationsPlugin.show(
-      9999, // Arbitrary id for summary notification
-      'Notification Hub Summary',
-      '$appCount app${appCount == 1 ? '' : 's'} with $notifCount notification${notifCount == 1 ? '' : 's'}',
-      platformChannelSpecifics,
-      payload: null,
-    );
+    try {
+      if (!_legacySummaryCancelled) {
+        _legacySummaryCancelled = true;
+        await _initializeLocalNotifications();
+        await _localNotificationsPlugin.cancel(9999);
+      }
+      await _notificationChannel.invokeMethod('updateSummary', {
+        'count': count,
+        'packages': packages,
+      });
+    } catch (e) {
+      debugPrint('NotificationService: Failed to update summary: $e');
+    }
   }
 
-  Future<void> cancelPersistentSummaryNotification() async {
-    await _initializeLocalNotifications();
-    await _localNotificationsPlugin.cancel(9999);
-  }
+  bool _legacySummaryCancelled = false;
 
   // Launch the app that created the notification
   Future<bool> launchApp(String packageName) async {
