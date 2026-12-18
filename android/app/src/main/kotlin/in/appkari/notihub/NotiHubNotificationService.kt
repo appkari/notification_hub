@@ -394,9 +394,16 @@ class NotiHubNotificationService : NotificationListenerService() {
 
         // Cancel any pending debounced post for this key so a stale "new"
         // notification is never forwarded to Flutter after the removal.
+        // Exception: when this service removed it from the tray itself, the
+        // removal arrives within milliseconds, before the debounce fires.
+        // Dropping the post then would mean the notification is never saved,
+        // so it is forwarded right away instead.
         val key = sbn.key
         pendingRunnables.remove(key)?.let { debounceHandler.removeCallbacks(it) }
-        pendingPostedNotifications.remove(key)
+        val pendingPost = pendingPostedNotifications.remove(key)
+        if (pendingPost != null && programmaticallyRemovedKeys.contains(key) && isListening) {
+            forwardPostedNotification(pendingPost)
+        }
 
         if (!isListening) {
             Log.d("NotiHubService", "isListening is false, not forwarding removal to Flutter")
