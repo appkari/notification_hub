@@ -127,6 +127,8 @@ bash scripts/release.sh prod
 
 The script bumps `pubspec.yaml` version, commits, creates a tag (`prod@X.Y.Z` or `dev@X.Y.Z`), and pushes. Codemagic picks up the tag automatically.
 
+**Promoting to closed testing (alpha):** run the `Promote Play release` workflow manually from the Actions tab (internal to alpha by default). It promotes the existing release without rebuilding, using the repo secret `GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS`. Play sends a release to review when it lands on a track that needs review, unless Managed publishing is on in the Play Console.
+
 **GitHub Actions**: The prod GH workflow (`release-prod.yml`) only runs `flutter analyze` + `flutter test` for validation. Codemagic handles all builds and deploys.
 
 ## Known Issues
