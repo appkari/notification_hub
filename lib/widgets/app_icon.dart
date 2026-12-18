@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../theme/app_theme.dart' show AppRadius;
+import '../theme/gradients.dart' show AppGradients;
 
 /// An app's icon as a rounded square. Falls back to the first letter of the
 /// app name when no icon is cached.
@@ -78,14 +79,16 @@ class _AppIconState extends State<AppIcon> {
         widget.label.trim().isEmpty
             ? '?'
             : widget.label.trim().characters.first.toUpperCase();
-    return ColoredBox(
-      color: scheme.surfaceContainerHigh,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: AppGradients.forKey(widget.packageName, scheme.brightness),
+      ),
       child: Center(
         child: Text(
           letter,
           style: Theme.of(context).textTheme.titleSmall?.copyWith(
             fontSize: widget.size * 0.42,
-            color: scheme.onSurfaceVariant,
+            color: Colors.white,
           ),
         ),
       ),

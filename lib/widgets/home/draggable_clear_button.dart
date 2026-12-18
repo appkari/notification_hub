@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../theme/gradients.dart' show AppGradients;
+
 /// A round tick button that can be dragged anywhere on the screen. The spot is
 /// remembered. Place it in the body of a screen; it fills the available space.
 class DraggableClearButton extends StatefulWidget {
@@ -72,21 +74,36 @@ class _DraggableClearButtonState extends State<DraggableClearButton> {
                 onPanEnd: (_) => _save(),
                 child: Tooltip(
                   message: 'Clear all (drag to move)',
-                  child: Material(
-                    color: Theme.of(context).colorScheme.tertiary,
-                    shape: const CircleBorder(),
-                    elevation: 3,
-                    shadowColor: Colors.black54,
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: widget.onPressed,
-                      child: SizedBox(
-                        width: size,
-                        height: size,
-                        child: Icon(
-                          Icons.check,
-                          size: 26,
-                          color: Theme.of(context).colorScheme.onTertiary,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: AppGradients.brand(
+                        Theme.of(context).brightness,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: AppGradients.colors(
+                            Theme.of(context).brightness,
+                          )[1].withValues(alpha: 0.45),
+                          blurRadius: 18,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: widget.onPressed,
+                        child: const SizedBox(
+                          width: size,
+                          height: size,
+                          child: Icon(
+                            Icons.check,
+                            size: 28,
+                            color: Colors.white,
+                          ),
                         ),
                       ),
                     ),

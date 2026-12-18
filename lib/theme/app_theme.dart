@@ -25,8 +25,8 @@ class AppSpace {
   static const double xl = 40;
 }
 
-/// Colors. Warm paper and graphite ink carry the whole interface. The accent
-/// is used in one place: the clear button.
+/// Colors. Warm paper and graphite ink carry the surfaces; the brand gradient
+/// (see gradients.dart) adds the colour.
 class AppColors {
   AppColors._();
 
