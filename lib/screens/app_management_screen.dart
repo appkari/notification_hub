@@ -42,10 +42,13 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
 
     try {
       // Load all installed apps (without icons for speed)
+      // Same arguments as installed_apps 1.x took positionally: the first
+      // (excludeSystemApps) was false and the second (withIcon) was the switch.
       final apps = await InstalledApps.getInstalledApps(
-        false, // shouldReturnIcons (faster)
-        _showSystemApps, // shouldReturnSystemApps (controlled by switch)
-        '',
+        excludeSystemApps: false,
+        excludeNonLaunchableApps: false,
+        withIcon: _showSystemApps,
+        detectPlatformType: false,
       );
       if (!mounted) return;
 
@@ -96,7 +99,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
     final cached = await _iconCacheService.getIcon(packageName);
     if (cached != null) return cached;
     try {
-      final appInfo = await InstalledApps.getAppInfo(packageName, null);
+      final appInfo = await InstalledApps.getAppInfo(packageName);
       final icon = appInfo?.icon;
       if (icon != null) {
         await _iconCacheService.cacheIcon(packageName, base64Encode(icon));
