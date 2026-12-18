@@ -6,6 +6,8 @@ import 'package:flutter/material.dart'
         Center,
         CircularProgressIndicator,
         Colors,
+        AnimationController,
+        SingleTickerProviderStateMixin,
         Icon,
         IconButton,
         Icons,
@@ -41,7 +43,26 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen>
+    with SingleTickerProviderStateMixin {
+  /// Slides the saved groups away before they are cleared.
+  late final AnimationController _sweep;
+
+  @override
+  void initState() {
+    super.initState();
+    _sweep = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 620),
+    );
+  }
+
+  @override
+  void dispose() {
+    _sweep.dispose();
+    super.dispose();
+  }
+
   Future<void> _confirmClearAllNotifications(
     BuildContext context,
     NotificationProvider provider,
@@ -69,7 +90,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (shouldClear != true || !mounted) return;
 
+    await _sweep.forward(from: 0);
     final cleared = await provider.clearAllNotifications();
+    if (mounted) _sweep.value = 0;
 
     if (!mounted) return;
     ScaffoldMessenger.of(this.context)
@@ -148,7 +171,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
               return Stack(
                 children: [
-                  const NotificationListView(),
+                  NotificationListView(sweep: _sweep),
                   if (showClearAllButton)
                     DraggableClearButton(
                       onPressed:

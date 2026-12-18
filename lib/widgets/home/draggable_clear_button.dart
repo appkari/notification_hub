@@ -14,17 +14,41 @@ class DraggableClearButton extends StatefulWidget {
   State<DraggableClearButton> createState() => _DraggableClearButtonState();
 }
 
-class _DraggableClearButtonState extends State<DraggableClearButton> {
+class _DraggableClearButtonState extends State<DraggableClearButton>
+    with SingleTickerProviderStateMixin {
   static const double size = 56;
   static const _prefsKey = 'clearButtonPosition';
 
   /// Position as a fraction of the free space, so it survives rotation.
   Offset _fraction = const Offset(0.9, 0.9);
 
+  bool _shown = false;
+  bool _pressed = false;
+  bool _dragging = false;
+  late final AnimationController _burst;
+
+  @override
+  void dispose() {
+    _burst.dispose();
+    super.dispose();
+  }
+
+  void _tap() {
+    _burst.forward(from: 0);
+    widget.onPressed();
+  }
+
   @override
   void initState() {
     super.initState();
+    _burst = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 650),
+    );
     _restore();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _shown = true);
+    });
   }
 
   Future<void> _restore() async {
@@ -71,42 +95,18 @@ class _DraggableClearButtonState extends State<DraggableClearButton> {
                         (_fraction.dy + d.delta.dy / freeH).clamp(0.0, 1.0),
                       );
                     }),
-                onPanEnd: (_) => _save(),
-                child: Tooltip(
-                  message: 'Clear all (drag to move)',
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: AppGradients.brand(
-                        Theme.of(context).brightness,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: AppGradients.colors(
-                            Theme.of(context).brightness,
-                          )[1].withValues(alpha: 0.45),
-                          blurRadius: 18,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      shape: const CircleBorder(),
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: widget.onPressed,
-                        child: const SizedBox(
-                          width: size,
-                          height: size,
-                          child: Icon(
-                            Icons.check,
-                            size: 28,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
+                onPanStart: (_) => setState(() => _dragging = true),
+                onPanEnd: (_) {
+                  setState(() => _dragging = false);
+                  _save();
+                },
+                child: Listener(
+                  onPointerDown: (_) => setState(() => _pressed = true),
+                  onPointerUp: (_) => setState(() => _pressed = false),
+                  onPointerCancel: (_) => setState(() => _pressed = false),
+                  child: Tooltip(
+                    message: 'Clear all (drag to move)',
+                    child: _buildButton(context),
                   ),
                 ),
               ),
@@ -114,6 +114,77 @@ class _DraggableClearButtonState extends State<DraggableClearButton> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildButton(BuildContext context) {
+    final ring = AppGradients.colors(Theme.of(context).brightness)[1];
+    return Stack(
+      clipBehavior: Clip.none,
+      alignment: Alignment.center,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: OverflowBox(
+              maxWidth: double.infinity,
+              maxHeight: double.infinity,
+              child: AnimatedBuilder(
+                animation: _burst,
+                builder: (context, _) {
+                  final t = Curves.easeOutCubic.transform(_burst.value);
+                  if (_burst.value == 0 || _burst.isDismissed) {
+                    return const SizedBox.shrink();
+                  }
+                  return Container(
+                    width: size * (1 + t * 1.1),
+                    height: size * (1 + t * 1.1),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: ring.withValues(alpha: (1 - t) * 0.7),
+                        width: 3 * (1 - t) + 0.5,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+        AnimatedScale(
+          scale: !_shown ? 0 : (_dragging ? 1.12 : (_pressed ? 0.88 : 1)),
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutBack,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: AppGradients.brand(Theme.of(context).brightness),
+              boxShadow: [
+                BoxShadow(
+                  color: AppGradients.colors(
+                    Theme.of(context).brightness,
+                  )[1].withValues(alpha: 0.45),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Material(
+              color: Colors.transparent,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _tap,
+                child: const SizedBox(
+                  width: size,
+                  height: size,
+                  child: Icon(Icons.check, size: 28, color: Colors.white),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -4,10 +4,14 @@ import 'package:provider/provider.dart';
 import '../../providers/notification_provider.dart';
 import '../../theme/app_theme.dart' show AppSpace;
 import 'app_notification_card.dart';
+import '../motion.dart' show FadeSlideIn, SweepOut;
 import 'notification_bar_view.dart';
 
 class NotificationListView extends StatefulWidget {
-  const NotificationListView({super.key});
+  const NotificationListView({super.key, this.sweep});
+
+  /// Runs 0 to 1 to slide the saved groups away before they are cleared.
+  final Animation<double>? sweep;
 
   @override
   State<NotificationListView> createState() => _NotificationListViewState();
@@ -50,28 +54,30 @@ class _NotificationListViewState extends State<NotificationListView> {
                     // of the notification shade.
                     if (appEntries.isEmpty && index == 0) {
                       final theme = Theme.of(context);
-                      return Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          AppSpace.m,
-                          AppSpace.l,
-                          AppSpace.m,
-                          0,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Nothing saved yet',
-                              style: theme.textTheme.headlineMedium,
-                            ),
-                            const SizedBox(height: AppSpace.s),
-                            Text(
-                              'No notifications yet. Notifications will appear here as they arrive.',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
+                      return FadeSlideIn(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            AppSpace.m,
+                            AppSpace.l,
+                            AppSpace.m,
+                            0,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Nothing saved yet',
+                                style: theme.textTheme.headlineMedium,
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: AppSpace.s),
+                              Text(
+                                'No notifications yet. Notifications will appear here as they arrive.',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       );
                     }
@@ -85,10 +91,18 @@ class _NotificationListViewState extends State<NotificationListView> {
                     if (appNotifications.isEmpty) {
                       return const SizedBox.shrink();
                     }
-                    return AppNotificationCard(
-                      key: ValueKey(packageName),
-                      packageName: packageName,
-                      appNotifications: appNotifications,
+                    return FadeSlideIn(
+                      key: ValueKey('in-$packageName'),
+                      index: index,
+                      child: SweepOut(
+                        sweep: widget.sweep,
+                        index: index,
+                        child: AppNotificationCard(
+                          key: ValueKey(packageName),
+                          packageName: packageName,
+                          appNotifications: appNotifications,
+                        ),
+                      ),
                     );
                   },
                 ),
