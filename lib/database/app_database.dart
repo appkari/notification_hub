@@ -3,7 +3,6 @@ import 'package:drift/native.dart' show NativeDatabase;
 import 'package:path/path.dart' as p show join;
 import 'package:path_provider/path_provider.dart'
     show getApplicationDocumentsDirectory;
-
 import 'dart:io' show File;
 
 part 'app_database.g.dart';

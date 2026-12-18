@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
-
 import '../providers/subscription_provider.dart';
 import '../models/subscription_model.dart';
 import '../theme/app_theme.dart';

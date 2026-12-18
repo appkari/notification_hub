@@ -1,18 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Provider;
-
 import '../providers/notification_provider.dart' show NotificationProvider;
-
 import 'package:installed_apps/installed_apps.dart'
     show InstalledApps; // Changed import
 import 'package:installed_apps/app_info.dart' show AppInfo;
-
 import 'dart:async' show Timer;
 import 'dart:typed_data' show Uint8List;
-
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../theme/app_theme.dart';
-
 import 'dart:convert' show base64Encode;
 
 class AppManagementScreen extends StatefulWidget {
