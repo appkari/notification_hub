@@ -63,12 +63,26 @@ class SectionHeader extends StatelessWidget {
                             theme.brightness,
                           ).scale(0.18),
                         ),
-                        child: Text(
-                          '$count',
-                          key: ValueKey('count-$title'),
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: theme.colorScheme.onSurface,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 260),
+                          switchInCurve: Curves.easeOutBack,
+                          transitionBuilder:
+                              (child, anim) => FadeTransition(
+                                opacity: anim,
+                                child: ScaleTransition(
+                                  scale: anim,
+                                  child: child,
+                                ),
+                              ),
+                          child: Text(
+                            '$count',
+                            key: ValueKey('count-$title-$count'),
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: theme.colorScheme.onSurface,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                           ),
                         ),
                       ),

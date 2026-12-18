@@ -5,6 +5,7 @@ import '../../models/notification_model.dart'
     show SnoozedNotification, TrayNotification, TraySnapshot;
 import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../theme/app_theme.dart' show AppSpace;
+import '../motion.dart' show FadeSlideIn;
 import '../app_icon.dart' show AppIcon;
 import '../section_header.dart' show SectionHeader;
 
@@ -344,7 +345,9 @@ class NotificationBarViewState extends State<NotificationBarView> {
         ),
       ),
     );
-    return dimmed ? Opacity(opacity: 0.7, child: content) : content;
+    return FadeSlideIn(
+      child: dimmed ? Opacity(opacity: 0.7, child: content) : content,
+    );
   }
 
   Widget _snoozedTile(NotificationProvider provider, SnoozedNotification n) {
