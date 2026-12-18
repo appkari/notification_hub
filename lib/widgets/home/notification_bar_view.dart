@@ -313,7 +313,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
         [
           if (n.body.isNotEmpty) n.body,
           '${n.appName}${n.channelName != null ? ' - ${n.channelName}' : ''}',
-          'Snoozed - comes back around $when',
+          'Snoozed till $when',
         ].join('\n'),
         maxLines: 4,
         overflow: TextOverflow.ellipsis,
