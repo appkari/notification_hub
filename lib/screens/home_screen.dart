@@ -27,13 +27,9 @@ import '../providers/notification_provider.dart' show NotificationProvider;
 import '../widgets/empty_state.dart' show EmptyState;
 import 'notification_history_screen.dart' show NotificationHistoryScreen;
 
-// Import the new widgets
 import '../widgets/home/permission_request_widget.dart';
 import '../widgets/home/notification_list_view.dart';
 import '../widgets/home/draggable_clear_button.dart';
-// The following two imports are needed in the other files, not here anymore
-// import '../widgets/home/app_notification_card.dart';
-// import '../widgets/home/notification_item_widget.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -43,44 +39,6 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  // Remove infinite scrolling state from here
-  // final ScrollController _scrollController = ScrollController();
-  // bool _hasMoreData = true;
-  // bool _isLoadingMore = false;
-  @override
-  void initState() {
-    super.initState();
-    // Remove infinite scrolling listener from here
-    // _scrollController.addListener(_onScroll);
-  }
-
-  @override
-  void dispose() {
-    // Remove infinite scrolling controller disposal from here
-    // _scrollController.dispose();
-    super.dispose();
-  }
-
-  // Remove infinite scrolling logic from here
-  // Future<void> _onScroll() async {
-  //   if (!_isLoadingMore &&
-  //       _hasMoreData &&
-  //       _scrollController.position.pixels >=
-  //           _scrollController.position.maxScrollExtent * 0.8) {
-  //     _isLoadingMore = true;
-  //     final hasMore =
-  //         await Provider.of<NotificationProvider>(
-  //           context,
-  //           listen: false,
-  //         ).loadMoreNotifications();
-
-  //     setState(() {
-  //       _hasMoreData = hasMore;
-  //       _isLoadingMore = false;
-  //     });
-  //   }
-  // }
-
   Future<void> _confirmClearAllNotifications(
     BuildContext context,
     NotificationProvider provider,
@@ -140,7 +98,8 @@ class _HomeScreenState extends State<HomeScreen> {
             title: const Text('Notification Hub'),
             actions: [
               IconButton(
-                icon: const Icon(Icons.settings),
+                icon: const Icon(Icons.settings_outlined),
+                tooltip: 'Settings',
                 onPressed: () {
                   Navigator.pushNamed(context, '/settings');
                 },
@@ -193,11 +152,4 @@ class _HomeScreenState extends State<HomeScreen> {
       },
     );
   }
-
-  // Remove extracted widget build methods
-  // Widget _buildPermissionRequest(NotificationProvider provider) {...}
-  // Widget _buildNotificationList(...) {...}
-  // Widget _buildDefaultIcon() {...}
-  // Widget _buildNotificationCard({...}) {...}
-  // Widget _buildNotificationItem(AppNotification notification) {...}
 }

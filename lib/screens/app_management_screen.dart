@@ -1,37 +1,4 @@
-import 'package:flutter/material.dart'
-    show
-        AppBar,
-        BorderRadius,
-        BuildContext,
-        Center,
-        CircularProgressIndicator,
-        Column,
-        EdgeInsets,
-        Expanded,
-        Icon,
-        Icons,
-        Image,
-        InputDecoration,
-        ListTile,
-        ListView,
-        OutlineInputBorder,
-        Padding,
-        Scaffold,
-        ScaffoldMessenger,
-        SnackBar,
-        SnackBarAction,
-        State,
-        StatefulWidget,
-        Text,
-        TextField,
-        Widget,
-        FutureBuilder,
-        ConnectionState,
-        Switch,
-        Row,
-        SizedBox,
-        TextStyle,
-        Checkbox;
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart' show Provider;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import 'package:installed_apps/installed_apps.dart'
@@ -40,6 +7,7 @@ import 'package:installed_apps/app_info.dart' show AppInfo;
 import 'dart:async' show Timer;
 import 'dart:typed_data' show Uint8List;
 import '../services/icon_cache_service.dart' show IconCacheService;
+import '../theme/app_theme.dart';
 import 'dart:convert' show base64Encode;
 
 class AppManagementScreen extends StatefulWidget {
@@ -146,7 +114,12 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(8.0),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpace.m,
+              AppSpace.s,
+              AppSpace.m,
+              AppSpace.s,
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -160,16 +133,13 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                         });
                       });
                     },
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       hintText: 'Search apps...',
-                      prefixIcon: const Icon(Icons.search),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
+                      prefixIcon: Icon(Icons.search),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: AppSpace.s),
                 Column(
                   children: [
                     Switch(
@@ -181,7 +151,10 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                         await _loadApps();
                       },
                     ),
-                    Text('Show system apps', style: TextStyle(fontSize: 10)),
+                    Text(
+                      'Show system apps',
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
                   ],
                 ),
               ],
@@ -192,8 +165,14 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                 _isLoading
                     ? const Center(child: CircularProgressIndicator())
                     : _filteredApps.isEmpty
-                    ? const Center(child: Text('No apps found.'))
-                    : ListView.builder(
+                    ? Center(
+                      child: Text(
+                        'No apps found.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    )
+                    : ListView.separated(
+                      separatorBuilder: (_, _) => const Divider(),
                       itemCount: _filteredApps.length,
                       itemBuilder: (context, index) {
                         final app = _filteredApps[index];
@@ -206,17 +185,27 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                               if (snapshot.connectionState ==
                                       ConnectionState.done &&
                                   snapshot.data != null) {
-                                return Image.memory(
-                                  snapshot.data!,
-                                  width: 40,
-                                  height: 40,
+                                return ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Image.memory(
+                                    snapshot.data!,
+                                    width: 40,
+                                    height: 40,
+                                  ),
                                 );
                               } else {
-                                return const Icon(Icons.apps);
+                                return const SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(Icons.apps),
+                                );
                               }
                             },
                           ),
-                          title: Text(app.name),
+                          title: Text(
+                            app.name,
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
                           subtitle: Text(app.packageName),
                           trailing: Checkbox(
                             value: isSelected,

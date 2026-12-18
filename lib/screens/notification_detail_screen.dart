@@ -1,38 +1,12 @@
-import 'package:flutter/material.dart'
-    show
-        AppBar,
-        BuildContext,
-        Card,
-        CircleAvatar,
-        Colors,
-        Column,
-        CrossAxisAlignment,
-        Divider,
-        EdgeInsets,
-        Expanded,
-        FontWeight,
-        MemoryImage,
-        Padding,
-        Row,
-        Scaffold,
-        SizedBox,
-        SingleChildScrollView,
-        StatelessWidget,
-        Text,
-        TextStyle,
-        Theme,
-        Widget,
-        FloatingActionButton,
-        Icon,
-        Icons,
-        ScaffoldMessenger,
-        SnackBar;
+import 'dart:convert' show base64Decode;
+
+import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart' show Provider;
-import 'dart:convert' show base64Decode;
 
 import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
+import '../theme/app_theme.dart';
 
 class NotificationDetailScreen extends StatelessWidget {
   final AppNotification notification;
@@ -42,109 +16,91 @@ class NotificationDetailScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dateTimeFormat = DateFormat('MMM d, y - h:mm a');
+    final theme = Theme.of(context);
 
     return Scaffold(
       appBar: AppBar(title: Text('Notification from ${notification.appName}')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () async {
-          final provider = Provider.of<NotificationProvider>(
-            context,
-            listen: false,
-          );
-
-          bool success = false;
-
-          // If the notification has a content intent, execute it; otherwise launch the app
-          if (notification.hasContentIntent && notification.key != null) {
-            success = await provider.executeNotificationAction(
-              notification.key,
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.all(AppSpace.m),
+        child: FilledButton.icon(
+          onPressed: () async {
+            final provider = Provider.of<NotificationProvider>(
+              context,
+              listen: false,
             );
-          } else {
-            success = await provider.launchApp(notification.packageName);
-          }
 
-          if (!success && context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Could not open ${notification.appName}'),
-                duration: const Duration(seconds: 2),
-              ),
-            );
-          }
-        },
-        icon: Icon(
-          notification.hasContentIntent ? Icons.open_in_new : Icons.launch,
-        ),
-        label: Text(
-          notification.hasContentIntent
-              ? 'Open Content'
-              : 'Open ${notification.appName}',
+            bool success = false;
+
+            // If the notification has a content intent, execute it; otherwise launch the app
+            if (notification.hasContentIntent && notification.key != null) {
+              success = await provider.executeNotificationAction(
+                notification.key,
+              );
+            } else {
+              success = await provider.launchApp(notification.packageName);
+            }
+
+            if (!success && context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Could not open ${notification.appName}'),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+          },
+          icon: Icon(
+            notification.hasContentIntent ? Icons.open_in_new : Icons.launch,
+            size: 18,
+          ),
+          label: Text(
+            notification.hasContentIntent
+                ? 'Open Content'
+                : 'Open ${notification.appName}',
+          ),
         ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(AppSpace.m),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Card(
-              elevation: 2,
-              child: Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        _buildAppAvatar(context),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                notification.appName,
-                                style: const TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              Text(
-                                dateTimeFormat.format(notification.timestamp),
-                                style: const TextStyle(
-                                  color: Colors.grey,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const Divider(height: 32),
-                    Text(
-                      notification.title,
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
+            Row(
+              children: [
+                _buildAppAvatar(context),
+                const SizedBox(width: AppSpace.m),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        notification.appName,
+                        style: theme.textTheme.titleMedium,
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      notification.body,
-                      style: const TextStyle(fontSize: 16),
-                    ),
-                  ],
+                      Text(
+                        dateTimeFormat.format(notification.timestamp),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ),
-            const SizedBox(height: 24),
-            const Text(
-              'Technical Details',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            _buildDetailRow('Package Name:', notification.packageName),
+            const SizedBox(height: AppSpace.l),
+            if (notification.title.isNotEmpty)
+              Text(notification.title, style: theme.textTheme.headlineSmall),
+            if (notification.body.isNotEmpty) ...[
+              const SizedBox(height: AppSpace.s),
+              Text(notification.body, style: theme.textTheme.bodyLarge),
+            ],
+            const SizedBox(height: AppSpace.l),
+            const Divider(),
+            const SizedBox(height: AppSpace.m),
+            Text('Technical Details', style: theme.textTheme.titleLarge),
+            const SizedBox(height: AppSpace.s),
+            _buildDetailRow(context, 'Package Name:', notification.packageName),
             _buildDetailRow(
+              context,
               'Channel:',
               notification.channelName?.isNotEmpty == true
                   ? notification.channelName!
@@ -152,8 +108,9 @@ class NotificationDetailScreen extends StatelessWidget {
                       ? notification.channelId!
                       : 'Uncategorized'),
             ),
-            _buildDetailRow('Notification ID:', notification.id),
+            _buildDetailRow(context, 'Notification ID:', notification.id),
             _buildDetailRow(
+              context,
               'Received at:',
               dateTimeFormat.format(notification.timestamp),
             ),
@@ -163,54 +120,54 @@ class NotificationDetailScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildDetailRow(String label, String value) {
+  Widget _buildDetailRow(BuildContext context, String label, String value) {
+    final textTheme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.0),
+      padding: const EdgeInsets.symmetric(vertical: AppSpace.xs),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 120,
-            child: Text(
-              label,
-              style: const TextStyle(fontWeight: FontWeight.w500),
-            ),
-          ),
-          Expanded(
-            child: Text(value, style: const TextStyle(color: Colors.grey)),
-          ),
+          SizedBox(width: 128, child: Text(label, style: textTheme.bodySmall)),
+          Expanded(child: SelectableText(value, style: textTheme.bodyMedium)),
         ],
       ),
     );
   }
 
   Widget _buildAppAvatar(BuildContext context) {
-    // Try to show the app icon if available
-    if (notification.iconData != null && notification.iconData!.isNotEmpty) {
-      try {
-        return CircleAvatar(
-          backgroundColor: Colors.transparent,
-          backgroundImage: MemoryImage(base64Decode(notification.iconData!)),
-        );
-      } catch (e) {
-        // Fallback to default avatar if icon decoding fails
-        return CircleAvatar(
-          backgroundColor: Theme.of(context).primaryColor,
-          child: Text(
-            notification.appName[0].toUpperCase(),
-            style: const TextStyle(color: Colors.white),
-          ),
-        );
-      }
-    }
-
-    // Default avatar with first letter if no icon is available
-    return CircleAvatar(
-      backgroundColor: Theme.of(context).primaryColor,
+    final scheme = Theme.of(context).colorScheme;
+    Widget letter() => Container(
+      width: 44,
+      height: 44,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(11),
+      ),
       child: Text(
-        notification.appName[0].toUpperCase(),
-        style: const TextStyle(color: Colors.white),
+        notification.appName.isEmpty
+            ? '?'
+            : notification.appName.characters.first.toUpperCase(),
+        style: Theme.of(context).textTheme.titleMedium,
       ),
     );
+
+    final iconData = notification.iconData;
+    if (iconData != null && iconData.isNotEmpty) {
+      try {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(11),
+          child: Image.memory(
+            base64Decode(iconData),
+            width: 44,
+            height: 44,
+            gaplessPlayback: true,
+          ),
+        );
+      } catch (e) {
+        return letter();
+      }
+    }
+    return letter();
   }
 }

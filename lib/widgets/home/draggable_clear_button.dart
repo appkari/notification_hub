@@ -73,16 +73,21 @@ class _DraggableClearButtonState extends State<DraggableClearButton> {
                 child: Tooltip(
                   message: 'Clear all (drag to move)',
                   child: Material(
-                    color: Colors.red,
+                    color: Theme.of(context).colorScheme.tertiary,
                     shape: const CircleBorder(),
-                    elevation: 6,
+                    elevation: 3,
+                    shadowColor: Colors.black54,
                     child: InkWell(
                       customBorder: const CircleBorder(),
                       onTap: widget.onPressed,
-                      child: const SizedBox(
+                      child: SizedBox(
                         width: size,
                         height: size,
-                        child: Icon(Icons.check, color: Colors.white),
+                        child: Icon(
+                          Icons.check,
+                          size: 26,
+                          color: Theme.of(context).colorScheme.onTertiary,
+                        ),
                       ),
                     ),
                   ),

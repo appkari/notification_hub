@@ -1,21 +1,6 @@
-import 'package:flutter/material.dart'
-    show
-        BuildContext,
-        Center,
-        Colors,
-        Column,
-        EdgeInsets,
-        FontWeight,
-        Icon,
-        IconData,
-        MainAxisAlignment,
-        Padding,
-        SizedBox,
-        StatelessWidget,
-        Text,
-        TextAlign,
-        TextStyle,
-        Widget;
+import 'package:flutter/material.dart';
+
+import '../theme/app_theme.dart' show AppRadius, AppSpace;
 
 class EmptyState extends StatelessWidget {
   final IconData icon;
@@ -33,28 +18,41 @@ class EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 64, color: Colors.grey),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              message,
-              style: const TextStyle(color: Colors.grey),
-              textAlign: TextAlign.center,
-            ),
-            if (action != null) const SizedBox(height: 24),
-            if (action != null) action!,
-          ],
+        padding: const EdgeInsets.all(AppSpace.l),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  borderRadius: AppRadius.medium,
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
+                child: Icon(icon, size: 22, color: scheme.onSurface),
+              ),
+              const SizedBox(height: AppSpace.m),
+              Text(title, style: theme.textTheme.headlineMedium),
+              const SizedBox(height: AppSpace.s),
+              Text(
+                message,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              if (action != null) ...[
+                const SizedBox(height: AppSpace.l),
+                action!,
+              ],
+            ],
+          ),
         ),
       ),
     );

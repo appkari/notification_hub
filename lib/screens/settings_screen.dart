@@ -1,46 +1,4 @@
-import 'package:flutter/material.dart'
-    show
-        AlertDialog,
-        Alignment,
-        AppBar,
-        BuildContext,
-        Colors,
-        Container,
-        DismissDirection,
-        Dismissible,
-        Divider,
-        EdgeInsets,
-        ExpansionTile,
-        FutureBuilder,
-        Icon,
-        Icons,
-        State,
-        ListTile,
-        ListView,
-        Navigator,
-        Scaffold,
-        ScaffoldMessenger,
-        SingleChildScrollView,
-        SizedBox,
-        SnackBar,
-        StatefulWidget,
-        Switch,
-        Text,
-        TextButton,
-        ValueKey,
-        Widget,
-        showAboutDialog,
-        showDialog,
-        showModalBottomSheet,
-        DropdownButton,
-        DropdownMenuItem,
-        SwitchListTile,
-        Column,
-        CrossAxisAlignment,
-        Image,
-        ThemeMode,
-        SafeArea,
-        MainAxisSize;
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart' show Consumer;
 import 'package:notification_listener_service/notification_listener_service.dart'
     show NotificationListenerService;
@@ -50,6 +8,7 @@ import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
+import '../theme/app_theme.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -144,14 +103,12 @@ class SettingsScreenState extends State<SettingsScreen> {
                   const Text(
                     'Swipe down on the app in recents, tap the lock icon.',
                   ),
-                  const Divider(),
                   const Text('Oppo/Vivo/Realme:'),
                   const SizedBox(height: 8),
                   Image.asset('assets/images/lock_oppo.png', height: 120),
                   const Text(
                     'Long-press the app in recents, tap the lock or padlock icon.',
                   ),
-                  const Divider(),
                   const Text('Samsung/Pixel:'),
                   const SizedBox(height: 8),
                   Image.asset('assets/images/lock_samsung.png', height: 120),
@@ -179,7 +136,7 @@ class SettingsScreenState extends State<SettingsScreen> {
         builder: (context, provider, child) {
           return ListView(
             children: [
-              // Theme Mode Setting
+              _sectionHeading(context, 'Appearance'),
               Consumer<ThemeProvider>(
                 builder: (context, themeProvider, _) {
                   return ListTile(
@@ -210,9 +167,8 @@ class SettingsScreenState extends State<SettingsScreen> {
                   );
                 },
               ),
-              const Divider(),
 
-              // Notification Listener Permission
+              _sectionHeading(context, 'Capture'),
               FutureBuilder<bool>(
                 future: NotificationListenerService.isPermissionGranted(),
                 builder: (context, snapshot) {
@@ -226,11 +182,11 @@ class SettingsScreenState extends State<SettingsScreen> {
                     ),
                     trailing:
                         hasPermission
-                            ? const Icon(
-                              Icons.check_circle,
-                              color: Colors.green,
-                            )
-                            : const Icon(Icons.error, color: Colors.red),
+                            ? const Icon(Icons.check_circle_outline)
+                            : Icon(
+                              Icons.error_outline,
+                              color: Theme.of(context).colorScheme.error,
+                            ),
                     onTap: () async {
                       if (!hasPermission) {
                         // Open system settings for notification access
@@ -257,9 +213,7 @@ class SettingsScreenState extends State<SettingsScreen> {
                   );
                 },
               ),
-              const Divider(),
 
-              // Notification Service Toggle
               ListTile(
                 title: const Text('Notification Listener Service'),
                 subtitle: Text(provider.isListening ? 'Enabled' : 'Disabled'),
@@ -301,7 +255,6 @@ class SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
 
-              // System Tray Removal Toggle
               SwitchListTile(
                 title: const Text('Remove Notifications from Shade'),
                 subtitle: const Text(
@@ -319,9 +272,8 @@ class SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
 
-              // Battery Optimization Tip
               ListTile(
-                leading: const Icon(Icons.info_outline, color: Colors.blue),
+                leading: const Icon(Icons.info_outline),
                 title: const Text('Tip: Lock Notification Hub in Recents'),
                 subtitle: const Text(
                   'For best reliability, lock Notification Hub in your recent apps list.\n'
@@ -359,9 +311,8 @@ class SettingsScreenState extends State<SettingsScreen> {
                   );
                 },
               ),
-              const Divider(),
 
-              // Send Test Notification
+              _sectionHeading(context, 'Help'),
               ListTile(
                 leading: const Icon(Icons.notifications_active),
                 title: const Text('Send Test Notification'),
@@ -402,9 +353,8 @@ class SettingsScreenState extends State<SettingsScreen> {
                   }
                 },
               ),
-              const Divider(),
 
-              // App Management
+              _sectionHeading(context, 'Apps and channels'),
               ListTile(
                 title: const Text('Manage Apps'),
                 subtitle: const Text('Select which apps to track'),
@@ -436,14 +386,18 @@ class SettingsScreenState extends State<SettingsScreen> {
                             key: ValueKey(packageName),
                             direction: DismissDirection.endToStart,
                             background: Container(
-                              color: Colors.red,
+                              color:
+                                  Theme.of(context).colorScheme.errorContainer,
                               alignment: Alignment.centerRight,
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 20,
+                                horizontal: AppSpace.l,
                               ),
-                              child: const Icon(
-                                Icons.delete,
-                                color: Colors.white,
+                              child: Icon(
+                                Icons.delete_outline,
+                                color:
+                                    Theme.of(
+                                      context,
+                                    ).colorScheme.onErrorContainer,
                               ),
                             ),
                             onDismissed: (direction) async {
@@ -478,8 +432,6 @@ class SettingsScreenState extends State<SettingsScreen> {
                   );
                 },
               ),
-
-              const Divider(),
 
               FutureBuilder<Set<String>>(
                 future: provider.getExcludedChannelKeys(),
@@ -667,58 +619,6 @@ class SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
 
-              const Divider(),
-
-              // Premium Subscription Section
-              // Consumer<SubscriptionProvider>(
-              //   builder: (context, subscriptionProvider, _) {
-              //     return ListTile(
-              //       leading: Icon(
-              //         subscriptionProvider.isPremium
-              //             ? Icons.star
-              //             : Icons.star_border,
-              //         color:
-              //             subscriptionProvider.isPremium
-              //                 ? Colors.amber
-              //                 : Colors.grey,
-              //       ),
-              //       title: Text(
-              //         subscriptionProvider.isPremium
-              //             ? 'Premium Active'
-              //             : 'Upgrade to Premium',
-              //       ),
-              //       subtitle: Text(
-              //         subscriptionProvider.isPremium
-              //             ? 'Enjoy all premium features'
-              //             : 'Get advanced features for just ₹1/month',
-              //       ),
-              //       trailing:
-              //           subscriptionProvider.isPremium
-              //               ? Container(
-              //                 padding: const EdgeInsets.symmetric(
-              //                   horizontal: 8,
-              //                   vertical: 4,
-              //                 ),
-              //                 decoration: BoxDecoration(
-              //                   color: Colors.amber.withValues(alpha: 0.2),
-              //                   borderRadius: BorderRadius.circular(8),
-              //                 ),
-              //                 child: const Text(
-              //                   'PREMIUM',
-              //                   style: TextStyle(
-              //                     fontSize: 10,
-              //                     fontWeight: FontWeight.bold,
-              //                     color: Colors.amber,
-              //                   ),
-              //                 ),
-              //               )
-              //               : const Icon(Icons.chevron_right),
-              //       onTap: () => Navigator.pushNamed(context, '/subscription'),
-              //     );
-              //   },
-              // ),
-              const Divider(),
-
               ListTile(
                 title: const Text('About'),
                 subtitle: const Text(
@@ -731,7 +631,7 @@ class SettingsScreenState extends State<SettingsScreen> {
                     applicationVersion: '1.0.0',
                     applicationLegalese: '© 2023',
                     children: const [
-                      SizedBox(height: 24),
+                      SizedBox(height: AppSpace.l),
                       Text(
                         'This app captures notifications from your device and hides them from the system. '
                         'Notifications will only appear in this app, grouped by individual apps.',
@@ -773,6 +673,16 @@ class SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   }
+
+  Widget _sectionHeading(BuildContext context, String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(
+      AppSpace.m,
+      AppSpace.l,
+      AppSpace.m,
+      AppSpace.xs,
+    ),
+    child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+  );
 
   // Helper method to get readable app name from package name
   String _getAppNameFromPackage(String packageName) {

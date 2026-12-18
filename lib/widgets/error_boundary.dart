@@ -1,24 +1,4 @@
-import 'package:flutter/material.dart'
-    show
-        BuildContext,
-        Center,
-        Colors,
-        Column,
-        EdgeInsets,
-        ElevatedButton,
-        FontWeight,
-        Icon,
-        Icons,
-        MainAxisAlignment,
-        Material,
-        Padding,
-        SizedBox,
-        State,
-        StatefulWidget,
-        Text,
-        TextAlign,
-        TextStyle,
-        Widget;
+import 'package:flutter/material.dart';
 
 class ErrorBoundary extends StatefulWidget {
   final Widget child;
@@ -52,11 +32,15 @@ class _ErrorBoundaryState extends State<ErrorBoundary> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(Icons.error_outline, color: Colors.red, size: 48),
+                Icon(
+                  Icons.error_outline,
+                  color: Theme.of(context).colorScheme.error,
+                  size: 32,
+                ),
                 const SizedBox(height: 16),
-                const Text(
+                Text(
                   'Something went wrong',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -64,7 +48,7 @@ class _ErrorBoundaryState extends State<ErrorBoundary> {
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 16),
-                ElevatedButton(
+                FilledButton(
                   onPressed: () {
                     setState(() {
                       _hasError = false;
