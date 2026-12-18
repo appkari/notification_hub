@@ -2,7 +2,7 @@
 
 This app uses a two-tier release strategy:
 
-## 1. Base Release (APK + Play Store) - GitHub Actions
+## 1. Base Release (App Bundle + Play Store) - Codemagic
 
 For major releases, updates to native code, or new app store submissions.
 
@@ -63,14 +63,17 @@ For major releases, updates to native code, or new app store submissions.
    git push origin prod@1.0.2
    ```
 
-2. **GitHub Actions will automatically:**
-   - Build the APK & AAB (App Bundle)
-   - Deploy to Play Store internal testing (prod tags only)
-   - Create a GitHub Release with the APK
+2. **Codemagic will automatically** (it watches the tags and uses the Flutter version in `.fvmrc`):
+   - Build the signed App Bundle for the production flavor
+   - Upload prod tags to the Play **internal testing** track
+   - Dev tags are built but not deployed to Play
 
-3. **Play Store track:**
-   - Prod releases are automatically uploaded to the **internal testing** track.
-   - To promote to a wider track (alpha, beta, production), use the Play Console directly after the internal release is verified.
+3. **Auto promotion to closed testing (alpha):** every `prod@*` tag also runs the `Promote Play release` GitHub Actions workflow (`.github/workflows/promote-play-release.yml`). It waits until Codemagic has put that version code on the internal track (up to about 50 minutes), then promotes the same release to **alpha** as `completed`, without rebuilding. If the Codemagic build fails, nothing is promoted and the run fails.
+   - It uses the `PLAY_STORE_SERVICE_ACCOUNT` secret (raw or base64 JSON). The service account needs release permission in the Play Console.
+   - To run it by hand (other tracks, a specific version code, draft or staged status), use Actions, "Promote Play release", Run workflow.
+   - Promotion to **production** stays manual: run the same workflow with target track `production`, preferably as `draft` or `inProgress` with a small rollout fraction. Production releases go to Google Play review.
+
+4. **Toolchain upgrades:** change `.fvmrc`, the Gradle wrapper, the Android Gradle Plugin and the NDK in one PR. Play also requires an up-to-date Play Billing library (currently 9.1.0 through `in_app_purchase_android`).
 
 ---
 
@@ -145,7 +148,7 @@ git commit -m "fix: crash on notification click"
 git add .
 git commit -m "feat: new dashboard"
 ./scripts/release.sh prod  # Bumps version, tags prod@1.2.0, pushes
-# GitHub Actions builds APK → Release created
+# Codemagic builds the app bundle and uploads it to the internal track
 
 # Then create new Shorebird baseline
 ./scripts/patch.sh production
@@ -170,8 +173,8 @@ git commit -m "fix: crash in settings"
 
 ## FAQ
 
-**Q: When should I use GitHub Actions vs Shorebird?**
-- Use **GitHub Actions** (`release.sh`) for: Major versions, native code changes, app store uploads
+**Q: When should I use Codemagic vs Shorebird?**
+- Use **Codemagic** (git tags, `release.sh`) for: Major versions, native code changes, app store uploads
 - Use **Shorebird** (`patch.sh`) for: Dart/Flutter code fixes, quick patches, emergency hotfixes
 
 **Q: Can I release before I tag?**
@@ -189,6 +192,6 @@ shorebird release rollback 1.3.4+13 1  # Rollback to previous patch on that vers
 - For code push: No build number needed, Shorebird handles it automatically
 
 **Q: How much does this cost?**
-- **GitHub Actions**: Free (2,000 minutes/month for private repos)
+- **GitHub Actions**: runs tests and the Play promotion workflow
 - **Shorebird**: Free tier for up to 1M MAU
 - **Total**: $0 for most apps

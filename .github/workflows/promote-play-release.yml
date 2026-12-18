@@ -1,8 +1,13 @@
 name: Promote Play release
 
-# Manual only. Promotes an existing release between Google Play tracks
-# without rebuilding, so the version code stays the same.
+# Runs automatically for every prod@X.Y.Z tag, and can be run by hand.
+# It waits until Codemagic has put the tagged build on the source track
+# (internal), then promotes that same release to the target track without
+# rebuilding, so the version code stays the same.
 on:
+  push:
+    tags:
+      - 'prod@*'
   workflow_dispatch:
     inputs:
       source_track:
@@ -28,10 +33,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: promote-play-release
+  cancel-in-progress: false
+
 jobs:
   promote:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -42,13 +54,56 @@ jobs:
       - name: Promote release
         env:
           GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT }}
-          SOURCE_TRACK: ${{ inputs.source_track }}
-          TARGET_TRACK: ${{ inputs.target_track }}
+          EVENT_NAME: ${{ github.event_name }}
+          SOURCE_TRACK: ${{ inputs.source_track || 'internal' }}
+          TARGET_TRACK: ${{ inputs.target_track || 'alpha' }}
           VERSION_CODE: ${{ inputs.version_code }}
-          RELEASE_STATUS: ${{ inputs.release_status }}
+          RELEASE_STATUS: ${{ inputs.release_status || 'completed' }}
           USER_FRACTION: ${{ inputs.user_fraction }}
         run: |
           set -euo pipefail
+          # The secret may hold the raw JSON key or a base64 copy of it.
+          if [[ "${GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS:0:1}" != "{" ]]; then
+            GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS="$(printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS" | base64 -d)"
+            export GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS
+          fi
+
+          # A tag run promotes the build number of the tagged commit.
+          if [ "$EVENT_NAME" = "push" ]; then
+            VERSION_CODE="$(sed -n 's/^version: .*+\([0-9][0-9]*\).*/\1/p' pubspec.yaml | head -1)"
+            [ -n "$VERSION_CODE" ] || { echo "No build number in pubspec.yaml"; exit 1; }
+          fi
+
+          # Wait for Codemagic to publish that version code to the source track.
+          if [ -n "$VERSION_CODE" ]; then
+            echo "Waiting for version code $VERSION_CODE on track $SOURCE_TRACK"
+            found=0
+            for i in $(seq 1 50); do
+              if google-play tracks get --package-name in.appkari.notihub --track "$SOURCE_TRACK" --json 2>/dev/null \
+                | python3 -c '
+          import json, sys
+          want = sys.argv[1]
+          def codes(o):
+              if isinstance(o, dict):
+                  for k, v in o.items():
+                      if k.lower().replace("_", "") == "versioncodes":
+                          yield from (str(x) for x in v)
+                      else:
+                          yield from codes(v)
+              elif isinstance(o, list):
+                  for x in o:
+                      yield from codes(x)
+          sys.exit(0 if want in set(codes(json.load(sys.stdin))) else 1)
+          ' "$VERSION_CODE"; then
+                found=1
+                break
+              fi
+              echo "Not there yet (attempt $i), waiting 60s"
+              sleep 60
+            done
+            [ "$found" = 1 ] || { echo "Version code $VERSION_CODE never reached $SOURCE_TRACK, nothing promoted"; exit 1; }
+          fi
+
           args=(
             --package-name in.appkari.notihub
             --source-track "$SOURCE_TRACK"
