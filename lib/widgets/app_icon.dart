@@ -1,6 +1,6 @@
 import 'dart:typed_data' show Uint8List;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../theme/app_theme.dart' show AppRadius;

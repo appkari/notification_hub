@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Radius scale. Three steps only; the round clear button is the one
 /// exception and is a circle on purpose.
