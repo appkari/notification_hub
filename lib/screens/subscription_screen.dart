@@ -75,20 +75,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         description: 'Get insights into your notification patterns',
       ),
       _FeatureItem(
-        title: 'Cloud Backup',
-        description: 'Automatic backup of your notification data',
-      ),
-      _FeatureItem(
         title: 'Custom Themes',
         description: 'Multiple themes and customization options',
       ),
       _FeatureItem(
         title: 'Priority Filtering',
         description: 'Smart filtering and priority-based sorting',
-      ),
-      _FeatureItem(
-        title: 'Priority Support',
-        description: '24/7 premium customer support',
       ),
     ];
 
