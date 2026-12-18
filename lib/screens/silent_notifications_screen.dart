@@ -92,6 +92,37 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
       );
   }
 
+  /// Ongoing notifications cannot be cancelled, so ask Android to snooze them.
+  /// Android may refuse, so read the notification bar again to find out.
+  Future<void> _snooze(
+    NotificationProvider provider,
+    List<TrayNotification> items,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final keys = items.map((n) => n.key).toList();
+    if (keys.isEmpty) return;
+    await provider.notificationService.snoozeActive(keys);
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    await _load();
+    if (!mounted) return;
+    final still = (_active ?? const <TrayNotification>[])
+        .where((n) => keys.contains(n.key))
+        .length;
+    final gone = keys.length - still;
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            gone == 0
+                ? 'Android did not remove it. Use the settings button to turn it off there.'
+                : '$gone snoozed for 7 days'
+                    '${still > 0 ? ' ($still stayed)' : ''}',
+          ),
+        ),
+      );
+  }
+
   Future<void> _openSettings(
     NotificationProvider provider,
     TrayNotification n,
@@ -112,14 +143,10 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
     return Consumer<NotificationProvider>(
       builder: (context, provider, _) {
         final active = _active;
-        final silent =
-            (active ?? const <TrayNotification>[])
-                .where((n) => n.isSilent)
-                .toList();
-        final other =
-            (active ?? const <TrayNotification>[])
-                .where((n) => !n.isSilent)
-                .toList();
+        final all = active ?? const <TrayNotification>[];
+        final silent = all.where((n) => n.canRemove && n.isSilent).toList();
+        final other = all.where((n) => n.canRemove && !n.isSilent).toList();
+        final ongoing = all.where((n) => !n.canRemove).toList();
 
         return Scaffold(
           appBar: AppBar(
@@ -177,7 +204,8 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                     child: Text(
                       'Read ${active.length} notifications from the notification bar: '
-                      '${silent.length} silent, ${other.length} not silent. '
+                      '${silent.length} silent, ${other.length} not silent, '
+                      '${ongoing.length} ongoing. '
                       'Tap one to remove it from the notification bar. '
                       'It is saved in Notification Hub, so you do not lose it.',
                       style: Theme.of(context).textTheme.bodySmall,
@@ -199,6 +227,33 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
                     _header(context, 'Not silent (${other.length})'),
                     for (final n in other) _tile(provider, n),
                   ],
+                  if (ongoing.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 8, 0),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Ongoing (${ongoing.length})',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => _snooze(provider, ongoing),
+                            child: const Text('Snooze all'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
+                      child: Text(
+                        'Apps cannot remove these. Snooze asks Android to hide them for 7 days; it may refuse. '
+                        'The settings button opens the notification settings of the app.',
+                      ),
+                    ),
+                    for (final n in ongoing) _tile(provider, n),
+                  ],
                 ],
               ),
             );
@@ -216,10 +271,9 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
   Widget _tile(NotificationProvider provider, TrayNotification n) {
     final excluded = _isExcluded(provider, n);
     final blocked = !n.canRemove;
-    final disabled = blocked || excluded;
     final note =
         blocked
-            ? 'Ongoing - Android does not let any app remove it. Tap to open its settings and turn this notification off there.'
+            ? 'Ongoing - tap to snooze it for 7 days'
             : excluded
             ? 'This app is excluded in Manage Apps, so it would not be saved.'
             : null;
@@ -246,13 +300,20 @@ class _SilentNotificationsScreenState extends State<SilentNotificationsScreen> {
         overflow: TextOverflow.ellipsis,
       ),
       isThreeLine: true,
-      trailing: Icon(
-        blocked ? Icons.settings_outlined : Icons.visibility_off_outlined,
-        color: disabled && !blocked ? Theme.of(context).disabledColor : null,
-      ),
+      trailing:
+          blocked
+              ? IconButton(
+                icon: const Icon(Icons.settings_outlined),
+                tooltip: 'Open notification settings',
+                onPressed: () => _openSettings(provider, n),
+              )
+              : Icon(
+                Icons.visibility_off_outlined,
+                color: excluded ? Theme.of(context).disabledColor : null,
+              ),
       onTap:
           blocked
-              ? () => _openSettings(provider, n)
+              ? () => _snooze(provider, [n])
               : excluded
               ? null
               : () => _move(provider, [n]),

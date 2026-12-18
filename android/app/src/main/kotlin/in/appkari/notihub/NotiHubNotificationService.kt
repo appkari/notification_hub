@@ -297,6 +297,26 @@ class NotiHubNotificationService : NotificationListenerService() {
         return moved
     }
 
+    // Asks Android to snooze notifications that cannot be cancelled (ongoing
+    // and foreground-service ones). They come back after the duration. Nothing
+    // is saved in the app. Returns the keys Android accepted; the caller must
+    // re-read the notification bar to see whether they really went away.
+    fun snooze(keys: List<String>, durationMs: Long): List<String> {
+        val accepted = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return accepted
+        for (key in keys) {
+            programmaticallyRemovedKeys.add(key)
+            try {
+                snoozeNotification(key, durationMs)
+                accepted.add(key)
+            } catch (e: Exception) {
+                programmaticallyRemovedKeys.remove(key)
+                Log.e("NotiHubService", "snooze failed for $key: ${e.message}")
+            }
+        }
+        return accepted
+    }
+
     private fun forwardPostedNotification(sbn: StatusBarNotification) {
         val packageManager = applicationContext.packageManager
         val appName = try {
