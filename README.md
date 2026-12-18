@@ -102,9 +102,19 @@ Use the launch configurations in `.vscode/launch.json`:
 
 This app is **Android-only**. iOS, Windows, Linux, macOS, and web platforms have been removed to focus exclusively on Android functionality.
 
+## Requirements
+
+- **Flutter 3.50.3**, pinned in `.fvmrc`. Use [FVM](https://fvm.app) (`fvm install`, then `fvm flutter ...`) or install that version yourself. Codemagic reads the same file, so local and release builds use one version.
+- **JDK 17 or newer** and the Android SDK. The build uses Gradle 9.3.1, Android Gradle Plugin 9.1.1 (Kotlin is built in) and NDK 28.2.13676358.
+- Release builds need `android/key.properties` and the keystore (not in git, see `RELEASE_GUIDE.md`).
+
 ## Getting Started with Development
 
 1. Clone the repository
-2. Run `flutter pub get` to install dependencies
+2. Run `fvm install` (or install Flutter 3.50.3), then `flutter pub get` to install dependencies
 3. Ensure you have notification permissions enabled on your Android device
 4. Run the app with one of the flavor commands above
+
+## Releasing
+
+Releases are built by Codemagic from git tags and promoted automatically to closed testing. See `RELEASE_GUIDE.md`.
