@@ -10,6 +10,9 @@ import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/screens/blocked_log_screen.dart';
 import 'package:notihub/services/blocked_log_store.dart';
 import 'package:notihub/services/notification_store.dart';
+import 'package:notihub/services/privacy_lock_service.dart';
+import 'package:notihub/utils/message_masking.dart';
+import 'package:notihub/widgets/privacy/privacy_lock_gate.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
@@ -69,6 +72,21 @@ class _Store implements NotificationStore {
 
   @override
   dynamic noSuchMethod(Invocation invocation) async => null;
+}
+
+class _NoAuth implements LockAuthenticator {
+  @override
+  Future<bool> isSupported() async => false;
+
+  @override
+  Future<bool> authenticate(String reason) async => false;
+}
+
+class _ClearFails extends BlockedLogStore {
+  _ClearFails(Directory dir) : super(directory: () async => dir);
+
+  @override
+  Future<void> clear() => Future<void>.error(StateError('disk full'));
 }
 
 /// A store whose writes fail, once synchronously and once with a failed future.
@@ -196,6 +214,21 @@ void main() {
       file.writeAsStringSync('oops');
       await log.add(entry('n'), now: _now);
       expect(await log.load(now: _now), hasLength(1));
+    });
+
+    test('a transient read error does not drop the log', () async {
+      await log.add(entry('a'), now: _now);
+      await log.add(entry('b'), now: _now);
+      final file = File('${dir.path}/${BlockedLogStore.fileName}');
+      Process.runSync('chmod', ['000', file.path]);
+      addTearDown(() => Process.runSync('chmod', ['644', file.path]));
+
+      await expectLater(log.add(entry('c'), now: _now), throwsA(anything));
+      await expectLater(log.load(now: _now), throwsA(anything));
+
+      Process.runSync('chmod', ['644', file.path]);
+      final list = await log.load(now: _now);
+      expect(list.map((e) => e.id).toSet(), {'a', 'b'});
     });
 
     test('writes atomically and leaves no temporary file', () async {
@@ -433,6 +466,90 @@ void main() {
       expect(find.text('Nothing blocked'), findsOneWidget);
       expect(find.textContaining('Rule turned off'), findsOneWidget);
       expect(provider.rules.single.enabled, isFalse);
+    });
+
+    Future<PrivacyController> privacy({required bool hide}) async {
+      SharedPreferences.setMockInitialValues({
+        PrivacyController.hideTextKey: hide,
+      });
+      final c = PrivacyController(
+        authenticator: _NoAuth(),
+        setSecureWindow: (_) async {},
+      );
+      await c.load();
+      return c;
+    }
+
+    Future<void> pumpWithPrivacy(
+      WidgetTester tester,
+      PrivacyController c,
+    ) async {
+      final provider = newProvider();
+      await tester.runAsync(() => log.add(entry('1', body: 'code 123456')));
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: provider,
+          child: MaterialApp(
+            builder: (context, app) => PrivacyScope(controller: c, child: app!),
+            home: const BlockedLogScreen(),
+          ),
+        ),
+      );
+      await settle(tester);
+    }
+
+    testWidgets('hidden message text is masked, tap reveals one', (
+      tester,
+    ) async {
+      final c = await tester.runAsync(() => privacy(hide: true));
+      await pumpWithPrivacy(tester, c!);
+      expect(find.text('code 123456'), findsNothing);
+      expect(find.text(kHiddenBodyPlaceholder), findsOneWidget);
+      await tester.tap(find.text(kHiddenBodyPlaceholder));
+      await tester.pump();
+      expect(find.text('code 123456'), findsOneWidget);
+    });
+
+    testWidgets('message text shows when hiding is off', (tester) async {
+      final c = await tester.runAsync(() => privacy(hide: false));
+      await pumpWithPrivacy(tester, c!);
+      expect(find.text('code 123456'), findsOneWidget);
+      expect(find.text(kHiddenBodyPlaceholder), findsNothing);
+    });
+
+    testWidgets('shows an error when the log cannot be read', (tester) async {
+      final provider = newProvider();
+      await tester.runAsync(() => log.add(entry('1')));
+      final file = File('${dir.path}/${BlockedLogStore.fileName}');
+      Process.runSync('chmod', ['000', file.path]);
+      addTearDown(() => Process.runSync('chmod', ['644', file.path]));
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: BlockedLogScreen()),
+        ),
+      );
+      await settle(tester);
+      expect(find.text('Could not load the log'), findsOneWidget);
+    });
+
+    testWidgets('a failed clear shows a message', (tester) async {
+      final failing = _ClearFails(dir);
+      final provider = newProvider(blockedLog: failing);
+      await tester.runAsync(() => failing.add(entry('1')));
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: BlockedLogScreen()),
+        ),
+      );
+      await settle(tester);
+      await tester.tap(find.byTooltip('Clear log'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.widgetWithText(FilledButton, 'Clear log'));
+      await settle(tester);
+      expect(find.text('Something went wrong. Try again.'), findsOneWidget);
+      expect(find.text('title 1'), findsOneWidget);
     });
 
     testWidgets('clear log asks first', (tester) async {

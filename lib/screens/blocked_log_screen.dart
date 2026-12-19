@@ -6,7 +6,9 @@ import '../providers/notification_provider.dart'
     show NotificationProvider, RestoreResult;
 import '../theme/app_theme.dart' show AppSpace;
 import '../widgets/app_icon.dart' show AppIcon;
+import '../utils/message_masking.dart' show maskMessageBody;
 import '../widgets/empty_state.dart' show EmptyState;
+import '../widgets/privacy/privacy_reveal.dart' show PrivacyReveal;
 
 /// Lists notifications that your rules hid, so you can see what a rule hides.
 /// Each one can be restored, or its rule can be turned off.
@@ -57,12 +59,9 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  /// Runs [action] once per entry at a time, and reports a failure.
-  Future<void> _run(
-    BlockedEntry entry,
-    Future<String> Function() action,
-  ) async {
-    if (!_busy.add(entry.identity)) return;
+  /// Runs [action] once per [busyKey] at a time, and reports a failure.
+  Future<void> _run(String busyKey, Future<String> Function() action) async {
+    if (!_busy.add(busyKey)) return;
     try {
       final message = await action();
       if (!mounted) return;
@@ -72,30 +71,36 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
       if (!mounted) return;
       _say('Something went wrong. Try again.');
     } finally {
-      _busy.remove(entry.identity);
+      _busy.remove(busyKey);
     }
     if (mounted) await _reload();
   }
 
-  Future<void> _restore(BlockedEntry entry) => _run(entry, () async {
+  Future<void> _restore(BlockedEntry entry) => _run(entry.identity, () async {
     final result = await _provider.restoreBlocked(entry);
     return switch (result) {
-      RestoreResult.restored => 'Restored to your notifications',
+      RestoreResult.restored =>
+        // The log keeps little text, so a long message comes back cut.
+        entry.body.length >= BlockedEntry.maxBodyLength
+            ? 'Restored. The log keeps only the first '
+                '${BlockedEntry.maxBodyLength} characters of text.'
+            : 'Restored to your notifications',
       RestoreResult.newerExists =>
         'A newer notification from this app is already in your list.',
     };
   });
 
-  Future<void> _turnOffRule(BlockedEntry entry) => _run(entry, () async {
-    final r = await _provider.turnOffRuleFor(entry);
-    if (!r.ruleFound) return 'That rule no longer exists.';
-    final base =
-        r.wasEnabled ? 'Rule turned off.' : 'That rule was already off.';
-    return r.othersStillMatch
-        ? '$base Another rule still hides this. You can turn rules back on '
-            'in Rules.'
-        : '$base You can turn it back on in Rules.';
-  });
+  Future<void> _turnOffRule(BlockedEntry entry) =>
+      _run(entry.identity, () async {
+        final r = await _provider.turnOffRuleFor(entry);
+        if (!r.ruleFound) return 'That rule no longer exists.';
+        final base =
+            r.wasEnabled ? 'Rule turned off.' : 'That rule was already off.';
+        return r.othersStillMatch
+            ? '$base Another rule still hides this. You can turn rules back on '
+                'in Rules.'
+            : '$base You can turn it back on in Rules.';
+      });
 
   Future<void> _confirmClear() async {
     final ok = await showDialog<bool>(
@@ -120,9 +125,10 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
           ),
     );
     if (ok != true || !mounted) return;
-    await _provider.blockedLog.clear();
-    if (!mounted) return;
-    await _reload();
+    await _run('clear', () async {
+      await _provider.blockedLog.clear();
+      return 'Log cleared';
+    });
   }
 
   @override
@@ -186,7 +192,7 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
 }
 
 String _reasonLabel(BlockedEntry e) => switch (e.reason) {
-  BlockedReason.rule => 'Rule: ${e.ruleName ?? 'deleted rule'}',
+  BlockedReason.rule => e.ruleName == null ? 'Rule' : 'Rule: ${e.ruleName}',
 };
 
 String _timeAgo(DateTime at, DateTime now) {
@@ -237,11 +243,26 @@ class _BlockedTile extends StatelessWidget {
                       style: textTheme.titleSmall,
                     ),
                     if (entry.body.isNotEmpty)
-                      Text(
-                        entry.body,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall,
+                      // Same hide-message setting as the other lists. Only the
+                      // body is hidden there, so the title stays as it is.
+                      PrivacyReveal(
+                        packageName: entry.packageName,
+                        id: entry.id,
+                        builder:
+                            (context, masked, reveal) => GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: masked ? reveal : null,
+                              child: Text(
+                                masked
+                                    ? maskMessageBody(entry.body)
+                                    : entry.body,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.bodySmall?.copyWith(
+                                  fontStyle: masked ? FontStyle.italic : null,
+                                ),
+                              ),
+                            ),
                       ),
                     const SizedBox(height: AppSpace.xs),
                     Text(
