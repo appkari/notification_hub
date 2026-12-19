@@ -3,7 +3,7 @@ import 'dart:convert' show jsonDecode, jsonEncode;
 
 import 'package:material_ui/material_ui.dart' show debugPrint;
 import 'package:flutter/services.dart'
-    show MethodChannel, PlatformException, MethodCall;
+    show MethodChannel, PlatformException, MethodCall, MissingPluginException;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -151,6 +151,40 @@ class NotificationService {
         );
       }
       _notificationChannel.setMethodCallHandler(_handleMethodCall);
+      if (_isListening) await drainPendingEvents();
+    }
+  }
+
+  /// Events older than this are dropped when replaying the native queue.
+  static const Duration pendingEventMaxAge = Duration(days: 1);
+
+  /// Replays events the Android side queued while the Flutter engine was not
+  /// running, oldest first, through the same path as live events. Also tells
+  /// the native side that Dart is ready, so later events are sent directly.
+  Future<void> drainPendingEvents({DateTime? now}) async {
+    try {
+      final List<dynamic>? events = await _notificationChannel
+          .invokeMethod<List<dynamic>>('drainPendingEvents');
+      if (events == null || events.isEmpty) return;
+      final cutoff = (now ?? DateTime.now()).subtract(pendingEventMaxAge);
+      for (final event in events) {
+        if (event is! Map) continue;
+        final data = Map<dynamic, dynamic>.from(event);
+        final method = data.remove('method');
+        final timestamp = data['timestamp'];
+        if (method is! String) continue;
+        if (timestamp is int &&
+            DateTime.fromMillisecondsSinceEpoch(timestamp).isBefore(cutoff)) {
+          continue;
+        }
+        await _handleMethodCall(MethodCall(method, data));
+      }
+    } on PlatformException catch (e) {
+      debugPrint(
+        'NotificationService: Failed to drain pending events: ${e.message}',
+      );
+    } on MissingPluginException {
+      // Older native side without a queue: nothing to replay.
     }
   }
 

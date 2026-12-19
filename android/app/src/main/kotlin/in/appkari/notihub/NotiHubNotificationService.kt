@@ -21,6 +21,27 @@ import android.os.Build.VERSION_CODES
 class NotiHubNotificationService : NotificationListenerService() {
     companion object {
         var channel: MethodChannel? = null
+        // True only while a live Dart handler is attached. The activity clears it
+        // when its engine goes away; Dart sets it by calling drainPendingEvents.
+        @Volatile var dartReady: Boolean = false
+        private val queueLock = Any()
+        private var queue: PendingEventQueue? = null
+
+        fun pendingQueue(context: Context): PendingEventQueue = synchronized(queueLock) {
+            queue ?: PendingEventQueue(
+                java.io.File(context.applicationContext.filesDir, PendingEventQueue.FILE_NAME),
+            ).also { queue = it }
+        }
+
+        /** Sends the event to Dart, or queues it on disk when no engine is ready. */
+        fun deliver(context: Context, method: String, data: Map<String, Any?>) {
+            val ch = channel
+            if (ch != null && dartReady) {
+                ch.invokeMethod(method, data)
+            } else {
+                pendingQueue(context).append(data, method)
+            }
+        }
         var instance: NotiHubNotificationService? = null
         var shouldRemoveSystemTrayNotification: Boolean = false // Default to false (keep)
         var isListening: Boolean = false // Controls forwarding to Flutter
@@ -487,7 +508,7 @@ class NotiHubNotificationService : NotificationListenerService() {
 
         copyExtras(extras, notificationData)
 
-        channel?.invokeMethod("onNotificationReceived", notificationData)
+        deliver(applicationContext, "onNotificationReceived", notificationData)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -568,6 +589,6 @@ class NotiHubNotificationService : NotificationListenerService() {
         } else {
             pendingIntents.remove(key)
         }
-        channel?.invokeMethod("onNotificationRemoved", notificationData)
+        deliver(applicationContext, "onNotificationRemoved", notificationData)
     }
 }      
