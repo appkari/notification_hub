@@ -231,6 +231,35 @@ void main() {
       }
     });
 
+    test('a code-heavy app gets no suggestion at all, not even a snooze', () {
+      final history = items(40, title: (i) => 'otp $i', body: (i) => 'otp');
+      expect(run(history), isEmpty);
+      // A varied app with a few code messages is also kept out of snooze.
+      final mixed = items(
+        40,
+        title: varied,
+        body: (i) => i % 4 == 0 ? 'your code is $i' : varied(i + 100),
+      );
+      expect(run(mixed), isEmpty);
+    });
+
+    test('a varied app without code words still gets the snooze', () {
+      expect(
+        run(items(40, title: varied, body: (i) => varied(i + 100))),
+        hasLength(1),
+      );
+    });
+
+    test('denied words are dropped before counting, so a runner-up wins', () {
+      final history = items(
+        20,
+        title: (i) => 'otp $i',
+        body: (i) => i < 14 ? 'offer' : 'plain',
+      );
+      final s = run(history).single;
+      expect(s.rule.anyWords, ['offer']);
+    });
+
     test('a short app name is matched by exact package', () {
       final mi = items(20, pkg: 'com.mi.app', app: 'Mi');
       final other = items(20, pkg: 'com.other.mix', app: 'Xiaomi Mix');
@@ -642,6 +671,77 @@ void main() {
       await tester.tap(find.text('Add rule'));
       await tester.pumpAndSettle();
       expect(p.rules, hasLength(1));
+    });
+
+    Rule fixed({List<String> notWords = const []}) => Rule(
+      name: 'x',
+      action: RuleAction.ignore,
+      packages: const ['in.swiggy.android'],
+      anyWords: const ['offer'],
+      notWords: notWords,
+    );
+
+    testWidgets('a narrower existing rule does not stop a new rule', (
+      tester,
+    ) async {
+      final p = await pump(tester);
+      await p.addRule(fixed(notWords: const ['pizza']));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add rule'));
+      await tester.pumpAndSettle();
+      expect(p.rules, hasLength(2));
+    });
+
+    testWidgets('an equal disabled rule is switched on', (tester) async {
+      final p = await pump(tester);
+      await p.addRule(fixed());
+      await p.setRuleEnabled(p.rules.single.id, false);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add rule'));
+      await tester.pumpAndSettle();
+      expect(p.rules, hasLength(1));
+      expect(p.rules.single.enabled, isTrue);
+    });
+
+    testWidgets('Rules screen with the gate on shows one upgrade banner', (
+      tester,
+    ) async {
+      final p = newProvider(
+        history: items(20, daysAgo: 0, base: DateTime.now()),
+      );
+      addTearDown(p.dispose);
+      await p.loadHistory();
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<NotificationProvider>.value(value: p),
+            ChangeNotifierProvider<SubscriptionProvider>(
+              create: (_) => SubscriptionProvider(),
+            ),
+          ],
+          child: const MaterialApp(home: RulesScreen(requirePremium: true)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Premium Features Available'), findsOneWidget);
+      expect(find.text('Add rule'), findsNothing);
+    });
+
+    testWidgets('Show word uses the privacy controller and clears on lock', (
+      tester,
+    ) async {
+      final c = await hiding();
+      await pump(tester, privacy: c);
+      await tester.tap(find.text('Show word'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining("'offer'"), findsOneWidget);
+      SharedPreferences.setMockInitialValues({
+        PrivacyController.hideTextKey: false,
+      });
+      await c.setHideText(false);
+      await c.setHideText(true);
+      await tester.pumpAndSettle();
+      expect(find.textContaining("'offer'"), findsNothing);
     });
 
     testWidgets('locked teaser when the gate is on and user is free', (

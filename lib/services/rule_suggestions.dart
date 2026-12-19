@@ -69,6 +69,9 @@ class SuggestionEngine {
   /// Newest items looked at, so a huge history cannot slow the screen down.
   static const int maxRows = 5000;
 
+  /// Share of an app's items holding a sensitive word that blocks the snooze.
+  static const double _sensitiveShare = 0.2;
+
   /// A suggestion the user dismissed stays hidden for this long.
   static const int dismissDays = 30;
 
@@ -204,7 +207,7 @@ class SuggestionEngine {
           rules: enabledRules,
         );
         if (s != null) found.add(s);
-      } else if (items.length >= snoozeMinItems) {
+      } else if (items.length >= snoozeMinItems && !_looksSensitive(items)) {
         final s = _snoozeSuggestion(
           items: items,
           pkg: pkg,
@@ -375,6 +378,19 @@ class SuggestionEngine {
   }
 
   // \p{M} keeps vowel signs inside Indic words (Devanagari and others).
+  /// True when OTP or code style words are common in [items]. Such an app
+  /// never gets a snooze suggestion: it would delay the codes the word deny
+  /// list exists to protect.
+  static bool _looksSensitive(List<AppNotification> items) {
+    final counts = <String, int>{};
+    for (final n in items) {
+      for (final t in _tokens(_text(n)).toSet()) {
+        if (_sensitiveWords.contains(t)) counts[t] = (counts[t] ?? 0) + 1;
+      }
+    }
+    return counts.values.any((c) => c >= items.length * _sensitiveShare);
+  }
+
   static final RegExp _splitter = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
   static final RegExp _letter = RegExp(r'[\p{L}\p{M}]', unicode: true);
   static final RegExp _digit = RegExp(r'\p{N}', unicode: true);
