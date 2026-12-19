@@ -273,7 +273,7 @@ class NotificationProvider with ChangeNotifier {
         await _notificationService.startListening();
         if (_disposed) return;
       }
-      await loadNotifications();
+      await _loadNotifications(merge: true);
       await loadHistory();
       if (_disposed) return;
       _setupLifecycleListener();
@@ -294,7 +294,11 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Make method public
-  Future<void> loadNotifications() async {
+  Future<void> loadNotifications() => _loadNotifications();
+
+  /// With [merge], items already in memory (for example new ones from the
+  /// listener) that are not in the database yet are kept.
+  Future<void> _loadNotifications({bool merge = false}) async {
     debugPrint('NotificationProvider: Loading notifications from database...');
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
@@ -306,7 +310,7 @@ class NotificationProvider with ChangeNotifier {
         if (_disposed) return;
         final excludedApps = exclusionSets[0];
         final excludedChannels = exclusionSets[1];
-        _notifications =
+        final loaded =
             dbNotifs
                 .map(_fromDbNotification)
                 .where(
@@ -314,6 +318,18 @@ class NotificationProvider with ChangeNotifier {
                       _isNotificationAllowed(n, excludedApps, excludedChannels),
                 )
                 .toList();
+        if (merge) {
+          final loadedKeys = {for (final n in loaded) _snoozeKey(n)};
+          // The in-memory copy of an item is at least as new as the stored one.
+          final inMemory = {for (final n in _notifications) _snoozeKey(n): n};
+          _notifications = [
+            for (final n in loaded) inMemory[_snoozeKey(n)] ?? n,
+            for (final n in _notifications)
+              if (!loadedKeys.contains(_snoozeKey(n))) n,
+          ];
+        } else {
+          _notifications = loaded;
+        }
         _paginationOffset = dbNotifs.length;
         _notifications.sort((a, b) => b.timestamp.compareTo(a.timestamp));
         _notificationsLoadError = null;
@@ -480,7 +496,7 @@ class NotificationProvider with ChangeNotifier {
   /// Runs the same path as a notification arriving from the listener.
   @visibleForTesting
   Future<void> debugIngest(AppNotification notification) =>
-      _ingestSaved(notification, false);
+      _serial(() => _ingestSaved(notification, false));
 
   // Start listening to notification stream. Does nothing when already
   // subscribed or disposed, so a retry can call it again.
@@ -495,15 +511,35 @@ class NotificationProvider with ChangeNotifier {
   }
 
   void _enqueueEvent(AppNotification notification) {
-    _eventQueue = _eventQueue
-        .then((_) => _handleEvent(notification))
-        .catchError((Object e, StackTrace stack) {
-          debugPrint('NotificationProvider: Error handling event: $e\n$stack');
-        });
+    _serial(() => _handleEvent(notification)).catchError((
+      Object e,
+      StackTrace stack,
+    ) {
+      debugPrint('NotificationProvider: Error handling event: $e\n$stack');
+    });
+  }
+
+  /// Runs [task] after everything queued before it. The result or error goes to
+  /// the caller; the queue itself never breaks. Tasks must not wait on another
+  /// queued task.
+  Future<T> _serial<T>(Future<T> Function() task) {
+    final done = Completer<T>();
+    _eventQueue = _eventQueue.then((_) async {
+      try {
+        done.complete(await task());
+      } catch (e, stack) {
+        done.completeError(e, stack);
+      }
+    });
+    return done.future;
   }
 
   Future<void> _handleEvent(AppNotification notification) async {
-    await _startupGate.future;
+    // A hung start must not stall the queue for ever.
+    await _startupGate.future.timeout(
+      const Duration(seconds: 20),
+      onTimeout: () {},
+    );
     if (_disposed) return;
     // Rate limiting for debug logs - only log once per second for the same notification
     final now = DateTime.now();
@@ -623,7 +659,10 @@ class NotificationProvider with ChangeNotifier {
 
   // Clear all visible notifications, returns the cleared list for undo.
   // Snoozed (hidden) ones and ones that arrive during the awaits are kept.
-  Future<List<AppNotification>> clearAllNotifications() async {
+  Future<List<AppNotification>> clearAllNotifications() =>
+      _serial(_clearAllNow);
+
+  Future<List<AppNotification>> _clearAllNow() async {
     debugPrint('NotificationProvider: Clearing all notifications...');
     final cleared = List<AppNotification>.from(_visible);
     final clearedKeys = {for (final n in cleared) _snoozeKey(n)};
@@ -804,7 +843,10 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Add method to remove a single notification
-  Future<void> removeNotification(String id, {String? packageName}) async {
+  Future<void> removeNotification(String id, {String? packageName}) =>
+      _serial(() => _removeNow(id, packageName));
+
+  Future<void> _removeNow(String id, String? packageName) async {
     debugPrint('NotificationProvider: Removing notification with id: $id...');
     try {
       final index = _notifications.indexWhere(
@@ -1073,7 +1115,10 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Restore a notification from history (undo)
-  Future<void> restoreNotification(AppNotification notification) async {
+  Future<void> restoreNotification(AppNotification notification) =>
+      _serial(() => _restoreOneNow(notification));
+
+  Future<void> _restoreOneNow(AppNotification notification) async {
     debugPrint(
       'NotificationProvider: Restoring notification ${notification.id} from history...',
     );
@@ -1105,7 +1150,10 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Restore multiple notifications from history (bulk undo)
-  Future<void> restoreNotifications(List<AppNotification> notifications) async {
+  Future<void> restoreNotifications(List<AppNotification> notifications) =>
+      _serial(() => _restoreManyNow(notifications));
+
+  Future<void> _restoreManyNow(List<AppNotification> notifications) async {
     debugPrint(
       'NotificationProvider: Restoring ${notifications.length} notifications from history...',
     );

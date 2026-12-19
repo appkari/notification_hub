@@ -32,6 +32,7 @@ bool _sqliteAvailable() {
 }
 
 final bool hasSqlite = _sqliteAvailable();
+final bool inCi = Platform.environment['CI'] != null;
 final String? sqliteSkip =
     hasSqlite ? null : 'libsqlite3 is not available on this machine';
 
@@ -386,6 +387,30 @@ void main() {
     });
   });
 
+  group('retry merges instead of replacing', () {
+    test('items already in memory survive a retry load', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.service.initializeFailures = 1;
+      await h.provider.testInitialize();
+      // Held in memory only, as if its database write has not finished.
+      await h.provider.debugIngest(note('mem'));
+      h.store.active.remove('com.a|mem');
+      await h.store.insertNotification(
+        db.NotificationsCompanion.insert(
+          id: 'db',
+          packageName: 'com.a',
+          appName: 'a',
+          title: 't',
+          body: 'b',
+          timestamp: DateTime(2026),
+        ),
+      );
+      await h.provider.retryInitialize();
+      expect(h.provider.notifications.map((n) => n.id).toSet(), {'mem', 'db'});
+    });
+  });
+
   group('clearAllNotifications', () {
     test('keeps snoozed items and items that arrive while clearing', () async {
       final h = Harness();
@@ -404,8 +429,11 @@ void main() {
       h.store.historyInsertDelay = const Duration(milliseconds: 30);
       final clearing = h.provider.clearAllNotifications();
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      await h.provider.debugIngest(note('3', title: 'arrived meanwhile'));
+      final arriving = h.provider.debugIngest(
+        note('3', title: 'arrived meanwhile'),
+      );
       final cleared = await clearing;
+      await arriving;
 
       expect(cleared.map((n) => n.id), ['1']);
       expect(h.store.clearNotificationsCalls, 0);
@@ -563,6 +591,13 @@ void main() {
   });
 
   group('real SQLite', () {
+    // On CI the database tests must run, never skip silently.
+    if (!hasSqlite && inCi) {
+      test('libsqlite3 is installed on CI', () {
+        fail('libsqlite3 is missing: install libsqlite3-dev in the workflow');
+      });
+    }
+
     db.NotificationsCompanion row(String pkg, String id) =>
         db.NotificationsCompanion.insert(
           id: id,
@@ -644,71 +679,97 @@ void main() {
       expect(ids, ['old-post-just-archived', 'legacy-null-new']);
     }, skip: sqliteSkip);
 
-    test('upgrade from schema 5 keeps rows and allows same-id rows', () async {
-      const cols =
-          'id TEXT NOT NULL, package_name TEXT NOT NULL, app_name TEXT NOT NULL, '
-          'title TEXT NOT NULL, body TEXT NOT NULL, timestamp INTEGER NOT NULL, '
-          'icon_data TEXT NULL, is_removed INTEGER NOT NULL DEFAULT 0, '
-          'key TEXT NULL, has_content_intent INTEGER NOT NULL DEFAULT 0, '
-          'channel_id TEXT NULL, channel_name TEXT NULL, PRIMARY KEY (id)';
-      final postedSeconds = DateTime(2025, 6, 1).millisecondsSinceEpoch ~/ 1000;
-      final d = db.AppDatabase(
-        executor: NativeDatabase.memory(
-          setup: (raw) {
-            raw.execute('CREATE TABLE notifications ($cols)');
-            raw.execute('CREATE TABLE notification_history ($cols)');
-            raw.execute(
-              'CREATE INDEX idx_notifications_timestamp ON notifications (timestamp DESC)',
-            );
-            raw.execute(
-              'CREATE INDEX idx_notifications_package ON notifications (package_name)',
-            );
-            raw.execute(
-              'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
-            );
-            raw.execute(
-              "INSERT INTO notifications (id, package_name, app_name, title, body, timestamp, key, channel_id) "
-              "VALUES ('1', 'com.a', 'A', 'first', 'b1', $postedSeconds, 'k1', 'ch'), "
-              "('2', 'com.b', 'B', 'second', 'b2', $postedSeconds, NULL, NULL)",
-            );
-            raw.execute(
-              "INSERT INTO notification_history (id, package_name, app_name, title, body, timestamp) "
-              "VALUES ('9', 'com.a', 'A', 'hist', 'hb', $postedSeconds)",
-            );
-            raw.execute('PRAGMA user_version = 5');
-          },
-        ),
-      );
-      addTearDown(d.close);
+    for (final from in [1, 2, 3, 4, 5]) {
+      test('upgrade from schema $from keeps rows and the new layout', () async {
+        final cols = [
+          'id TEXT NOT NULL',
+          'package_name TEXT NOT NULL',
+          'app_name TEXT NOT NULL',
+          'title TEXT NOT NULL',
+          'body TEXT NOT NULL',
+          'timestamp INTEGER NOT NULL',
+          'icon_data TEXT NULL',
+          'is_removed INTEGER NOT NULL DEFAULT 0',
+          if (from >= 2) 'key TEXT NULL',
+          if (from >= 3) 'has_content_intent INTEGER NOT NULL DEFAULT 0',
+          if (from >= 4) 'channel_id TEXT NULL',
+          if (from >= 4) 'channel_name TEXT NULL',
+          'PRIMARY KEY (id)',
+        ].join(', ');
+        final posted = DateTime(2025, 6, 1).millisecondsSinceEpoch ~/ 1000;
+        final d = db.AppDatabase(
+          executor: NativeDatabase.memory(
+            setup: (raw) {
+              raw.execute('CREATE TABLE notifications ($cols)');
+              raw.execute('CREATE TABLE notification_history ($cols)');
+              if (from >= 5) {
+                raw.execute(
+                  'CREATE INDEX idx_notifications_timestamp ON notifications (timestamp DESC)',
+                );
+                raw.execute(
+                  'CREATE INDEX idx_notifications_package ON notifications (package_name)',
+                );
+                raw.execute(
+                  'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
+                );
+              }
+              raw.execute(
+                "INSERT INTO notifications (id, package_name, app_name, title, body, timestamp) "
+                "VALUES ('1', 'com.a', 'A', 'first', 'b1', $posted)",
+              );
+              raw.execute(
+                "INSERT INTO notification_history (id, package_name, app_name, title, body, timestamp) "
+                "VALUES ('9', 'com.a', 'A', 'hist', 'hb', $posted)",
+              );
+              raw.execute('PRAGMA user_version = $from');
+            },
+          ),
+        );
+        addTearDown(d.close);
 
-      final active = await d.getAllNotifications();
-      expect(active.map((n) => '${n.packageName}|${n.id}|${n.title}').toSet(), {
-        'com.a|1|first',
-        'com.b|2|second',
-      });
-      expect(active.firstWhere((n) => n.id == '1').key, 'k1');
-      expect(active.firstWhere((n) => n.id == '1').channelId, 'ch');
+        final active = await d.getAllNotifications();
+        expect(active.single.title, 'first');
+        expect(active.single.packageName, 'com.a');
+        final history = await d.getAllHistory();
+        expect(history.single.title, 'hist');
+        expect(history.single.archivedAt, history.single.timestamp);
 
-      final history = await d.getAllHistory();
-      expect(history.single.title, 'hist');
-      expect(history.single.archivedAt, history.single.timestamp);
+        // The new identity: the same id in another app is a separate row.
+        await d.insertNotification(row('com.b', '1'));
+        expect(await d.getAllNotifications(), hasLength(2));
 
-      // The new identity: the same id in another app is a separate row.
-      await d.insertNotification(row('com.b', '1'));
-      expect(await d.getAllNotifications(), hasLength(3));
+        for (final table in ['notifications', 'notification_history']) {
+          final info = await d.customSelect('PRAGMA table_info($table)').get();
+          final pk =
+              info.where((r) => r.read<int>('pk') > 0).toList()..sort(
+                (a, b) => a.read<int>('pk').compareTo(b.read<int>('pk')),
+              );
+          expect(pk.map((r) => r.read<String>('name')), ['package_name', 'id']);
+        }
+        final histCols = (await d
+                .customSelect('PRAGMA table_info(notification_history)')
+                .get())
+            .map((r) => r.read<String>('name'));
+        expect(histCols, contains('archived_at'));
 
-      final version = await d.customSelect('PRAGMA user_version').getSingle();
-      expect(version.data.values.single, 6);
-      final indexes =
-          await d
-              .customSelect(
-                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'",
-              )
-              .get();
-      expect(
-        indexes.map((r) => r.read<String>('name')),
-        containsAll(['idx_notifications_timestamp', 'idx_history_archived_at']),
-      );
-    }, skip: sqliteSkip);
+        final version = await d.customSelect('PRAGMA user_version').getSingle();
+        expect(version.data.values.single, 6);
+        final indexes =
+            await d
+                .customSelect(
+                  "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'",
+                )
+                .get();
+        expect(
+          indexes.map((r) => r.read<String>('name')),
+          containsAll([
+            'idx_notifications_timestamp',
+            'idx_notifications_package',
+            'idx_history_timestamp',
+            'idx_history_archived_at',
+          ]),
+        );
+      }, skip: sqliteSkip);
+    }
   });
 }

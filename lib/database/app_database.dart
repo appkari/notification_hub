@@ -64,50 +64,66 @@ class AppDatabase extends _$AppDatabase {
       await m.createAll();
       // Fresh installs need the same indexes the upgrade path adds.
       await _createIndexes(m);
+      await _createArchivedIndex(m);
     },
-    onUpgrade: (Migrator m, int from, int to) async {
-      if (from < 2) {
-        await m.addColumn(notifications, notifications.key);
-        await m.addColumn(notificationHistory, notificationHistory.key);
-      }
-      if (from < 3) {
-        await m.addColumn(notifications, notifications.hasContentIntent);
-        await m.addColumn(
-          notificationHistory,
-          notificationHistory.hasContentIntent,
-        );
-      }
-      if (from < 4) {
-        await m.addColumn(notifications, notifications.channelId);
-        await m.addColumn(notifications, notifications.channelName);
-        await m.addColumn(notificationHistory, notificationHistory.channelId);
-        await m.addColumn(notificationHistory, notificationHistory.channelName);
-      }
-      if (from < 5) {
-        await _createIndexes(m);
-      }
-      if (from < 6) {
-        // Primary key is now (package_name, id) and history gets archived_at.
-        // Drift does not wrap onUpgrade in a transaction, so do it here: a
-        // failure rolls back and leaves the old tables. Each alterTable creates
-        // the new table, copies every row, drops the old one and renames.
-        await transaction(() async {
-          // ignore: experimental_member_use
-          await m.alterTable(TableMigration(notifications));
-          await m.alterTable(
-            // ignore: experimental_member_use
-            TableMigration(
+    // Drift does not wrap onUpgrade in a transaction, so do it here: a failure
+    // anywhere rolls back and leaves the old tables untouched.
+    onUpgrade:
+        (Migrator m, int from, int to) => transaction(() async {
+          if (from < 2) {
+            await m.addColumn(notifications, notifications.key);
+            await m.addColumn(notificationHistory, notificationHistory.key);
+          }
+          if (from < 3) {
+            await m.addColumn(notifications, notifications.hasContentIntent);
+            await m.addColumn(
               notificationHistory,
-              columnTransformer: {
-                notificationHistory.archivedAt: notificationHistory.timestamp,
-              },
-            ),
-          );
-          // Dropping the old tables dropped their indexes.
-          await _createIndexes(m);
-        });
-      }
-    },
+              notificationHistory.hasContentIntent,
+            );
+          }
+          if (from < 4) {
+            await m.addColumn(notifications, notifications.channelId);
+            await m.addColumn(notifications, notifications.channelName);
+            await m.addColumn(
+              notificationHistory,
+              notificationHistory.channelId,
+            );
+            await m.addColumn(
+              notificationHistory,
+              notificationHistory.channelName,
+            );
+          }
+          if (from < 5) {
+            // Only the original three indexes: archived_at does not exist yet.
+            await _createIndexes(m);
+          }
+          if (from < 6) {
+            // Primary key is now (package_name, id) and history gets
+            // archived_at. Each alterTable creates the new table, copies every
+            // row, drops the old one and renames the new one.
+            // ignore: experimental_member_use
+            await m.alterTable(TableMigration(notifications));
+            await m.alterTable(
+              // ignore: experimental_member_use
+              TableMigration(
+                notificationHistory,
+                columnTransformer: {
+                  notificationHistory.archivedAt: notificationHistory.timestamp,
+                },
+              ),
+            );
+            // Dropping the old tables dropped their indexes.
+            await _createIndexes(m);
+            await _createArchivedIndex(m);
+          }
+        }),
+  );
+
+  Future<void> _createArchivedIndex(Migrator m) => m.createIndex(
+    Index(
+      'idx_history_archived_at',
+      'CREATE INDEX IF NOT EXISTS idx_history_archived_at ON notification_history (archived_at DESC)',
+    ),
   );
 
   Future<void> _createIndexes(Migrator m) async {
@@ -127,12 +143,6 @@ class AppDatabase extends _$AppDatabase {
       Index(
         'idx_history_timestamp',
         'CREATE INDEX IF NOT EXISTS idx_history_timestamp ON notification_history (timestamp DESC)',
-      ),
-    );
-    await m.createIndex(
-      Index(
-        'idx_history_archived_at',
-        'CREATE INDEX IF NOT EXISTS idx_history_archived_at ON notification_history (archived_at DESC)',
       ),
     );
   }
