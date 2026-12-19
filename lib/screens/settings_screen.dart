@@ -545,6 +545,12 @@ class SettingsScreenState extends State<SettingsScreen>
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/rules'),
               ),
+              ListTile(
+                title: const Text('Blocked log'),
+                subtitle: const Text('See what rules and exclusions hid'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pushNamed(context, '/blocked'),
+              ),
               // Hidden while the premium gate is off, so no purchase is offered
               // for a feature that is free.
               if (kAiRulesRequirePremium)
