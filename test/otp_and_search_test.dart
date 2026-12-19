@@ -29,6 +29,7 @@ AppNotification _n({
 );
 
 void main() {
+  otpRegexTests();
   group('extractOtp', () {
     test('finds a code next to a keyword', () {
       expect(extractOtp('Bank', '482913 is your OTP for login'), '482913');
@@ -165,6 +166,46 @@ void main() {
       await tester.tap(find.byTooltip('Clear search'));
       await tester.pumpAndSettle();
       expect(find.text('New follower'), findsOneWidget);
+    });
+  });
+}
+
+void otpRegexTests() {
+  group('extractOtp (wider patterns)', () {
+    String? x(String b, [String t = '']) => extractOtp(t, b);
+
+    test('common phrasings', () {
+      expect(x('Your OTP is 123456. Do not share.'), '123456');
+      expect(x('OTP: 4821'), '4821');
+      expect(x('Use 902133 as your login code'), '902133');
+      expect(x('Your password reset code is 55 44 33'), isNull);
+      expect(x('Security code 778899 for sign-in'), '778899');
+      expect(x('654321 is your verification code'), '654321');
+      expect(x('One-time password 8392015'), '8392015');
+      expect(x('Your 2FA code: 112 233'), '112233');
+    });
+
+    test('prefixed and alphanumeric codes', () {
+      expect(x('G-482913 is your Google verification code'), '482913');
+      expect(x('Your login code is A1B2C3'), 'A1B2C3');
+      expect(x('Your login code is HELLO'), isNull);
+    });
+
+    test('picks the number closest to the keyword', () {
+      expect(x('Rs 2500 debited, ref 998877. OTP 654321 to confirm'), '654321');
+      expect(x('Order 123456 placed. Your code is 7788'), '7788');
+    });
+
+    test('skips years, times, dates, card endings and phones', () {
+      expect(x('New login on 12 Dec 2024'), isNull);
+      expect(x('Login at 10:4530 from Delhi'), isNull);
+      expect(x('Login on 12/05/2024 from Delhi'), isNull);
+      expect(x('Card ending 4321 password changed'), isNull);
+      expect(x('Verify +91 98765 43210'), isNull);
+    });
+
+    test('a year next to a keyword is still taken', () {
+      expect(x('Your PIN is 2024'), '2024');
     });
   });
 }
