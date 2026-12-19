@@ -450,6 +450,7 @@ class FakeNotificationProvider extends NotificationProvider {
     List<AppNotification>? notifications,
     List<AppNotification>? history,
     this.requestPermissionResult = true,
+    this.hasAccess = true,
   }) : _isListeningValue = isListening,
        _notificationsValue = List<AppNotification>.from(
          notifications ?? const [],
@@ -465,6 +466,8 @@ class FakeNotificationProvider extends NotificationProvider {
 
   bool _isListeningValue;
   final bool requestPermissionResult;
+  bool hasAccess;
+  int openSettingsCalls = 0;
   final List<AppNotification> _notificationsValue;
   final List<AppNotification> _historyValue;
 
@@ -506,6 +509,14 @@ class FakeNotificationProvider extends NotificationProvider {
 
   @override
   Future<void> loadHistory() async {}
+
+  @override
+  Future<bool> hasNotificationAccess() async => hasAccess;
+
+  @override
+  Future<void> openNotificationSettings() async {
+    openSettingsCalls += 1;
+  }
 
   @override
   Future<bool> requestPermission() async {

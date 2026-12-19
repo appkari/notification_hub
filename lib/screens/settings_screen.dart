@@ -1,5 +1,5 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart' show Consumer;
+import 'package:provider/provider.dart' show Consumer, Provider;
 import 'package:notification_listener_service/notification_listener_service.dart'
     show NotificationListenerService;
 import 'package:installed_apps/installed_apps.dart' show InstalledApps;
@@ -19,15 +19,40 @@ class SettingsScreen extends StatefulWidget {
   SettingsScreenState createState() => SettingsScreenState();
 }
 
-class SettingsScreenState extends State<SettingsScreen> {
+class SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
+  bool _hasAccess = false;
   bool _removeSystemTrayNotification = true; // Default to no removal
   static const _removeSystemTrayKey = 'removeSystemTrayNotification';
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshAccess();
     _loadSetting();
     _showLockTipIfFirstLaunch();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// The user changes this in system settings, so look again on return.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshAccess();
+  }
+
+  Future<void> _refreshAccess() async {
+    final granted =
+        await Provider.of<NotificationProvider>(
+          context,
+          listen: false,
+        ).hasNotificationAccess();
+    if (mounted && granted != _hasAccess) setState(() => _hasAccess = granted);
   }
 
   Future<void> _loadSetting() async {
@@ -172,32 +197,20 @@ class SettingsScreenState extends State<SettingsScreen> {
               ),
 
               _sectionHeading(context, 'Capture'),
-              FutureBuilder<bool>(
-                future: NotificationListenerService.isPermissionGranted(),
-                builder: (context, snapshot) {
-                  final hasPermission = snapshot.data ?? false;
-                  return ListTile(
-                    title: const Text('Notification Access Permission'),
-                    subtitle: Text(
-                      hasPermission
-                          ? 'Granted - App can read notifications'
-                          : 'Required - Tap to enable notification access',
-                    ),
-                    trailing:
-                        hasPermission
-                            ? const Icon(Icons.check_circle_outline)
-                            : Icon(
-                              Icons.error_outline,
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                    onTap: () async {
-                      if (!hasPermission) {
-                        // Open system settings for notification access
-                        await NotificationService().openNotificationSettings();
-                      }
-                    },
-                  );
-                },
+              SwitchListTile(
+                title: const Text('Notification access'),
+                subtitle: Text(
+                  _hasAccess
+                      ? 'On - Notification Hub can read notifications. Switch '
+                          'off in system settings to stop.'
+                      : 'Off - switch on, then allow Notification Hub in the '
+                          'system list.',
+                ),
+                value: _hasAccess,
+                // Android grants and removes this only in its own settings
+                // screen, so either direction opens it and the switch follows
+                // the real state when the user comes back.
+                onChanged: (_) => provider.openNotificationSettings(),
               ),
               Consumer<NotificationProvider>(
                 builder: (context, provider, _) {
