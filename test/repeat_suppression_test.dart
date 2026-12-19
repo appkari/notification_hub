@@ -246,6 +246,19 @@ void main() {
       expect(h.provider.notifications, hasLength(1));
     });
 
+    test('a tray key reused for a new message is not cancelled', () async {
+      final h = await harness();
+      await h.provider.debugIngest(_n('1', key: 'k1'));
+      await h.provider.debugIngest(_n('2', sec: 10, key: 'k2'));
+      // The app reuses id 1 (tray key k1) for an unrelated message.
+      await h.provider.debugIngest(
+        _n('1', sec: 200, body: 'something else', key: 'k1'),
+      );
+      await h.provider.removeNotification('2', packageName: 'com.chat');
+      expect(h.tray.removedKeys, ['k2']);
+      expect(h.provider.notifications.map((n) => n.id), ['1']);
+    });
+
     test('a new post after a dismiss starts a fresh row', () async {
       final h = await harness();
       await h.provider.debugIngest(_n('1', key: 'k1'));

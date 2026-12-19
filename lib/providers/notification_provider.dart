@@ -521,11 +521,23 @@ class NotificationProvider with ChangeNotifier {
     }
   }
 
+  /// A tray key that is posted again is live again, so it must no longer be
+  /// cancelled together with the row it was once folded into: apps reuse ids
+  /// for unrelated messages.
+  void _forgetFoldedTrayKey(String? key) {
+    if (key == null || _foldedTrayKeys.isEmpty) return;
+    _foldedTrayKeys.removeWhere((_, keys) {
+      keys.remove(key);
+      return keys.isEmpty;
+    });
+  }
+
   /// Saves one new or updated notification, after the rules had their say.
   Future<void> _ingestSaved(
     AppNotification notification,
     bool shouldLog,
   ) async {
+    _forgetFoldedTrayKey(notification.key);
     // Match by both id and packageName to avoid cross-app collisions.
     final existingIdx = _notifications.indexWhere(
       (n) =>
