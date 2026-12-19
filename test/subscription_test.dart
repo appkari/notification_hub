@@ -299,7 +299,7 @@ void main() {
       );
       expect(bodies, isEmpty);
       expect(find.text('AI rules need a premium subscription.'), findsWidgets);
-      await tester.tap(find.text('Upgrade'));
+      await tester.tap(find.text('Upgrade').first);
       await tester.pumpAndSettle();
       expect(find.text('subscription page'), findsOneWidget);
     });

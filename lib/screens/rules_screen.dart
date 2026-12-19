@@ -10,6 +10,7 @@ import '../services/rule_engine.dart' show StoredRule, describeRule;
 import '../services/rule_store.dart' show RuleStore;
 import '../theme/app_theme.dart';
 import '../widgets/premium_banner.dart' show PremiumBanner;
+import '../widgets/rule_suggestions_section.dart' show RuleSuggestionsSection;
 
 /// Lists the user's rules and creates new ones from a sentence.
 class RulesScreen extends StatefulWidget {
@@ -182,6 +183,7 @@ class _RulesScreenState extends State<RulesScreen> {
             children: [
               _NewRuleButton(onPressed: _openEditor),
               const SizedBox(height: AppSpace.m),
+              RuleSuggestionsSection(requirePremium: widget.requirePremium),
               Text(
                 'Say what you want, for example "hide Swiggy promotions '
                 'between 10pm and 7am".',
