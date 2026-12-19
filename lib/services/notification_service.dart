@@ -832,6 +832,25 @@ class NotificationService {
     }
   }
 
+  /// Opens an http(s) link in the browser or a tel: number in the dialer.
+  /// Returns false for anything else or when nothing can handle it.
+  Future<bool> openUri(String uri) async {
+    final parsed = Uri.tryParse(uri);
+    const allowed = {'http', 'https', 'tel'};
+    if (parsed == null || !allowed.contains(parsed.scheme.toLowerCase())) {
+      return false;
+    }
+    try {
+      final bool? success = await _notificationChannel.invokeMethod('openUri', {
+        'uri': uri,
+      });
+      return success ?? false;
+    } on PlatformException catch (e) {
+      debugPrint('NotificationService: Failed to open uri: ${e.message}');
+      return false;
+    }
+  }
+
   Future<bool> openAppInfo(String packageName) async {
     try {
       final bool? success = await _notificationChannel.invokeMethod(

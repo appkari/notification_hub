@@ -226,6 +226,14 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_PACKAGE", "Package name is null", null)
                     }
                 }
+                "openUri" -> {
+                    val uri = call.argument<String>("uri")
+                    if (uri != null) {
+                        result.success(openUri(uri))
+                    } else {
+                        result.error("INVALID_URI", "Uri is null", null)
+                    }
+                }
                 "openAppInfo" -> {
                     val packageName = call.argument<String>("packageName")
                     if (packageName != null) {
@@ -374,6 +382,23 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             Log.e("MainActivity", "Failed to launch app $packageName: ${e.message}")
             Log.e("MainActivity", "Exception details: ${e.stackTraceToString()}")
+            false
+        }
+    }
+
+    // Only web links and phone numbers from notification text are opened.
+    private fun openUri(uriString: String): Boolean {
+        return try {
+            val uri = Uri.parse(uriString)
+            val action = when (uri.scheme?.lowercase()) {
+                "http", "https" -> Intent.ACTION_VIEW
+                "tel" -> Intent.ACTION_DIAL
+                else -> return false
+            }
+            startActivity(Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Failed to open uri: ${e.message}")
             false
         }
     }
