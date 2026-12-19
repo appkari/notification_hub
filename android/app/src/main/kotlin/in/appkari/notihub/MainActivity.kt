@@ -116,6 +116,11 @@ class MainActivity : FlutterActivity() {
                     NotiHubKeepaliveService.updateSummary(this, count, packages)
                     result.success(true)
                 }
+                "updateWidget" -> {
+                    val summary = call.argument<String>("summary")
+                    if (summary != null) NotiHubWidgetProvider.store(this, summary)
+                    result.success(true)
+                }
                 "drainPendingEvents" -> {
                     // The read runs on the queue thread; the reply and the ready
                     // flag are handled on the main thread. The flag flips only if
