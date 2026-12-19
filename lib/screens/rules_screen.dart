@@ -36,6 +36,10 @@ class _RulesScreenState extends State<RulesScreen> {
   String? _error;
   bool _needsPremium = false;
 
+  /// Rules swiped away whose delete is still being saved. They stay hidden so
+  /// the dismissed row is never left in the tree.
+  final _dismissed = <String>{};
+
   @override
   void dispose() {
     _text.dispose();
@@ -128,6 +132,26 @@ class _RulesScreenState extends State<RulesScreen> {
     }
   }
 
+  void _delete(NotificationProvider provider, String id) {
+    setState(() => _dismissed.add(id));
+    final messenger = ScaffoldMessenger.of(context);
+    provider
+        .removeRule(id)
+        .catchError((Object _) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Could not delete the rule.')),
+          );
+        })
+        .whenComplete(() {
+          // Wait for the frame that drops the swiped row, so a fast failure
+          // cannot rebuild it while Flutter still counts it as dismissed.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _dismissed.remove(id));
+          });
+          WidgetsBinding.instance.ensureVisualUpdate();
+        });
+  }
+
   /// Opens the manual editor. It needs no network and no subscription.
   void _openEditor({StoredRule? existing}) {
     if (existing == null &&
@@ -149,7 +173,10 @@ class _RulesScreenState extends State<RulesScreen> {
       appBar: AppBar(title: const Text('Rules')),
       body: Consumer<NotificationProvider>(
         builder: (context, provider, _) {
-          final rules = provider.rules;
+          final rules = [
+            for (final r in provider.rules)
+              if (!_dismissed.contains(r.id)) r,
+          ];
           return ListView(
             padding: const EdgeInsets.all(AppSpace.m),
             children: [
@@ -225,7 +252,7 @@ class _RulesScreenState extends State<RulesScreen> {
                         color: theme.colorScheme.onErrorContainer,
                       ),
                     ),
-                    onDismissed: (_) => provider.removeRule(stored.id),
+                    onDismissed: (_) => _delete(provider, stored.id),
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(stored.rule.name),
