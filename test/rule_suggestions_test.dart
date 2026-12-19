@@ -6,7 +6,10 @@ import 'package:notihub/models/notification_model.dart';
 import 'package:notihub/models/rule_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/providers/subscription_provider.dart';
+import 'package:notihub/screens/rules_screen.dart';
 import 'package:notihub/services/notification_service.dart';
+import 'package:notihub/services/privacy_lock_service.dart';
+import 'package:notihub/widgets/privacy/privacy_lock_gate.dart';
 import 'package:notihub/services/notification_store.dart';
 import 'package:notihub/services/rule_engine.dart';
 import 'package:notihub/services/rule_suggestions.dart';
@@ -96,6 +99,14 @@ class _Store implements NotificationStore {
   dynamic noSuchMethod(Invocation invocation) async => null;
 }
 
+class _NoAuth implements LockAuthenticator {
+  @override
+  Future<bool> isSupported() async => false;
+
+  @override
+  Future<bool> authenticate(String reason) async => false;
+}
+
 class _FailingService implements NotificationService {
   @override
   Future<Set<String>> getExcludedApps() async => throw StateError('boom');
@@ -152,11 +163,11 @@ void main() {
       expect(s.evidence, 40);
       expect(
         s.text,
-        "You dismissed 40 Swiggy notifications mentioning 'offer' this week. "
+        "You received 40 Swiggy notifications mentioning 'offer' this week. "
         'Hide them?',
       );
       expect(s.rule.action, RuleAction.ignore);
-      expect(s.rule.appNames, ['swiggy']);
+      expect(s.rule.packages, ['in.swiggy.android']);
       expect(s.rule.anyWords, ['offer']);
     });
 
@@ -175,6 +186,66 @@ void main() {
     test('a very large history is capped and still gives a result', () {
       final s = run(items(SuggestionEngine.maxRows + 500)).single;
       expect(s.evidence, SuggestionEngine.maxRows);
+    });
+
+    test('Hindi words stay whole and are suggested', () {
+      final s =
+          run(
+            items(20, title: (i) => 'बड़ी डिस्काउंट $i', body: (i) => ''),
+          ).single;
+      expect(s.rule.anyWords, ['डिस्काउंट']);
+    });
+
+    test('emoji and symbols are not words', () {
+      final s = run(
+        items(
+          20,
+          title: (i) => '\u{1F525}\u{1F525}\u{1F525} $i',
+          body: (i) => '\u{1F525}',
+        ),
+      );
+      expect(s, isEmpty);
+    });
+
+    test('tokens mixing letters and digits are skipped', () {
+      final s =
+          run(
+            items(20, title: (i) => 'ab12cd34 $i', body: (i) => 'zzzz'),
+          ).single;
+      expect(s.rule.anyWords, ['zzzz']);
+    });
+
+    test('sensitive words are never suggested', () {
+      for (final w in [
+        'otp',
+        'code',
+        'pin',
+        'password',
+        'passcode',
+        'cvv',
+        'verification',
+        'verify',
+      ]) {
+        final s = run(items(20, title: (i) => '$w $i', body: (i) => w));
+        expect(s, isEmpty, reason: w);
+      }
+    });
+
+    test('a short app name is matched by exact package', () {
+      final mi = items(20, pkg: 'com.mi.app', app: 'Mi');
+      final other = items(20, pkg: 'com.other.mix', app: 'Xiaomi Mix');
+      final s = run([...mi, ...other]);
+      final forMi = s.firstWhere((x) => x.rule.packages.contains('com.mi.app'));
+      expect(forMi.rule.appNames, isEmpty);
+      expect(forMi.evidence, 20);
+      expect(other.any((n) => forMi.rule.matches(n, now)), isFalse);
+    });
+
+    test('the masked rule name holds no message word', () {
+      final s = run(items(20)).single;
+      expect(s.rule.name, contains('offer'));
+      expect(s.maskedText, isNot(contains('offer')));
+      expect(s.maskedRule.name, 'Hide Swiggy repeats');
     });
 
     test('the rule matches the notifications it came from', () {
@@ -253,7 +324,7 @@ void main() {
       final s = run(noisy(30)).single;
       expect(s.rule.action, RuleAction.snooze);
       expect(s.rule.snoozeMinutes, 60);
-      expect(s.rule.appNames, ['swiggy']);
+      expect(s.rule.packages, ['in.swiggy.android']);
       expect(s.evidence, 30);
       expect(s.text, contains('Snooze them for 1 hour'));
     });
@@ -418,6 +489,8 @@ void main() {
       WidgetTester tester, {
       bool requirePremium = false,
       int rulesFirst = 0,
+      PrivacyController? privacy,
+      double textScale = 1,
     }) async {
       final p = newProvider(
         history: items(20, daysAgo: 0, base: DateTime.now()),
@@ -442,8 +515,20 @@ void main() {
             ),
           ],
           child: MaterialApp(
+            builder:
+                (context, app) => MediaQuery(
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(textScaler: TextScaler.linear(textScale)),
+                  child:
+                      privacy == null
+                          ? app!
+                          : PrivacyScope(controller: privacy, child: app!),
+                ),
             home: Scaffold(
-              body: RuleSuggestionsSection(requirePremium: requirePremium),
+              body: SingleChildScrollView(
+                child: RuleSuggestionsSection(requirePremium: requirePremium),
+              ),
             ),
           ),
         ),
@@ -478,6 +563,85 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Rule limit reached. Delete a rule first.'), findsOne);
       expect(p.rules, hasLength(50));
+    });
+
+    testWidgets('double tap on Add rule saves one rule', (tester) async {
+      final p = await pump(tester);
+      final button = find.text('Add rule');
+      await tester.tap(button);
+      await tester.tap(button, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(p.rules, hasLength(1));
+    });
+
+    testWidgets('an equal existing rule is not added twice', (tester) async {
+      final p = await pump(tester);
+      final s = (await p.loadSuggestions()).single;
+      await p.addRule(s.rule);
+      await tester.tap(find.text('Add rule'));
+      await tester.pumpAndSettle();
+      expect(p.rules, hasLength(1));
+    });
+
+    Future<PrivacyController> hiding() async {
+      SharedPreferences.setMockInitialValues({
+        PrivacyController.hideTextKey: true,
+      });
+      final c = PrivacyController(
+        authenticator: _NoAuth(),
+        setSecureWindow: (_) async {},
+      );
+      await c.load();
+      return c;
+    }
+
+    testWidgets('hide message text hides the word and names the rule plainly', (
+      tester,
+    ) async {
+      final c = await hiding();
+      final p = await pump(tester, privacy: c);
+      expect(find.textContaining('offer'), findsNothing);
+      expect(find.textContaining('look alike'), findsOneWidget);
+      await tester.tap(find.text('Add rule'));
+      await tester.pumpAndSettle();
+      expect(p.rules.single.rule.name, isNot(contains('offer')));
+      expect(p.rules.single.rule.anyWords, ['offer']);
+    });
+
+    testWidgets('Show word reveals the word on that card', (tester) async {
+      final c = await hiding();
+      await pump(tester, privacy: c);
+      await tester.tap(find.text('Show word'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining("'offer'"), findsOneWidget);
+    });
+
+    testWidgets('card fits 360dp wide at 2x font scale', (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await pump(tester, textScale: 2);
+      expect(find.text('Add rule'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Rules screen shows the suggestions card', (tester) async {
+      final p = newProvider(
+        history: items(20, daysAgo: 0, base: DateTime.now()),
+      );
+      addTearDown(p.dispose);
+      await p.loadHistory();
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: p,
+          child: const MaterialApp(home: RulesScreen(requirePremium: false)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Suggestions'), findsOneWidget);
+      await tester.tap(find.text('Add rule'));
+      await tester.pumpAndSettle();
+      expect(p.rules, hasLength(1));
     });
 
     testWidgets('locked teaser when the gate is on and user is free', (

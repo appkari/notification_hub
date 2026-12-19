@@ -5,9 +5,11 @@ import 'package:provider/provider.dart'
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../providers/subscription_provider.dart' show SubscriptionProvider;
 import '../services/ai_rule_client.dart' show kAiRulesRequirePremium;
+import '../models/rule_model.dart' show Rule;
 import '../services/rule_suggestions.dart' show RuleSuggestion;
 import '../theme/app_theme.dart';
 import 'premium_banner.dart' show PremiumBanner;
+import 'privacy/privacy_lock_gate.dart' show PrivacyScope;
 
 /// "Suggestions" cards at the top of the Rules screen.
 ///
@@ -17,7 +19,12 @@ class RuleSuggestionsSection extends StatefulWidget {
   const RuleSuggestionsSection({
     super.key,
     this.requirePremium = kAiRulesRequirePremium,
+    this.showTeaser = true,
   });
+
+  /// False when the screen already shows its own upgrade banner, so the
+  /// user does not see two at once. A locked section then shows nothing.
+  final bool showTeaser;
 
   /// Premium hook. It reads the same switch as the AI rules gate, so turning
   /// that gate on also locks this section for users who are not premium; they
@@ -32,17 +39,20 @@ class RuleSuggestionsSection extends StatefulWidget {
 class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
   Future<List<RuleSuggestion>>? _future;
   String? _error;
+  final Set<String> _busy = {};
+  final Set<String> _shown = {};
 
-  SubscriptionProvider? _subscription() {
+  SubscriptionProvider? _subscription({bool listen = false}) {
     try {
-      return Provider.of<SubscriptionProvider>(context, listen: false);
+      return Provider.of<SubscriptionProvider>(context, listen: listen);
     } on ProviderNotFoundException {
       return null;
     }
   }
 
-  bool get _locked =>
-      widget.requirePremium && !(_subscription()?.isPremium ?? false);
+  bool _lockedNow({bool listen = false}) =>
+      widget.requirePremium &&
+      !(_subscription(listen: listen)?.isPremium ?? false);
 
   Future<List<RuleSuggestion>> _load() =>
       Provider.of<NotificationProvider>(
@@ -51,22 +61,43 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
       ).loadSuggestions();
 
   @override
-  void initState() {
-    super.initState();
-    if (!_locked) _future = _load();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Listening here re-runs this when the subscription state changes.
+    if (!_lockedNow(listen: true)) _future ??= _load();
   }
 
-  Future<void> _add(RuleSuggestion s) async {
+  bool _sameRule(Rule a, Rule b) =>
+      a.action == b.action &&
+      a.snoozeMinutes == b.snoozeMinutes &&
+      _sameList(a.appNames, b.appNames) &&
+      _sameList(a.packages, b.packages) &&
+      _sameList(a.channels, b.channels) &&
+      _sameList(a.anyWords, b.anyWords);
+
+  bool _sameList(List<String> a, List<String> b) =>
+      a.length == b.length && a.every(b.contains);
+
+  Future<void> _add(RuleSuggestion s, bool hideText) async {
+    if (!_busy.add(s.id)) return;
+    setState(() {});
     final provider = Provider.of<NotificationProvider>(context, listen: false);
-    final added = await provider.addRule(s.rule);
-    if (!mounted) return;
-    if (added) {
-      setState(() {
+    try {
+      final exists = provider.rules.any((r) => _sameRule(r.rule, s.rule));
+      final added =
+          exists
+              ? true
+              : await provider.addRule(hideText ? s.maskedRule : s.rule);
+      if (!mounted) return;
+      if (added) {
         _error = null;
         _future = _load();
-      });
-    } else {
-      setState(() => _error = 'Rule limit reached. Delete a rule first.');
+      } else {
+        _error = 'Rule limit reached. Delete a rule first.';
+      }
+    } finally {
+      _busy.remove(s.id);
+      if (mounted) setState(() {});
     }
   }
 
@@ -82,15 +113,18 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
 
   @override
   Widget build(BuildContext context) {
-    if (_locked) {
+    if (_lockedNow(listen: true)) {
       // The banner needs the subscription provider; without one there is
       // nothing to upgrade, so show nothing.
-      if (_subscription() == null) return const SizedBox.shrink();
+      if (!widget.showTeaser || _subscription() == null) {
+        return const SizedBox.shrink();
+      }
       return const PremiumBanner(
         message: 'Premium suggests rules from the notifications you dismiss.',
         forceShow: true,
       );
     }
+    final hideText = PrivacyScope.maybeOf(context)?.hideText ?? false;
     return FutureBuilder<List<RuleSuggestion>>(
       future: _future,
       builder: (context, snapshot) {
@@ -111,18 +145,31 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(s.text, style: theme.textTheme.bodyMedium),
+                      Text(
+                        hideText && !_shown.contains(s.id)
+                            ? s.maskedText
+                            : s.text,
+                        style: theme.textTheme.bodyMedium,
+                      ),
                       const SizedBox(height: AppSpace.s),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: AppSpace.s,
                         children: [
+                          if (hideText && !_shown.contains(s.id))
+                            TextButton(
+                              onPressed: () => setState(() => _shown.add(s.id)),
+                              child: const Text('Show word'),
+                            ),
                           TextButton(
                             onPressed: () => _notNow(s),
                             child: const Text('Not now'),
                           ),
-                          const SizedBox(width: AppSpace.s),
                           FilledButton(
-                            onPressed: () => _add(s),
+                            onPressed:
+                                _busy.contains(s.id)
+                                    ? null
+                                    : () => _add(s, hideText),
                             child: const Text('Add rule'),
                           ),
                         ],
