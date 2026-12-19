@@ -146,9 +146,10 @@ class Rule {
     if (notWords.any(text.contains)) return false;
     if (fromHour != null) {
       final h = now.hour;
-      final inside = fromHour! <= toHour!
-          ? h >= fromHour! && h < toHour!
-          : h >= fromHour! || h < toHour!;
+      final inside =
+          fromHour! <= toHour!
+              ? h >= fromHour! && h < toHour!
+              : h >= fromHour! || h < toHour!;
       if (!inside) return false;
     }
     return true;

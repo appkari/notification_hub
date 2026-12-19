@@ -22,12 +22,13 @@ AppNotification note({
 void main() {
   group('Rule.tryParse', () {
     test('accepts a valid rule and round-trips it', () {
-      final r = Rule.tryParse({
-        'name': 'Quiet promos',
-        'action': 'ignore',
-        'appNames': ['Swiggy'],
-        'anyWords': ['off', 'sale'],
-      })!;
+      final r =
+          Rule.tryParse({
+            'name': 'Quiet promos',
+            'action': 'ignore',
+            'appNames': ['Swiggy'],
+            'anyWords': ['off', 'sale'],
+          })!;
       expect(r.action, RuleAction.ignore);
       expect(r.appNames, ['swiggy']);
       expect(Rule.tryParse(r.toJson())!.toJson(), r.toJson());
@@ -74,13 +75,14 @@ void main() {
   });
 
   group('Rule.matches', () {
-    final promo = Rule.tryParse({
-      'name': 'p',
-      'action': 'ignore',
-      'appNames': ['swiggy'],
-      'anyWords': ['off', 'sale'],
-      'notWords': ['delivered'],
-    })!;
+    final promo =
+        Rule.tryParse({
+          'name': 'p',
+          'action': 'ignore',
+          'appNames': ['swiggy'],
+          'anyWords': ['off', 'sale'],
+          'notWords': ['delivered'],
+        })!;
     final now = DateTime(2026, 1, 1, 12);
 
     test('matches app and words', () {
@@ -97,23 +99,25 @@ void main() {
     });
 
     test('hour range wraps past midnight', () {
-      final night = Rule.tryParse({
-        'name': 'n',
-        'action': 'ignore',
-        'fromHour': 22,
-        'toHour': 7,
-      })!;
+      final night =
+          Rule.tryParse({
+            'name': 'n',
+            'action': 'ignore',
+            'fromHour': 22,
+            'toHour': 7,
+          })!;
       expect(night.matches(note(), DateTime(2026, 1, 1, 23)), isTrue);
       expect(night.matches(note(), DateTime(2026, 1, 1, 3)), isTrue);
       expect(night.matches(note(), DateTime(2026, 1, 1, 12)), isFalse);
     });
 
     test('package match is exact', () {
-      final r = Rule.tryParse({
-        'name': 'p',
-        'action': 'important',
-        'packages': ['in.swiggy.android'],
-      })!;
+      final r =
+          Rule.tryParse({
+            'name': 'p',
+            'action': 'important',
+            'packages': ['in.swiggy.android'],
+          })!;
       expect(r.matches(note(), now), isTrue);
       expect(r.matches(note(pkg: 'in.swiggy.android.beta'), now), isFalse);
     });
