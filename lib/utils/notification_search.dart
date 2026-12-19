@@ -20,3 +20,19 @@ bool notificationMatches(AppNotification n, String query) {
       ].join('\n').toLowerCase();
   return terms.every(haystack.contains);
 }
+
+/// Keeps only the notifications in [groups] that match [query], dropping apps
+/// left with none. Order of apps and of notifications within each is kept.
+/// An empty (or blank) query returns [groups] unchanged.
+Map<String, List<AppNotification>> filterGroupedNotifications(
+  Map<String, List<AppNotification>> groups,
+  String query,
+) {
+  if (query.trim().isEmpty) return groups;
+  final result = <String, List<AppNotification>>{};
+  groups.forEach((package, items) {
+    final matches = items.where((n) => notificationMatches(n, query)).toList();
+    if (matches.isNotEmpty) result[package] = matches;
+  });
+  return result;
+}
