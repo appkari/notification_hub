@@ -86,8 +86,15 @@ class PrivacyController extends ChangeNotifier {
        _uptime = uptime ?? _defaultUptime();
 
   static Duration Function() _defaultUptime() {
+    // A Stopwatch is monotonic and may not advance while the device sleeps,
+    // so also measure wall-clock time and use whichever is larger. That can
+    // only make the app lock sooner, never later.
     final watch = Stopwatch()..start();
-    return () => watch.elapsed;
+    final started = DateTime.now();
+    return () {
+      final wall = DateTime.now().difference(started);
+      return wall > watch.elapsed ? wall : watch.elapsed;
+    };
   }
 
   /// False until the settings were read; the app shows nothing before that.
