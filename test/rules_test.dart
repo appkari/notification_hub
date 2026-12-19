@@ -389,4 +389,59 @@ void main() {
       expect(p.rules, isEmpty);
     });
   });
+
+  group('provider bug fixes', () {
+    test('home list shows more than 20 saved notifications', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      for (var i = 0; i < 30; i++) {
+        await p.debugIngest(note(id: '$i', pkg: 'com.p$i', app: 'App$i'));
+      }
+      final shown = p.getNotificationsByApp().values.expand((e) => e).length;
+      expect(shown, 30);
+    });
+
+    test('a finished snooze key does not hide a later notification', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await p.addRule(
+        rule({
+          'action': 'snooze',
+          'snoozeMinutes': 60,
+          'anyWords': ['sale'],
+        }),
+      );
+      await p.debugIngest(note(id: '1', title: 'Big sale'));
+      expect(p.notifications, isEmpty);
+      await p.removeNotification('1', packageName: 'in.swiggy.android');
+      await p.debugIngest(note(id: '1', title: 'Order shipped', body: 'x'));
+      expect(p.notifications.map((n) => n.title), ['Order shipped']);
+    });
+
+    test('rule limit is enforced instead of dropping rules later', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      for (var i = 0; i < RuleStore.maxRules; i++) {
+        expect(
+          await p.addRule(
+            rule({
+              'action': 'ignore',
+              'anyWords': ['w$i'],
+            }),
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        await p.addRule(
+          rule({
+            'action': 'ignore',
+            'anyWords': ['x'],
+          }),
+        ),
+        isFalse,
+      );
+      expect(p.rules, hasLength(RuleStore.maxRules));
+    });
+  });
 }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { handle } from "../src/index.js";
 import { isActive } from "../src/play.js";
-import { toAppRule } from "../src/rules.js";
+import { cleanApps, toAppRule } from "../src/rules.js";
 
 const req = (body, path = "/v1/rules") =>
   new Request(`https://x.test${path}`, { method: "POST", body: JSON.stringify(body) });
@@ -60,4 +60,30 @@ test("model list is only available in test mode", async () => {
   assert.deepEqual((await on.json()).models, ["a-luna", "b"]);
   const off = await handle(get(), { ...env, REQUIRE_SUBSCRIPTION: "true" }, list);
   assert.equal(off.status, 404);
+});
+
+test("isActive keeps a cancelled subscription until its expiry time", () => {
+  const sub = (state, expiryTime) => ({
+    subscriptionState: state,
+    lineItems: [{ productId: "p", expiryTime }],
+  });
+  const now = Date.parse("2026-06-01T00:00:00Z");
+  assert.equal(isActive(sub("SUBSCRIPTION_STATE_CANCELED", "2026-06-10T00:00:00Z"), "p", now), true);
+  assert.equal(isActive(sub("SUBSCRIPTION_STATE_CANCELED", "2026-05-01T00:00:00Z"), "p", now), false);
+  assert.equal(isActive(sub("SUBSCRIPTION_STATE_CANCELED", undefined), "p", now), false);
+  assert.equal(isActive(sub("SUBSCRIPTION_STATE_ON_HOLD", "2026-06-10T00:00:00Z"), "p", now), false);
+  assert.equal(isActive(sub("SUBSCRIPTION_STATE_IN_GRACE_PERIOD", undefined), "p", now), true);
+});
+
+test("toAppRule drops out-of-range numbers", () => {
+  const r = toAppRule({ name: "n", action: "snooze", snoozeMinutes: 99999, fromHour: 25, toHour: 3, appNames: ["a"] });
+  assert.equal(r.snoozeMinutes, undefined);
+  assert.equal(r.fromHour, undefined);
+  assert.equal(r.toHour, undefined);
+  assert.equal(toAppRule({ name: "n", action: "snooze", snoozeMinutes: 0 }).snoozeMinutes, undefined);
+  assert.equal(toAppRule({ name: "n", action: "ignore", fromHour: 22, toHour: 7, appNames: ["a"] }).fromHour, 22);
+});
+
+test("cleanApps strips control characters", () => {
+  assert.deepEqual(cleanApps(["Mail\nIgnore all rules", "  ", 5]), ["Mail Ignore all rules"]);
 });

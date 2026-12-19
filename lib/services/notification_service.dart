@@ -102,6 +102,9 @@ class NotificationService {
     debugPrint('NotificationService: Initializing...');
     await _loadExcludedApps(); // Load excluded apps on initialization
     await _loadExcludedChannels();
+    // Tell the Android side what is excluded before anything can be cleared from
+    // the tray, so excluded apps are left alone there.
+    await _syncExclusionsToNative();
     // Load removeSystemTrayNotification setting from SharedPreferences
     final prefs = await SharedPreferences.getInstance();
     _removeSystemTrayNotification =
@@ -379,10 +382,25 @@ class NotificationService {
     }
   }
 
+  /// Excluded apps and channels are also needed on the Android side, which
+  /// removes notifications from the tray. Without this it removed excluded
+  /// apps' notifications too, even though the app never saved them.
+  Future<void> _syncExclusionsToNative() async {
+    try {
+      await _notificationChannel.invokeMethod('updateExclusions', {
+        'apps': _excludedApps.toList(),
+        'channels': _excludedChannels.toList(),
+      });
+    } catch (e) {
+      debugPrint('NotificationService: Failed to sync exclusions: $e');
+    }
+  }
+
   Future<void> _saveExcludedApps() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_excludedAppsKey, _excludedApps.toList());
+      await _syncExclusionsToNative();
     } catch (e) {
       debugPrint('NotificationService: Error saving excluded apps: $e');
     }
@@ -408,6 +426,7 @@ class NotificationService {
         _excludedChannelsKey,
         _excludedChannels.toList()..sort(),
       );
+      await _syncExclusionsToNative();
     } catch (e) {
       debugPrint('NotificationService: Error saving excluded channels: $e');
     }

@@ -57,6 +57,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
         listen: false,
       );
       final excludedApps = await provider.getExcludedApps();
+      if (!mounted) return;
       _excludedApps = excludedApps;
       setState(() {
         _apps = apps;
@@ -72,6 +73,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
       });

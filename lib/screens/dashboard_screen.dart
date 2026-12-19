@@ -79,9 +79,15 @@ class _DashboardScreenState extends State<DashboardScreen>
     final todayCount =
         notifications
             .where(
-              (n) => n.timestamp.isAfter(
-                DateTime.now().subtract(const Duration(days: 1)),
-              ),
+              (n) =>
+                  !n.timestamp.isBefore(
+                    // Since midnight, matching the day labels elsewhere in the app.
+                    DateTime(
+                      DateTime.now().year,
+                      DateTime.now().month,
+                      DateTime.now().day,
+                    ),
+                  ),
             )
             .length;
 

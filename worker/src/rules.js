@@ -33,17 +33,23 @@ export function cleanText(v) {
 
 export function cleanApps(v) {
   if (!Array.isArray(v)) return [];
-  return v.filter((x) => typeof x === "string").map((x) => x.slice(0, 60)).slice(0, 50);
+  // Control characters (newlines) are removed so an app name cannot add lines to the prompt.
+  return v
+    .filter((x) => typeof x === "string")
+    .map((x) => x.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 50);
 }
 
 // Drops nulls and empty lists so the app sees only the conditions that matter.
 export function toAppRule(raw) {
   const out = { name: String(raw.name || "").slice(0, 80), action: raw.action };
-  if (raw.action === "snooze" && Number.isInteger(raw.snoozeMinutes)) out.snoozeMinutes = raw.snoozeMinutes;
+  const inRange = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
+  if (raw.action === "snooze" && inRange(raw.snoozeMinutes, 1, 1440)) out.snoozeMinutes = raw.snoozeMinutes;
   for (const k of ["appNames", "channels", "anyWords", "allWords", "notWords"]) {
     if (Array.isArray(raw[k]) && raw[k].length) out[k] = raw[k].filter((x) => typeof x === "string").slice(0, 20);
   }
-  if (Number.isInteger(raw.fromHour) && Number.isInteger(raw.toHour)) {
+  if (inRange(raw.fromHour, 0, 23) && inRange(raw.toHour, 0, 23)) {
     out.fromHour = raw.fromHour;
     out.toHour = raw.toHour;
   }
