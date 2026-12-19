@@ -139,6 +139,25 @@ void main() {
       expect(h.provider.savedNotifications, isEmpty);
       expect(_isSaved(h.store.history['com.a|7']!.saved), isFalse);
     });
+
+    test('a re-post of a saved notification keeps it saved', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.debugIngest(note('7'));
+      await h.provider.toggleSaved('com.a', '7');
+      expect(h.provider.isSaved('com.a', '7'), isTrue);
+
+      // Android re-posts the same package + id (e.g. a progress update).
+      await h.provider.debugIngest(note('7', title: 'updated'));
+      expect(h.provider.notifications.single.title, 'updated');
+      expect(h.provider.isSaved('com.a', '7'), isTrue);
+      expect(h.provider.savedNotifications.single.title, 'updated');
+      expect(_isSaved(h.store.active['com.a|7']!.saved), isTrue);
+
+      // Toggling now un-saves instead of silently doing nothing.
+      await h.provider.toggleSaved('com.a', '7');
+      expect(h.provider.isSaved('com.a', '7'), isFalse);
+    });
   });
 
   group('real SQLite', () {
@@ -156,6 +175,18 @@ void main() {
       await store.setSaved('com.a', '7', false);
       expect((await d.getAllNotifications()).any((r) => r.saved), isFalse);
     }, skip: skip);
+
+    test('re-inserting the same package and id keeps it saved', () async {
+      final d = db.AppDatabase(executor: NativeDatabase.memory());
+      addTearDown(d.close);
+      await d.insertNotification(_row('com.a', '7'));
+      await d.setSaved('com.a', '7', true);
+
+      // The provider omits `saved` when false, as for a fresh Android post.
+      await d.insertNotification(_row('com.a', '7'));
+      final rows = await d.select(d.notifications).get();
+      expect(rows.single.saved, isTrue);
+    });
 
     test('pruning and clear-history keep saved items', () async {
       final d = db.AppDatabase(executor: NativeDatabase.memory());
