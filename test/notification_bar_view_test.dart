@@ -304,6 +304,9 @@ class _ListeningProvider extends NotificationProvider {
 
 class _EmptyStore implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   Future<List<db.Notification>> getAllNotifications() async => [];
   @override
   Future<void> deleteNotification(String packageName, String id) async {}

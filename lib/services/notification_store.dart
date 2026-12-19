@@ -21,6 +21,9 @@ abstract class NotificationStore {
 
   Future<List<Notification>> getPaginatedNotifications(int offset, int limit);
 
+  /// Sets the saved flag on the active and history rows for this package+id.
+  Future<void> setSaved(String packageName, String id, bool saved);
+
   /// Moves [entries] back to the active table and removes the history rows
   /// with the same package and id, in one transaction.
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries);
@@ -69,6 +72,10 @@ class DriftNotificationStore implements NotificationStore {
   @override
   Future<void> insertNotification(NotificationsCompanion entry) =>
       _database.insertNotification(entry);
+
+  @override
+  Future<void> setSaved(String packageName, String id, bool saved) =>
+      _database.setSaved(packageName, id, saved);
 
   @override
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries) =>

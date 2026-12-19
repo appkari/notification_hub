@@ -1191,6 +1191,7 @@ class NotificationProvider with ChangeNotifier {
         hasContentIntent: Value(notification.hasContentIntent),
         channelId: Value(notification.channelId),
         channelName: Value(notification.channelName),
+        saved: _savedValue(notification),
       ),
     );
     await _store.deleteHistory(notification.packageName, notification.id);
@@ -1222,6 +1223,44 @@ class NotificationProvider with ChangeNotifier {
     );
   }
 
+  /// Bookmarked notifications from the active list and history, newest first.
+  List<AppNotification> get savedNotifications {
+    final seen = <String>{};
+    final result = <AppNotification>[];
+    for (final n in [..._notifications, ..._notificationHistory]) {
+      if (n.saved && seen.add('${n.packageName}|${n.id}')) result.add(n);
+    }
+    result.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    return result;
+  }
+
+  bool isSaved(String packageName, String id) =>
+      savedNotifications.any((n) => n.packageName == packageName && n.id == id);
+
+  /// Saves or unsaves the notification with this package and id, wherever it
+  /// lives (active list or history). Identity is package + id, never id alone.
+  Future<void> toggleSaved(String packageName, String id) =>
+      _serial(() => _toggleSavedNow(packageName, id));
+
+  Future<void> _toggleSavedNow(String packageName, String id) async {
+    bool matches(AppNotification n) =>
+        n.packageName == packageName && n.id == id;
+    final current = [..._notifications, ..._notificationHistory].where(matches);
+    if (current.isEmpty) return;
+    final saved = !current.any((n) => n.saved);
+    try {
+      await _store.setSaved(packageName, id, saved);
+    } catch (e) {
+      debugPrint('NotificationProvider: Failed to save $id: $e');
+      return;
+    }
+    AppNotification mark(AppNotification n) =>
+        matches(n) ? n.copyWith(saved: saved) : n;
+    _notifications = _notifications.map(mark).toList();
+    _notificationHistory = _notificationHistory.map(mark).toList();
+    notifyListeners();
+  }
+
   // Helper to convert DB row to AppNotification
   AppNotification _fromDbNotification(Notification n) => AppNotification(
     id: n.id,
@@ -1236,6 +1275,7 @@ class NotificationProvider with ChangeNotifier {
     hasContentIntent: n.hasContentIntent,
     channelId: n.channelId,
     channelName: n.channelName,
+    saved: n.saved,
   );
   AppNotification _fromDbNotificationHistory(NotificationHistoryData n) =>
       AppNotification(
@@ -1251,6 +1291,7 @@ class NotificationProvider with ChangeNotifier {
         hasContentIntent: n.hasContentIntent,
         channelId: n.channelId,
         channelName: n.channelName,
+        saved: n.saved,
       );
 
   // Helper to convert AppNotification to NotificationsCompanion
@@ -1268,8 +1309,14 @@ class NotificationProvider with ChangeNotifier {
       hasContentIntent: Value(notification.hasContentIntent),
       channelId: Value(notification.channelId),
       channelName: Value(notification.channelName),
+      saved: _savedValue(notification),
     );
   }
+
+  // Absent when false: an upsert of a fresh copy of the same notification must
+  // not clear a bookmark that is already stored.
+  Value<bool> _savedValue(AppNotification n) =>
+      n.saved ? const Value(true) : const Value.absent();
 
   // Helper to convert AppNotification to NotificationHistoryCompanion
   NotificationHistoryCompanion _toDbHistory(AppNotification notification) {
@@ -1286,6 +1333,7 @@ class NotificationProvider with ChangeNotifier {
       hasContentIntent: Value(notification.hasContentIntent),
       channelId: Value(notification.channelId),
       channelName: Value(notification.channelName),
+      saved: _savedValue(notification),
       archivedAt: Value(DateTime.now()),
     );
   }

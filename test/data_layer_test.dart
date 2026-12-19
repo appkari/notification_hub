@@ -176,6 +176,7 @@ class MemStore implements NotificationStore {
           hasContentIntent: false,
           channelId: null,
           channelName: null,
+          saved: e.saved.present && e.saved.value,
         ),
     ];
   }
@@ -219,6 +220,7 @@ class MemStore implements NotificationStore {
           channelId: null,
           channelName: null,
           archivedAt: e.archivedAt.present ? e.archivedAt.value : null,
+          saved: e.saved.present && e.saved.value,
         ),
     ];
   }
@@ -234,7 +236,17 @@ class MemStore implements NotificationStore {
       history.remove(k(packageName, id));
 
   @override
-  Future<void> clearHistory() async => history.clear();
+  Future<void> setSaved(String packageName, String id, bool saved) async {
+    final key = k(packageName, id);
+    final a = active[key];
+    if (a != null) active[key] = a.copyWith(saved: Value(saved));
+    final h = history[key];
+    if (h != null) history[key] = h.copyWith(saved: Value(saved));
+  }
+
+  @override
+  Future<void> clearHistory() async =>
+      history.removeWhere((_, e) => !(e.saved.present && e.saved.value));
 
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {
@@ -848,7 +860,7 @@ void main() {
         expect(histCols, contains('archived_at'));
 
         final version = await d.customSelect('PRAGMA user_version').getSingle();
-        expect(version.data.values.single, 6);
+        expect(version.data.values.single, 7);
         final indexes =
             await d
                 .customSelect(

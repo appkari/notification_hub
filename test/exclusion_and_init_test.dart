@@ -359,6 +359,9 @@ class _ErroredProvider extends NotificationProvider {
 /// Store that throws on getAllNotifications (triggers _initialize failure).
 class _ThrowingNotificationStore implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   Future<List<db.Notification>> getAllNotifications() =>
       Future.error(Exception('db unavailable'));
 
@@ -392,6 +395,9 @@ class _ThrowingNotificationStore implements NotificationStore {
 /// Store that counts getAllHistory calls so we can assert it is NOT called
 /// during a single-notification removal.
 class _CountingNotificationStore implements NotificationStore {
+  @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
   int getAllHistoryCalls = 0;
 
   @override
@@ -446,6 +452,9 @@ class _ExclusionLogic {
 }
 
 class _NoOpNotificationStore implements NotificationStore {
+  @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
   @override
   Future<void> clearHistory() async {}
   @override

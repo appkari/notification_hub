@@ -568,6 +568,9 @@ class FakeNotificationProvider extends NotificationProvider {
 
 class _FakeNotificationStore implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   Future<void> clearHistory() async {}
 
   @override
