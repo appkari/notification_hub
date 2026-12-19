@@ -28,6 +28,37 @@ List<SmartChipKind> _kinds(String body, {String title = ''}) =>
     extractSmartChips(title, body).map((c) => c.kind).toList();
 
 void main() {
+  group('bounded work', () {
+    test('a huge nested-parenthesis link is scanned quickly', () {
+      final body = '${'(' * 50000}http://a.b/${')' * 50000}';
+      final sw = Stopwatch()..start();
+      extractSmartChips('', body);
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+    });
+
+    test('only the first kMaxScanChars characters are scanned', () {
+      final filler = 'x' * kMaxScanChars;
+      expect(
+        extractSmartChips('', '$filler https://late.example.com'),
+        isEmpty,
+      );
+      expect(
+        extractSmartChips('', 'https://early.example.com $filler'),
+        hasLength(1),
+      );
+    });
+
+    test('unbalanced closing parentheses are still trimmed', () {
+      expect(
+        extractSmartChips(
+          '',
+          'see (https://a.b/x) and https://c.d/y)).',
+        ).map((c) => c.value),
+        ['https://a.b/x', 'https://c.d/y'],
+      );
+    });
+  });
+
   group('links', () {
     test('finds http and https links and labels them with the host', () {
       final chips = extractSmartChips(

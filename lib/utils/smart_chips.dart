@@ -52,6 +52,9 @@ class SmartChip {
 /// Most chips shown for one notification.
 const int kMaxSmartChips = 3;
 
+/// Only this many leading characters of title plus body are scanned.
+const int kMaxScanChars = 4000;
+
 final RegExp _url = RegExp(r'https?://[^\s<>"]+', caseSensitive: false);
 
 final RegExp _trackWord = RegExp(
@@ -119,14 +122,21 @@ final RegExp _monthDayYear = RegExp(
 
 String _trimUrl(String raw) {
   var s = raw;
+  // Count once and adjust while trimming: counting per step is quadratic.
+  var openParen = _count(s, '(');
+  var closeParen = _count(s, ')');
+  var openBracket = _count(s, '[');
+  var closeBracket = _count(s, ']');
   while (s.isNotEmpty) {
     final last = s[s.length - 1];
     if ('.,;:!?\'"*>'.contains(last)) {
       s = s.substring(0, s.length - 1);
-    } else if (last == ')' && _count(s, '(') < _count(s, ')')) {
+    } else if (last == ')' && openParen < closeParen) {
       s = s.substring(0, s.length - 1);
-    } else if (last == ']' && _count(s, '[') < _count(s, ']')) {
+      closeParen--;
+    } else if (last == ']' && openBracket < closeBracket) {
       s = s.substring(0, s.length - 1);
+      closeBracket--;
     } else {
       break;
     }
@@ -163,7 +173,10 @@ void _blank(List<String> chars, int start, int end) {
 /// duplicates, ordered tracking, link, phone, date (and by position within a
 /// kind).
 List<SmartChip> extractSmartChips(String title, String body) {
-  final text = '$title\n$body';
+  final full = '$title\n$body';
+  // Bound the work per notification: this runs while rows build.
+  final text =
+      full.length > kMaxScanChars ? full.substring(0, kMaxScanChars) : full;
   final chars = text.split('');
   final hasTrackWord = _trackWord.hasMatch(text);
 
