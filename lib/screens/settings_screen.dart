@@ -865,8 +865,8 @@ class SettingsScreenState extends State<SettingsScreen>
                               'Notification Hub captures your notifications to display them within the app. '
                               'They are kept on your device and cleared after the period you choose. '
                               'Nothing leaves your device unless you export or back up, share a notification, '
-                              'or use the AI rule helper, which sends only the sentence you type and your app '
-                              'names, never notification text. Android cloud backup is turned off for this app.'
+                              'or use the AI rule helper, which sends the sentence you type, your app names and your Play subscription token to our server and on to OpenAI, '
+                              'never notification text. Android cloud backup is turned off for this app.'
                               '\n\nWe do not collect analytics or telemetry data.',
                             ),
                           ),
