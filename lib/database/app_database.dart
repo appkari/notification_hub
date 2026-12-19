@@ -222,6 +222,31 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
+  /// Adds history rows in one transaction, never replacing an existing row of
+  /// either table. Returns how many were added.
+  Future<int> importHistory(List<NotificationHistoryCompanion> entries) {
+    return transaction(() async {
+      final taken = <String>{
+        for (final r in await select(notifications).get())
+          '${r.packageName}|${r.id}',
+        for (final r in await select(notificationHistory).get())
+          '${r.packageName}|${r.id}',
+      };
+      final fresh = [
+        for (final e in entries)
+          if (taken.add('${e.packageName.value}|${e.id.value}')) e,
+      ];
+      await batch(
+        (b) => b.insertAll(
+          notificationHistory,
+          fresh,
+          mode: InsertMode.insertOrIgnore,
+        ),
+      );
+      return fresh.length;
+    });
+  }
+
   // Restore notifications from history in a single transaction
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries) {
     return transaction(() async {

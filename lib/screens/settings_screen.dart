@@ -1,3 +1,5 @@
+import 'dart:convert' show utf8;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Consumer, Provider;
 import 'package:notification_listener_service/notification_listener_service.dart'
@@ -7,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/ai_rule_client.dart' show kAiRulesRequirePremium;
+import '../services/backup_service.dart'
+    show BackupContents, BackupFormatException, BackupService;
 import '../services/export_service.dart' show ExportFormat, ExportService;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
@@ -483,6 +487,20 @@ class SettingsScreenState extends State<SettingsScreen>
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _chooseExportFormat,
               ),
+              ListTile(
+                leading: const Icon(Icons.backup_outlined),
+                title: const Text('Back up everything'),
+                subtitle: const Text('Notifications and rules in one file'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _confirmBackup,
+              ),
+              ListTile(
+                leading: const Icon(Icons.restore),
+                title: const Text('Import / restore'),
+                subtitle: const Text('Add a backup or an exported JSON file'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _importBackup,
+              ),
 
               _sectionHeading(context, 'Apps and channels'),
               ListTile(
@@ -897,6 +915,137 @@ class SettingsScreenState extends State<SettingsScreen>
       messenger.showSnackBar(SnackBar(content: Text('Export failed: $e')));
     } finally {
       _exporting = false;
+    }
+  }
+
+  bool _backingUp = false;
+
+  Future<void> _confirmBackup() async {
+    if (_backingUp) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            title: const Text('Back up everything'),
+            content: const Text(
+              'The backup file contains your notifications as plain text, '
+              'including one-time passwords and bank messages, and your rules. '
+              'Anyone who gets the file can read it. Share it only with '
+              'yourself or an app you trust. Icons and settings are not '
+              'included.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Share backup'),
+              ),
+            ],
+          ),
+    );
+    if (go != true || !mounted) return;
+    _backingUp = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    try {
+      await provider.loadHistory();
+      if (!mounted) return;
+      if (provider.historyLoadError != null) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Backup cancelled: history could not be loaded'),
+          ),
+        );
+        return;
+      }
+      final text = BackupService.build(
+        notifications: provider.exportableNotifications,
+        rules: provider.rules,
+      );
+      await ExportService.instance.shareFile(
+        utf8.encode(text),
+        fileName: BackupService.fileName(DateTime.now()),
+        mimeType: 'application/json',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Backup failed: $e')));
+    } finally {
+      _backingUp = false;
+    }
+  }
+
+  bool _importing = false;
+
+  Future<void> _importBackup() async {
+    if (_importing) return;
+    _importing = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    try {
+      final picked = await BackupService.importer.pickFile();
+      if (picked == null || !mounted) return;
+      final BackupContents contents;
+      try {
+        contents = BackupService.parse(picked.bytes);
+      } on BackupFormatException catch (e) {
+        messenger.showSnackBar(SnackBar(content: Text(e.message)));
+        return;
+      }
+      if (contents.notifications.isEmpty && contents.rules.isEmpty) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              contents.skippedNotifications + contents.skippedRules > 0
+                  ? 'Nothing valid to import: '
+                      '${contents.skippedNotifications + contents.skippedRules}'
+                      ' invalid entries'
+                  : 'The file has nothing to import',
+            ),
+          ),
+        );
+        return;
+      }
+      final ok = await showDialog<bool>(
+        context: context,
+        builder:
+            (dialogContext) => AlertDialog(
+              title: const Text('Import / restore'),
+              content: Text(
+                'This will add up to ${contents.notifications.length} '
+                'notification${contents.notifications.length == 1 ? '' : 's'} '
+                'to your history and ${contents.rules.length} '
+                'rule${contents.rules.length == 1 ? '' : 's'}. Items already '
+                'on this phone are skipped and nothing is deleted or '
+                'overwritten. Imported notifications can contain one-time '
+                'passwords and bank messages.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('Import'),
+                ),
+              ],
+            ),
+      );
+      if (ok != true) return;
+      // Finish even when the screen is gone: the result still goes to the
+      // messenger taken before the awaits.
+      final result = await provider.importBackup(contents);
+      messenger.showSnackBar(SnackBar(content: Text(result.summary)));
+    } on BackupFormatException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Import failed: $e')));
+    } finally {
+      _importing = false;
     }
   }
 
