@@ -1019,9 +1019,12 @@ class SettingsScreenState extends State<SettingsScreen>
                 'notification${contents.notifications.length == 1 ? '' : 's'} '
                 'to your history and ${contents.rules.length} '
                 'rule${contents.rules.length == 1 ? '' : 's'}. Items already '
-                'on this phone are skipped and nothing is deleted or '
-                'overwritten. Imported notifications can contain one-time '
-                'passwords and bank messages.',
+                'on this phone are skipped and no existing notification is '
+                'deleted or overwritten. Imported rules are switched on '
+                'right away and can hide or remove matching notifications, '
+                'so review them under Rules afterwards. Imported '
+                'notifications can contain one-time passwords and bank '
+                'messages.',
               ),
               actions: [
                 TextButton(
