@@ -46,7 +46,7 @@ Future<void> setSecureWindowNative(bool secure) async {
   }
 }
 
-enum LockToggleResult { enabled, disabled, unsupported, authFailed }
+enum LockToggleResult { enabled, disabled, unsupported, authFailed, saveFailed }
 
 /// Biometric app lock and "hide message text", with their settings.
 ///
@@ -81,9 +81,13 @@ class PrivacyController extends ChangeNotifier {
     required LockAuthenticator authenticator,
     SecureWindowSetter? setSecureWindow,
     Duration Function()? uptime,
+    Future<SharedPreferences> Function()? preferences,
   }) : _authenticator = authenticator,
        _setSecure = setSecureWindow ?? setSecureWindowNative,
-       _uptime = uptime ?? _defaultUptime();
+       _uptime = uptime ?? _defaultUptime(),
+       _preferences = preferences ?? SharedPreferences.getInstance;
+
+  final Future<SharedPreferences> Function() _preferences;
 
   static Duration Function() _defaultUptime() {
     // A Stopwatch is monotonic and may not advance while the device sleeps,
@@ -113,7 +117,7 @@ class PrivacyController extends ChangeNotifier {
 
   Future<void> load() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       _lockEnabled = prefs.getBool(lockEnabledKey) ?? false;
       _hideText = prefs.getBool(hideTextKey) ?? false;
       final grace = prefs.getInt(graceSecondsKey);
@@ -131,11 +135,13 @@ class PrivacyController extends ChangeNotifier {
     unawaited(_setSecure(_lockEnabled));
   }
 
-  Future<void> _put(Future<bool> Function(SharedPreferences p) write) async {
+  /// True when the value was stored.
+  Future<bool> _put(Future<bool> Function(SharedPreferences p) write) async {
     try {
-      await write(await SharedPreferences.getInstance());
+      return await write(await _preferences());
     } catch (e) {
       debugPrint('PrivacyController: could not save setting: $e');
+      return false;
     }
   }
 
@@ -161,9 +167,13 @@ class PrivacyController extends ChangeNotifier {
     if (!await _runAuth('Confirm it is you to turn on the app lock')) {
       return LockToggleResult.authFailed;
     }
+    // If the choice cannot be stored the next start would be unlocked while
+    // the switch said "on", so it stays off and the user is told.
+    if (!await _put((p) => p.setBool(lockEnabledKey, true))) {
+      return LockToggleResult.saveFailed;
+    }
     _lockEnabled = true;
     _locked = false;
-    await _put((p) => p.setBool(lockEnabledKey, true));
     unawaited(_setSecure(true));
     notifyListeners();
     return LockToggleResult.enabled;

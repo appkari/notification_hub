@@ -442,13 +442,26 @@ void main() {
         _bytes(
           _file([
             _item({'title': 'first'}),
-            _item({'title': 'second', 'saved': true}),
+            _item({'title': 'first', 'saved': true}),
             _item({'package': 'com.b'}),
           ]),
         ),
       );
       expect(c.notifications.map((n) => n.title), ['first', 't']);
       expect(c.duplicatesInFile, 1);
+    });
+
+    test('same app and id with other content inside the file is kept', () {
+      final c = BackupService.parse(
+        _bytes(
+          _file([
+            _item({'title': 'first'}),
+            _item({'title': 'second'}),
+          ]),
+        ),
+      );
+      expect(c.notifications.map((n) => n.title), ['first', 'second']);
+      expect(c.duplicatesInFile, 0);
     });
 
     test('invalid rules are skipped and counted', () {

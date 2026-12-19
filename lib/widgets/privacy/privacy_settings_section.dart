@@ -29,6 +29,9 @@ class PrivacySettingsSection extends StatelessWidget {
             'phone settings first. Without one the app lock cannot work.',
       LockToggleResult.authFailed =>
         'The app lock was not turned on because you were not verified.',
+      LockToggleResult.saveFailed =>
+        'The app lock was not turned on because the setting could not be '
+            'saved. Try again.',
       _ => null,
     };
     if (text != null) messenger.showSnackBar(SnackBar(content: Text(text)));

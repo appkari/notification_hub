@@ -83,11 +83,18 @@ class BackupImportResult {
       skipped + alreadyPresent + rulesSkipped + rulesAlreadyPresent;
 
   String get summary {
-    final b = StringBuffer('Imported $imported');
+    // A file with only settings says so, not "Imported 0 and 0 rules".
+    final nothingToAdd =
+        imported == 0 && rulesImported == 0 && totalSkipped == 0;
+    final b = StringBuffer(
+      nothingToAdd
+          ? 'No notifications or rules in the file'
+          : 'Imported $imported',
+    );
     if (rulesImported > 0) {
       b.write(' and $rulesImported rule${rulesImported == 1 ? '' : 's'}');
     }
-    b.write(', skipped $totalSkipped');
+    if (!nothingToAdd) b.write(', skipped $totalSkipped');
     final parts = <String>[
       if (alreadyPresent + rulesAlreadyPresent > 0)
         '${alreadyPresent + rulesAlreadyPresent} already here',
@@ -299,6 +306,8 @@ class BackupService {
     }
 
     final items = <AppNotification>[];
+    // One row per message: the same app and id with other content is a
+    // different message and is kept (the import gives it a derived id).
     final seen = <String>{};
     var skipped = 0;
     var dupes = 0;
@@ -306,7 +315,10 @@ class BackupService {
       final n = _parseNotification(e, latest);
       if (n == null) {
         skipped++;
-      } else if (!seen.add('${n.packageName}|${n.id}')) {
+      } else if (!seen.add(
+        '${n.packageName}|${n.id}\u0000${n.title}\u0000${n.body}\u0000'
+        '${n.timestamp.millisecondsSinceEpoch ~/ 1000}',
+      )) {
         dupes++;
       } else {
         items.add(n);

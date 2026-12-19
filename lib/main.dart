@@ -1,3 +1,4 @@
+import 'dart:developer' as developer;
 import 'package:material_ui/material_ui.dart'
     show
         BuildContext,
@@ -14,7 +15,7 @@ import 'package:material_ui/material_ui.dart'
 // runApp is a top-level function and doesn't need to be shown explicitly.
 import 'package:provider/provider.dart'
     show ChangeNotifierProvider, MultiProvider, Provider;
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/foundation.dart' show FlutterError, kReleaseMode;
 import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 import 'package:notification_listener_service/notification_listener_service.dart'
     show NotificationListenerService;
@@ -42,6 +43,16 @@ void main() async {
   // debugPrint is not stripped in release: keep titles and bodies out of logcat.
   if (kReleaseMode) {
     debugPrint = (String? message, {int? wrapWidth}) {};
+    // The default error report prints through debugPrint, which is now silent:
+    // keep errors and stack traces (no notification text) in the log.
+    FlutterError.onError = (details) {
+      developer.log(
+        details.exceptionAsString(),
+        name: 'FlutterError',
+        error: details.exception,
+        stackTrace: details.stack,
+      );
+    };
   }
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setPreferredOrientations([
