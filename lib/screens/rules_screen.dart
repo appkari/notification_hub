@@ -6,7 +6,7 @@ import '../models/rule_model.dart' show Rule;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../providers/subscription_provider.dart' show SubscriptionProvider;
 import '../services/ai_rule_client.dart';
-import '../services/rule_engine.dart' show describeRule;
+import '../services/rule_engine.dart' show StoredRule, describeRule;
 import '../services/rule_store.dart' show RuleStore;
 import '../theme/app_theme.dart';
 import '../widgets/premium_banner.dart' show PremiumBanner;
@@ -128,6 +128,20 @@ class _RulesScreenState extends State<RulesScreen> {
     }
   }
 
+  /// Opens the manual editor. It needs no network and no subscription.
+  void _openEditor({StoredRule? existing}) {
+    if (existing == null &&
+        Provider.of<NotificationProvider>(
+              context,
+              listen: false,
+            ).rules.length >=
+            RuleStore.maxRules) {
+      setState(() => _error = 'Rule limit reached. Delete a rule first.');
+      return;
+    }
+    Navigator.pushNamed(context, '/rules/edit', arguments: existing);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -139,6 +153,8 @@ class _RulesScreenState extends State<RulesScreen> {
           return ListView(
             padding: const EdgeInsets.all(AppSpace.m),
             children: [
+              _NewRuleButton(onPressed: _openEditor),
+              const SizedBox(height: AppSpace.m),
               Text(
                 'Say what you want, for example "hide Swiggy promotions '
                 'between 10pm and 7am".',
@@ -210,17 +226,39 @@ class _RulesScreenState extends State<RulesScreen> {
                       ),
                     ),
                     onDismissed: (_) => provider.removeRule(stored.id),
-                    child: SwitchListTile(
+                    child: ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(stored.rule.name),
                       subtitle: Text(describeRule(stored.rule)),
-                      value: stored.enabled,
-                      onChanged: (v) => provider.setRuleEnabled(stored.id, v),
+                      onTap: () => _openEditor(existing: stored),
+                      trailing: Switch(
+                        value: stored.enabled,
+                        onChanged: (v) => provider.setRuleEnabled(stored.id, v),
+                      ),
                     ),
                   ),
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// Starts the manual rule editor. Always available, with or without network.
+class _NewRuleButton extends StatelessWidget {
+  const _NewRuleButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: OutlinedButton.icon(
+        onPressed: onPressed,
+        icon: const Icon(Icons.add),
+        label: const Text('New rule'),
       ),
     );
   }

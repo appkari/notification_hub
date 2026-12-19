@@ -9,7 +9,8 @@ import 'package:material_ui/material_ui.dart'
         runApp,
         Builder,
         SizedBox,
-        State;
+        State,
+        ModalRoute;
 // runApp is a top-level function and doesn't need to be shown explicitly.
 import 'package:provider/provider.dart'
     show ChangeNotifierProvider, MultiProvider, Provider;
@@ -25,7 +26,9 @@ import 'screens/dashboard_screen.dart' show DashboardScreen;
 import 'screens/app_management_screen.dart' show AppManagementScreen;
 import 'screens/subscription_screen.dart' show SubscriptionScreen;
 import 'screens/blocked_log_screen.dart' show BlockedLogScreen;
+import 'screens/rule_editor_screen.dart' show RuleEditorScreen;
 import 'screens/rules_screen.dart' show RulesScreen;
+import 'services/rule_engine.dart' show StoredRule;
 import 'screens/saved_notifications_screen.dart' show SavedNotificationsScreen;
 import 'providers/theme_provider.dart';
 import 'theme/app_theme.dart' show AppTheme;
@@ -104,6 +107,12 @@ class _MyAppState extends State<MyApp> {
               '/subscription': (context) => const SubscriptionScreen(),
               '/rules': (context) => const RulesScreen(),
               '/blocked': (context) => const BlockedLogScreen(),
+              '/rules/edit': (context) {
+                final arg = ModalRoute.of(context)?.settings.arguments;
+                return RuleEditorScreen(
+                  existing: arg is StoredRule ? arg : null,
+                );
+              },
               '/saved': (context) => const SavedNotificationsScreen(),
             },
           );

@@ -506,6 +506,20 @@ class NotificationProvider with ChangeNotifier {
     return true;
   }
 
+  /// Replaces the rule with [id], keeping its place in the list and its
+  /// enabled switch. Returns false when no rule has that id.
+  Future<bool> updateRule(String id, Rule rule) async {
+    final index = _rules.indexWhere((r) => r.id == id);
+    if (index < 0) return false;
+    _rules = [
+      for (final r in _rules)
+        r.id == id ? StoredRule(id: id, rule: rule, enabled: r.enabled) : r,
+    ];
+    await _ruleStore.save(_rules);
+    notifyListeners();
+    return true;
+  }
+
   Future<void> removeRule(String id) async {
     _rules = _rules.where((r) => r.id != id).toList();
     await _ruleStore.save(_rules);

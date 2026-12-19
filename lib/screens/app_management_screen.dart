@@ -31,7 +31,7 @@ typedef InstalledAppsLoader =
 /// Loads the icon of one app, or null when it has none.
 typedef AppIconLoader = Future<Uint8List?> Function(String packageName);
 
-Future<List<AppInfo>> _loadInstalledApps({
+Future<List<AppInfo>> loadInstalledApps({
   required bool excludeNonLaunchableApps,
   List<String>? packageNames,
 }) => InstalledApps.getInstalledApps(
@@ -42,14 +42,14 @@ Future<List<AppInfo>> _loadInstalledApps({
   packageNames: packageNames,
 );
 
-Future<Uint8List?> _loadAppIcon(String packageName) async =>
+Future<Uint8List?> loadAppIcon(String packageName) async =>
     (await InstalledApps.getAppInfo(packageName))?.icon;
 
 class AppManagementScreen extends StatefulWidget {
   const AppManagementScreen({
     super.key,
-    this.appsLoader = _loadInstalledApps,
-    this.iconLoader = _loadAppIcon,
+    this.appsLoader = loadInstalledApps,
+    this.iconLoader = loadAppIcon,
   });
 
   /// Replaceable so tests do not need the platform plugin.
