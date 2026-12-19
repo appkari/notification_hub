@@ -25,7 +25,7 @@ class SubscriptionProvider with ChangeNotifier {
 
   /// Computed from the end date on every read.
   bool get isPremium => currentSubscription.isPremium;
-  bool get isSubscriptionActive => currentSubscription.isActive;
+  bool get isSubscriptionActive => isPremium;
 
   /// Store price text for the monthly plan, or null when not loaded.
   String? get priceLabel => _subscriptionService.priceLabel;

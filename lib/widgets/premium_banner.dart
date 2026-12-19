@@ -8,11 +8,15 @@ class PremiumBanner extends StatelessWidget {
   final VoidCallback? onTap;
   final bool showUpgradeButton;
 
+  /// Show even when the local record says premium (the server disagreed).
+  final bool forceShow;
+
   const PremiumBanner({
     super.key,
     this.message = 'Upgrade to Premium for advanced features',
     this.onTap,
     this.showUpgradeButton = true,
+    this.forceShow = false,
   });
 
   @override
@@ -20,7 +24,7 @@ class PremiumBanner extends StatelessWidget {
     return Consumer<SubscriptionProvider>(
       builder: (context, subscriptionProvider, child) {
         // Don't show banner if user is already premium
-        if (subscriptionProvider.isPremium) {
+        if (!forceShow && subscriptionProvider.isPremium) {
           return const SizedBox.shrink();
         }
 

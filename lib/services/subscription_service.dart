@@ -27,11 +27,33 @@ class SubscriptionService extends ChangeNotifier
     implements SubscriptionGateway {
   static final SubscriptionService _instance = SubscriptionService._internal();
   factory SubscriptionService() => _instance;
-  SubscriptionService._internal();
+  SubscriptionService._internal()
+    : _inAppPurchase = InAppPurchase.instance,
+      _writeOverride = null;
 
+  /// Builds a separate instance around a fake store. Tests only.
+  @visibleForTesting
+  SubscriptionService.forTesting(
+    InAppPurchase inAppPurchase, {
+    Future<void> Function(String json)? write,
+  }) : _inAppPurchase = inAppPurchase,
+       _writeOverride = write;
+
+  /// Replaces the SharedPreferences write. Tests only.
+  final Future<void> Function(String json)? _writeOverride;
+
+  // Privacy note: the stored record includes the Play purchase token. It lives
+  // in SharedPreferences, which Android auto backup includes. A token is only
+  // useful together with this app's Worker and Google verification, and backup
+  // is left on so user data survives a device move. Excluding a single key from
+  // auto backup is not possible.
   static const String _prefsKey = 'subscription_data';
 
-  final InAppPurchase _inAppPurchase = InAppPurchase.instance;
+  /// Extra time given when Play still reports an order that the local record
+  /// has marked as expired. The local expiry is only an estimate.
+  static const Duration graceAfterExpiry = Duration(days: 3);
+
+  final InAppPurchase _inAppPurchase;
   StreamSubscription<List<PurchaseDetails>>? _subscription;
   bool _subscriptionAttached = false;
   bool _isInitialized = false;
@@ -85,10 +107,10 @@ class SubscriptionService extends ChangeNotifier
       return;
     }
 
+    // Load the stored subscription before attaching to the stream, so a purchase
+    // event cannot be handled against the empty default record.
+    await _enqueue(_loadSubscriptionStatus);
     _attach();
-    // Load the stored subscription first so the restore below can see it and
-    // keep its dates.
-    await _loadSubscriptionStatus();
     await _initStoreInfo();
     _isInitialized = true;
     notifyListeners();
@@ -96,8 +118,16 @@ class SubscriptionService extends ChangeNotifier
 
   @override
   Future<void> refreshSubscriptionStatus() async {
-    await _loadSubscriptionStatus();
+    await _enqueue(_loadSubscriptionStatus);
     notifyListeners();
+  }
+
+  /// Runs [task] after everything queued before it. Purchase handling, loads
+  /// and saves all go through here so they never interleave.
+  Future<T> _enqueue<T>(Future<T> Function() task) {
+    final result = _purchaseQueue.then((_) => task());
+    _purchaseQueue = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
   }
 
   Future<void> _initStoreInfo() async {
@@ -160,7 +190,7 @@ class SubscriptionService extends ChangeNotifier
   void _onPurchaseUpdated(List<PurchaseDetails> purchaseDetailsList) {
     // Handle batches one after another so saves and completions do not
     // interleave.
-    _purchaseQueue = _purchaseQueue.then((_) async {
+    _enqueue(() async {
       for (final PurchaseDetails purchaseDetails in purchaseDetailsList) {
         try {
           await _handlePurchaseUpdate(purchaseDetails);
@@ -211,6 +241,7 @@ class SubscriptionService extends ChangeNotifier
     }
     final previous = _currentSubscription;
     final purchaseId = purchaseDetails.purchaseID;
+    final now = DateTime.now();
     // The same order seen again (a restore on launch) keeps its dates. A new
     // order id means a new purchase or a renewal and starts a new period.
     final sameOrder =
@@ -219,16 +250,35 @@ class SubscriptionService extends ChangeNotifier
             ? previous.id == purchaseId
             : previous.purchaseToken == token);
 
+    final SubscriptionModel next;
     if (sameOrder) {
-      _currentSubscription = previous.copyWith(
-        purchaseToken: token,
-        price: product?.rawPrice,
-        currency: product?.currencyCode,
-      );
+      final expiry = previous.expiry;
+      final locallyExpired =
+          previous.status != SubscriptionStatus.active ||
+          (expiry != null && !expiry.isAfter(now));
+      if (locallyExpired) {
+        // Play still reports this order as owned, so the local estimate ran
+        // out too early. Give a short grace, not a full period.
+        final base = expiry != null && expiry.isAfter(now) ? expiry : now;
+        final end = base.add(graceAfterExpiry);
+        next = previous.copyWith(
+          status: SubscriptionStatus.active,
+          endDate: end,
+          nextBillingDate: end,
+          purchaseToken: token,
+          price: product?.rawPrice,
+          currency: product?.currencyCode,
+        );
+      } else {
+        next = previous.copyWith(
+          purchaseToken: token,
+          price: product?.rawPrice,
+          currency: product?.currencyCode,
+        );
+      }
     } else {
-      final now = DateTime.now();
       final end = now.add(billingPeriod);
-      _currentSubscription = SubscriptionModel(
+      next = SubscriptionModel(
         id: purchaseId ?? 'unknown',
         productId: purchaseDetails.productID,
         status: SubscriptionStatus.active,
@@ -241,15 +291,23 @@ class SubscriptionService extends ChangeNotifier
       );
     }
 
-    await _saveSubscriptionStatus();
+    // Save first. If it throws, the in-memory record is unchanged and the
+    // purchase is not completed, so Play delivers it again.
+    await _saveSubscriptionStatus(next);
+    _currentSubscription = next;
     notifyListeners();
     debugPrint('Subscription updated: ${_currentSubscription.id}');
   }
 
-  Future<void> _saveSubscriptionStatus() async {
+  Future<void> _saveSubscriptionStatus(SubscriptionModel model) async {
+    final json = jsonEncode(model.toJson());
+    final override = _writeOverride;
+    if (override != null) {
+      await override(json);
+      return;
+    }
     final prefs = await SharedPreferences.getInstance();
-    final subscriptionData = _currentSubscription.toJson();
-    await prefs.setString(_prefsKey, jsonEncode(subscriptionData));
+    await prefs.setString(_prefsKey, json);
   }
 
   Future<void> _loadSubscriptionStatus() async {
@@ -269,7 +327,7 @@ class SubscriptionService extends ChangeNotifier
           _currentSubscription = _currentSubscription.copyWith(
             status: SubscriptionStatus.expired,
           );
-          await _saveSubscriptionStatus();
+          await _saveSubscriptionStatus(_currentSubscription);
         }
       } catch (e) {
         debugPrint('Error loading subscription status: $e');

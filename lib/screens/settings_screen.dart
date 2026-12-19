@@ -6,6 +6,7 @@ import 'package:installed_apps/installed_apps.dart' show InstalledApps;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/notification_provider.dart' show NotificationProvider;
+import '../services/ai_rule_client.dart' show kAiRulesRequirePremium;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
@@ -384,12 +385,15 @@ class SettingsScreenState extends State<SettingsScreen>
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/rules'),
               ),
-              ListTile(
-                title: const Text('Premium'),
-                subtitle: const Text('Subscription and AI rules'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.pushNamed(context, '/subscription'),
-              ),
+              // Hidden while the premium gate is off, so no purchase is offered
+              // for a feature that is free.
+              if (kAiRulesRequirePremium)
+                ListTile(
+                  title: const Text('Premium'),
+                  subtitle: const Text('Subscription and AI rules'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.pushNamed(context, '/subscription'),
+                ),
               FutureBuilder<Set<String>>(
                 future: provider.getExcludedApps().then(
                   (excluded) => pruneUninstalledApps(
