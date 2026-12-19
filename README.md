@@ -9,8 +9,12 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 - **Notification Filtering**: Exclude specific apps from notification capture with a simple long press
 - **Silent and Ongoing Sections**: Below the saved notifications on the home screen, like the Silent section of the notification shade, the app lists the silent and ongoing notifications currently in the notification bar. Tap a silent one to save it in Notification Hub and remove it from the bar. Ongoing notifications (for example foreground services) cannot be removed by any app; tap one to snooze it for a chosen time (Android may refuse). Snoozed ones stay listed with their return time, and each ongoing row has a button for the app's Android notification settings
 - **Draggable Clear Button**: The Clear All action is a round tick button you can drag anywhere on the screen; it remembers its position
+- **History Search**: Search cleared notifications by title, text, app or channel
+- **One-tap Code Copy**: A "Copy code" chip appears on notifications that carry a one-time code (OTP, login, password and similar)
+- **Channel Controls**: Long press a notification to stop saving its channel or open the system channel settings. Settings lists every channel, and excluded apps have a Remove button; apps that are no longer installed are dropped from that list
 - **Single Status Notification**: One persistent notification shows icons of the latest apps and how many notifications are saved
 - **Dashmon Integration**: View notification statistics and patterns with Dashmon integration
+- **AI Rules (in progress)**: `worker/` holds a Cloudflare Worker that turns a sentence into a notification rule for premium subscribers. The rule model is in the app; the rules screen is not built yet
 - **Privacy Focused**: All data stays on your device with no cloud uploads
 
 ## Roadmap

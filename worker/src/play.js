@@ -1,0 +1,44 @@
+// Checks a Google Play subscription purchase token with the Play Developer API.
+const b64url = (buf) =>
+  btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+async function accessToken(sa, fetchFn) {
+  const now = Math.floor(Date.now() / 1000);
+  const enc = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
+  const unsigned = `${enc({ alg: "RS256", typ: "JWT" })}.${enc({
+    iss: sa.client_email,
+    scope: "https://www.googleapis.com/auth/androidpublisher",
+    aud: "https://oauth2.googleapis.com/token",
+    iat: now,
+    exp: now + 3600,
+  })}`;
+  const pem = sa.private_key.replace(/-----[A-Z ]+-----|\s/g, "");
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(unsigned));
+  const res = await fetchFn("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion: `${unsigned}.${b64url(sig)}`,
+    }),
+  });
+  if (!res.ok) throw new Error("google_auth");
+  return (await res.json()).access_token;
+}
+
+export function isActive(sub, productId) {
+  const states = ["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"];
+  return states.includes(sub?.subscriptionState) &&
+    (sub?.lineItems || []).some((l) => l.productId === productId);
+}
+
+export async function verifySubscription(env, purchaseToken, fetchFn = fetch) {
+  const sa = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON);
+  const token = await accessToken(sa, fetchFn);
+  const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${env.PLAY_PACKAGE}/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`;
+  const res = await fetchFn(url, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) return false;
+  return isActive(await res.json(), env.PLAY_PRODUCT_ID);
+}
