@@ -33,7 +33,7 @@
     <service android:name="in.appkari.notihub.NotiHubKeepaliveService" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="notification_listener_keepalive"/>
     </service>
-    <receiver android:name=".NotiHubBootReceiver" android:enabled="true" android:exported="true">
+    <receiver android:name=".NotiHubBootReceiver" android:enabled="true" android:exported="false">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED"/>
       </intent-filter>

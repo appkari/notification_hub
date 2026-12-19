@@ -54,8 +54,10 @@ class AppDatabase extends _$AppDatabase {
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-    onCreate: (Migrator m) {
-      return m.createAll();
+    onCreate: (Migrator m) async {
+      await m.createAll();
+      // Fresh installs need the same indexes the upgrade path adds.
+      await _createIndexes(m);
     },
     onUpgrade: (Migrator m, int from, int to) async {
       if (from < 2) {
@@ -76,27 +78,31 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(notificationHistory, notificationHistory.channelName);
       }
       if (from < 5) {
-        await m.createIndex(
-          Index(
-            'idx_notifications_timestamp',
-            'CREATE INDEX idx_notifications_timestamp ON notifications (timestamp DESC)',
-          ),
-        );
-        await m.createIndex(
-          Index(
-            'idx_notifications_package',
-            'CREATE INDEX idx_notifications_package ON notifications (package_name)',
-          ),
-        );
-        await m.createIndex(
-          Index(
-            'idx_history_timestamp',
-            'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
-          ),
-        );
+        await _createIndexes(m);
       }
     },
   );
+
+  Future<void> _createIndexes(Migrator m) async {
+    await m.createIndex(
+      Index(
+        'idx_notifications_timestamp',
+        'CREATE INDEX idx_notifications_timestamp ON notifications (timestamp DESC)',
+      ),
+    );
+    await m.createIndex(
+      Index(
+        'idx_notifications_package',
+        'CREATE INDEX idx_notifications_package ON notifications (package_name)',
+      ),
+    );
+    await m.createIndex(
+      Index(
+        'idx_history_timestamp',
+        'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
+      ),
+    );
+  }
 
   // Notification CRUD
   Future<List<Notification>> getAllNotifications() =>

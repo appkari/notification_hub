@@ -85,7 +85,23 @@ class _HomeScreenState extends State<HomeScreen>
     super.dispose();
   }
 
+  /// True while a clear-all is running, so a second tap cannot start another.
+  bool _clearing = false;
+
   Future<void> _confirmClearAllNotifications(
+    BuildContext context,
+    NotificationProvider provider,
+  ) async {
+    if (_clearing) return;
+    _clearing = true;
+    try {
+      await _confirmAndClear(context, provider);
+    } finally {
+      _clearing = false;
+    }
+  }
+
+  Future<void> _confirmAndClear(
     BuildContext context,
     NotificationProvider provider,
   ) async {

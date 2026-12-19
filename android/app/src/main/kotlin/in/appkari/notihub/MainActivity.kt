@@ -39,6 +39,12 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_KEY", "Key is null", null)
                     }
                 }
+                "updateExclusions" -> {
+                    val apps = call.argument<List<String>>("apps") ?: emptyList()
+                    val channels = call.argument<List<String>>("channels") ?: emptyList()
+                    NotiHubNotificationService.setExclusions(this, apps.toSet(), channels.toSet())
+                    result.success(null)
+                }
                 "updateRemoveSystemTraySetting" -> {
                     // Allows Flutter to control whether notifications are removed from the system tray
                     val remove = call.argument<Boolean>("remove")
@@ -212,37 +218,33 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun isNotificationServiceEnabled(): Boolean {
-        val packageName = packageName
-        val flat = android.provider.Settings.Secure.getString(contentResolver,
-            "enabled_notification_listeners")
-        return flat?.contains(packageName) ?: false
-    }
-
-    private fun requestNotificationListenerPermission() {
-        if (!isNotificationServiceEnabled()) {
-            val intent = Intent(NOTIFICATION_LISTENER_SETTINGS)
-            startActivity(intent)
-        }
+        return ListenerAccess.isEnabled(this)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
-        // Request notification listener permission
-        requestNotificationListenerPermission()
+        // Notification access is asked for in the app (a bottom sheet), so the
+        // system screen is no longer opened here on every launch.
         // Request POST_NOTIFICATIONS permission for Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), POST_NOTIFICATIONS_REQUEST_CODE)
             }
         }
-        // Prompt user to exclude from battery optimizations"
+        // Offer the battery setting once. Asking on every launch is a nag, and a
+        // device with no such screen must not crash the app.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val packageName = packageName
+            val prefs = getSharedPreferences("notihub_prefs", Context.MODE_PRIVATE)
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                intent.data = Uri.parse("package:" + packageName)
-                startActivity(intent)
+            if (!prefs.getBoolean("battery_prompted", false) && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                prefs.edit().putBoolean("battery_prompted", true).apply()
+                try {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    intent.data = Uri.parse("package:" + packageName)
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Battery optimization screen unavailable: ${e.message}")
+                }
             }
         }
     }

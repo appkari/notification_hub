@@ -32,6 +32,7 @@ class SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadSetting() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       _removeSystemTrayNotification =
           prefs.getBool(_removeSystemTrayKey) ?? true; // Default to false

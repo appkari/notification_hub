@@ -10,9 +10,13 @@ class NotiHubBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             Log.d("NotiHubBootReceiver", "BOOT_COMPLETED received")
-            if (!isNotificationListenerEnabled(context)) {
-                Log.d("NotiHubBootReceiver", "Notification listener not enabled. Prompting user.")
-                showEnableNotificationListenerNotification(context)
+            if (!ListenerAccess.isEnabled(context)) {
+                // Only nag people who were using the app. Someone who never turned
+                // listening on, or switched it off on purpose, is left alone.
+                if (NotiHubKeepaliveService.wasListeningEnabled(context)) {
+                    Log.d("NotiHubBootReceiver", "Notification listener not enabled. Prompting user.")
+                    showEnableNotificationListenerNotification(context)
+                }
             } else {
                 if (NotiHubKeepaliveService.wasListeningEnabled(context)) {
                     Log.d("NotiHubBootReceiver", "Notification listener is enabled and listening was active before reboot.")
@@ -22,15 +26,6 @@ class NotiHubBootReceiver : BroadcastReceiver() {
                 }
             }
         }
-    }
-
-    private fun isNotificationListenerEnabled(context: Context): Boolean {
-        val packageName = context.packageName
-        val flat = android.provider.Settings.Secure.getString(
-            context.contentResolver,
-            "enabled_notification_listeners"
-        )
-        return flat?.contains(packageName) ?: false
     }
 
     private fun showEnableNotificationListenerNotification(context: Context) {

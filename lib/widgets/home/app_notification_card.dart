@@ -233,8 +233,10 @@ class AppNotificationCardState extends State<AppNotificationCard> {
         final cleared = await provider.clearAppNotifications(
           widget.packageName,
         );
-        if (!mounted) return;
-        widget.onDismissed?.call();
+        // The card is already gone from the list by now, so it is normal that
+        // this State is unmounted. The snackbar must still show, or the user
+        // gets no way to undo.
+        if (mounted) widget.onDismissed?.call();
         messenger
           ..clearSnackBars()
           ..showSnackBar(
@@ -358,6 +360,12 @@ class AppNotificationCardState extends State<AppNotificationCard> {
                           ),
                         for (final notification in entry.value)
                           DismissibleNotificationItem(
+                            // Without a key, State is matched by position, so after
+                            // one item is swiped away the next one inherits its
+                            // "dismissed" flag and disappears.
+                            key: ValueKey(
+                              '${notification.packageName}|${notification.id}',
+                            ),
                             notification: notification,
                             onDismissed: (notificationId) {},
                           ),

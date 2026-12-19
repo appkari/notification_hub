@@ -9,14 +9,24 @@ async function sha256(s) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// Counts requests per purchase token per day. Skipped when no KV is bound.
-async function overLimit(env, token) {
+// Daily use per caller, kept in KV when it is bound. Reading and counting are
+// separate so a failed AI call does not use up the quota. KV is eventually
+// consistent, so this limit is approximate under parallel requests.
+async function limitKey(env, who) {
+  return `u:${await sha256(who)}:${new Date().toISOString().slice(0, 10)}`;
+}
+
+async function overLimit(env, who) {
   if (!env.RATE) return false;
-  const key = `u:${await sha256(token)}:${new Date().toISOString().slice(0, 10)}`;
+  const used = parseInt((await env.RATE.get(await limitKey(env, who))) || "0", 10);
+  return used >= parseInt(env.DAILY_LIMIT || "30", 10);
+}
+
+async function countUse(env, who) {
+  if (!env.RATE) return;
+  const key = await limitKey(env, who);
   const used = parseInt((await env.RATE.get(key)) || "0", 10);
-  if (used >= parseInt(env.DAILY_LIMIT || "30", 10)) return true;
   await env.RATE.put(key, String(used + 1), { expirationTtl: 172800 });
-  return false;
 }
 
 export async function handle(request, env, fetchFn = fetch) {
@@ -54,10 +64,18 @@ export async function handle(request, env, fetchFn = fetch) {
     }
     if (!ok) return json({ error: "subscription_required" }, 402);
   }
-  if (await overLimit(env, purchaseToken || "dev")) return json({ error: "daily_limit" }, 429);
+  // With the subscription check on, the verified token identifies the caller.
+  // With it off, a client-chosen token means nothing, so use the address.
+  const who =
+    env.REQUIRE_SUBSCRIPTION !== "false"
+      ? `t:${purchaseToken}`
+      : `ip:${request.headers.get("cf-connecting-ip") || "unknown"}`;
+  if (await overLimit(env, who)) return json({ error: "daily_limit" }, 429);
 
   try {
-    return json({ rule: await askOpenAI(env, text, cleanApps(body?.apps), fetchFn) });
+    const rule = await askOpenAI(env, text, cleanApps(body?.apps), fetchFn);
+    await countUse(env, who);
+    return json({ rule });
   } catch (e) {
     // Details only while the subscription check is off (testing).
     const detail = env.REQUIRE_SUBSCRIPTION === "false" ? String(e?.message || e).slice(0, 400) : undefined;

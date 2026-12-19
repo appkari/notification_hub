@@ -78,8 +78,13 @@ class _RulesScreenState extends State<RulesScreen> {
           ),
     );
     if (ok == true) {
-      await provider.addRule(rule);
-      if (mounted) _text.clear();
+      final added = await provider.addRule(rule);
+      if (!mounted) return;
+      if (added) {
+        _text.clear();
+      } else {
+        setState(() => _error = 'Rule limit reached. Delete a rule first.');
+      }
     }
   }
 

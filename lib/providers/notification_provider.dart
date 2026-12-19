@@ -162,11 +162,15 @@ class NotificationProvider with ChangeNotifier {
     );
   }
 
-  Future<void> addRule(Rule rule) async {
+  /// Adds a rule. Returns false when the limit is reached (extra rules would be
+  /// dropped from disk on the next start).
+  Future<bool> addRule(Rule rule) async {
+    if (_rules.length >= RuleStore.maxRules) return false;
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     _rules = [StoredRule(id: id, rule: rule), ..._rules];
     await _ruleStore.save(_rules);
     notifyListeners();
+    return true;
   }
 
   Future<void> removeRule(String id) async {
@@ -255,20 +259,9 @@ class NotificationProvider with ChangeNotifier {
         'NotificationProvider: Loaded ${_notifications.length} notifications from database (${dbNotifs.length - _notifications.length} filtered by exclusion).',
       );
     } catch (e) {
+      // A failed read (locked or busy database) must not delete saved data.
+      // Keep what is in memory and let the next load try again.
       debugPrint('NotificationProvider: Error loading notifications: $e');
-      // Clear and recreate database on error
-      try {
-        await _store.clearNotifications();
-        _notifications = [];
-        _paginationOffset = 0;
-        debugPrint('NotificationProvider: Database cleared due to error.');
-      } catch (clearError) {
-        debugPrint(
-          'NotificationProvider: Error clearing database: $clearError',
-        );
-        _notifications = [];
-        _paginationOffset = 0;
-      }
     }
     _updatePersistentSummaryNotification();
     notifyListeners();
@@ -302,16 +295,8 @@ class NotificationProvider with ChangeNotifier {
         'NotificationProvider: Loaded ${_notificationHistory.length} history entries from database.',
       );
     } catch (e) {
+      // Keep the saved history; a failed read must not delete it.
       debugPrint('NotificationProvider: Error loading history: $e');
-      // Clear history on error
-      try {
-        await _store.clearHistory();
-        _notificationHistory = [];
-        debugPrint('NotificationProvider: History cleared due to error.');
-      } catch (clearError) {
-        debugPrint('NotificationProvider: Error clearing history: $clearError');
-        _notificationHistory = [];
-      }
     }
     notifyListeners();
   }
@@ -341,6 +326,11 @@ class NotificationProvider with ChangeNotifier {
       // New notification — insert at top
       _notifications.insert(0, notification);
       final snooze = outcome.snoozeMinutes;
+      if (snooze == null &&
+          _snoozedUntil.remove(_snoozeKey(notification)) != null) {
+        // An older snooze for the same app and id must not hide this new one.
+        _saveSnoozed();
+      }
       if (snooze != null) {
         _snoozedUntil[_snoozeKey(notification)] =
             DateTime.now()
@@ -421,7 +411,14 @@ class NotificationProvider with ChangeNotifier {
             final removedNotif = _notifications[idx].copyWith(isRemoved: true);
             await addToHistory(removedNotif);
             await _store.deleteNotification(removedNotif.id);
-            _notifications.removeAt(idx);
+            // Other events may have changed the list during the awaits above, so
+            // remove by identity, not by the index found earlier.
+            _notifications.removeWhere(
+              (n) =>
+                  n.id == removedNotif.id &&
+                  n.packageName == removedNotif.packageName,
+            );
+            _snoozedUntil.remove(_snoozeKey(removedNotif));
             if (shouldLog) {
               debugPrint(
                 'NotificationProvider: Notification \\${removedNotif.id} deleted from active database due to source app removal.',
@@ -679,8 +676,14 @@ class NotificationProvider with ChangeNotifier {
         notification.key,
       );
 
-      // Remove from active notifications
-      _notifications.removeAt(index);
+      // Remove from active notifications (by identity: the list may have changed
+      // during the awaits above, so the earlier index can point at another item).
+      _notifications.removeWhere(
+        (n) =>
+            n.id == notification.id &&
+            n.packageName == notification.packageName,
+      );
+      _snoozedUntil.remove(_snoozeKey(notification));
       debugPrint(
         'NotificationProvider: Deleting notification $id from active database...',
       );
@@ -698,7 +701,8 @@ class NotificationProvider with ChangeNotifier {
   // Get notifications grouped by app with pagination
   Map<String, List<AppNotification>> getNotificationsByApp({
     int page = 0,
-    int pageSize = 20,
+    // The home screens show every saved notification, so the default is all of them.
+    int pageSize = 1 << 30,
   }) {
     final groupedNotifications = <String, List<AppNotification>>{};
     final startIndex = page * pageSize;
