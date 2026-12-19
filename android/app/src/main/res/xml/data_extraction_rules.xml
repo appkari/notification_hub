@@ -3,11 +3,15 @@
     <cloud-backup>
         <exclude domain="file" path="notihub_pending_events.jsonl" />
         <exclude domain="file" path="notihub_pending_events.jsonl.tmp" />
+        <exclude domain="file" path="notihub_blocked_log.json" />
+        <exclude domain="file" path="notihub_blocked_log.json.tmp" />
         <exclude domain="sharedpref" path="notihub_widget.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="notihub_pending_events.jsonl" />
         <exclude domain="file" path="notihub_pending_events.jsonl.tmp" />
+        <exclude domain="file" path="notihub_blocked_log.json" />
+        <exclude domain="file" path="notihub_blocked_log.json.tmp" />
         <exclude domain="sharedpref" path="notihub_widget.xml" />
     </device-transfer>
 </data-extraction-rules>

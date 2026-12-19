@@ -547,7 +547,7 @@ class SettingsScreenState extends State<SettingsScreen>
               ),
               ListTile(
                 title: const Text('Blocked log'),
-                subtitle: const Text('See what rules and exclusions hid'),
+                subtitle: const Text('See what your rules hid'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/blocked'),
               ),

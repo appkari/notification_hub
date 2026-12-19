@@ -7,9 +7,7 @@ import 'package:flutter/services.dart'
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../models/blocked_entry.dart' show BlockedEntry, BlockedReason;
 import '../models/notification_model.dart';
-import 'blocked_log_store.dart' show BlockedLogStore;
 
 class NotificationService {
   // Singleton pattern
@@ -259,35 +257,6 @@ class NotificationService {
     }
   }
 
-  final BlockedLogStore _blockedLog = BlockedLogStore();
-
-  /// Notes a notification dropped by an exclusion in the blocked log. An
-  /// excluded app wins over an excluded channel. The log is best effort: a
-  /// failed write must not stop capture.
-  void _logBlocked(
-    AppNotification notification, {
-    required bool isChannelExcluded,
-  }) {
-    final appExcluded = _excludedApps.contains(notification.packageName);
-    if (!appExcluded && !isChannelExcluded) return;
-    final now = DateTime.now();
-    _blockedLog
-        .add(
-          BlockedEntry.fromNotification(
-            notification,
-            reason:
-                appExcluded
-                    ? BlockedReason.excludedApp
-                    : BlockedReason.excludedChannel,
-            blockedAt: now,
-          ),
-          now: now,
-        )
-        .catchError((Object e) {
-          debugPrint('NotificationService: could not write blocked log: $e');
-        });
-  }
-
   // Handle method calls from the platform side
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     debugPrint('NotificationService: Received method call: ${call.method}');
@@ -368,7 +337,6 @@ class NotificationService {
             );
             _notificationsStreamController.add(notification);
           } else {
-            _logBlocked(notification, isChannelExcluded: isChannelExcluded);
             debugPrint(
               'NotificationService: Notification from excluded source ${notification.packageName}/${notification.channelId} ignored.',
             );
