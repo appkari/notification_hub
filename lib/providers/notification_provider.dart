@@ -447,7 +447,8 @@ class NotificationProvider with ChangeNotifier {
   }
 
   Future<void> _loadRules() async {
-    _rules = await _ruleStore.load();
+    final loaded = await _ruleStore.load();
+    await _ruleQueue(() async => _rules = loaded);
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_snoozedKey);
@@ -495,48 +496,54 @@ class NotificationProvider with ChangeNotifier {
     );
   }
 
-  /// Adds a rule. Returns false when the limit is reached (extra rules would be
-  /// dropped from disk on the next start).
-  Future<bool> addRule(Rule rule) async {
-    if (_rules.length >= RuleStore.maxRules) return false;
-    final id = DateTime.now().microsecondsSinceEpoch.toString();
-    final next = [StoredRule(id: id, rule: rule), ..._rules];
+  Future<void> _ruleTail = Future<void>.value();
+
+  /// Runs rule changes one at a time. Each task reads the current rules when
+  /// it starts, saves, and only then assigns, so no change is lost to another
+  /// one that ran while a save was waiting. A failed task does not stop the
+  /// queue.
+  Future<T> _ruleQueue<T>(Future<T> Function() task) {
+    final run = _ruleTail.then((_) => task());
+    _ruleTail = run.then((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  /// Saves [next], then makes it the current list. Memory is untouched when
+  /// the save throws.
+  Future<void> _commitRules(List<StoredRule> next) async {
     await _ruleStore.save(next);
     _rules = next;
     notifyListeners();
-    return true;
   }
+
+  /// Adds a rule. Returns false when the limit is reached (extra rules would be
+  /// dropped from disk on the next start).
+  Future<bool> addRule(Rule rule) => _ruleQueue(() async {
+    if (_rules.length >= RuleStore.maxRules) return false;
+    final id = DateTime.now().microsecondsSinceEpoch.toString();
+    await _commitRules([StoredRule(id: id, rule: rule), ..._rules]);
+    return true;
+  });
 
   /// Replaces the rule with [id], keeping its place in the list and its
   /// enabled switch. Returns false when no rule has that id.
-  Future<bool> updateRule(String id, Rule rule) async {
-    final index = _rules.indexWhere((r) => r.id == id);
-    if (index < 0) return false;
-    final next = [
+  Future<bool> updateRule(String id, Rule rule) => _ruleQueue(() async {
+    if (!_rules.any((r) => r.id == id)) return false;
+    await _commitRules([
       for (final r in _rules)
         r.id == id ? StoredRule(id: id, rule: rule, enabled: r.enabled) : r,
-    ];
-    // Memory changes only after the save worked, so it never disagrees with
-    // the disk when the save throws.
-    await _ruleStore.save(next);
-    _rules = next;
-    notifyListeners();
+    ]);
     return true;
-  }
+  });
 
-  Future<void> removeRule(String id) async {
-    _rules = _rules.where((r) => r.id != id).toList();
-    await _ruleStore.save(_rules);
-    notifyListeners();
-  }
+  Future<void> removeRule(String id) =>
+      _ruleQueue(() => _commitRules(_rules.where((r) => r.id != id).toList()));
 
-  Future<void> setRuleEnabled(String id, bool enabled) async {
-    _rules = [
+  Future<void> setRuleEnabled(String id, bool enabled) => _ruleQueue(
+    () => _commitRules([
       for (final r in _rules) r.id == id ? r.copyWith(enabled: enabled) : r,
-    ];
-    await _ruleStore.save(_rules);
-    notifyListeners();
-  }
+    ]),
+  );
 
   void _scheduleNotifyListeners() {
     if (_disposed) return;
@@ -2027,29 +2034,30 @@ class NotificationProvider with ChangeNotifier {
     var rulesPresent = 0;
     var rulesSkipped = contents.skippedRules;
     if (contents.rules.isNotEmpty) {
-      final known = {for (final r in _rules) BackupService.ruleKey(r)};
-      final ids = {for (final r in _rules) r.id};
-      final newRules = <StoredRule>[];
-      var next = DateTime.now().microsecondsSinceEpoch;
-      for (final r in contents.rules) {
-        if (!known.add(BackupService.ruleKey(r))) {
-          rulesPresent++;
-        } else if (_rules.length + newRules.length >= RuleStore.maxRules) {
-          rulesSkipped++;
-        } else {
-          // Ids from another phone may clash with ours: always mint a new one.
-          while (!ids.add('${++next}')) {}
-          newRules.add(
-            StoredRule(id: '$next', rule: r.rule, enabled: r.enabled),
-          );
+      await _ruleQueue(() async {
+        final known = {for (final r in _rules) BackupService.ruleKey(r)};
+        final ids = {for (final r in _rules) r.id};
+        final newRules = <StoredRule>[];
+        var next = DateTime.now().microsecondsSinceEpoch;
+        for (final r in contents.rules) {
+          if (!known.add(BackupService.ruleKey(r))) {
+            rulesPresent++;
+          } else if (_rules.length + newRules.length >= RuleStore.maxRules) {
+            rulesSkipped++;
+          } else {
+            // Ids from another phone may clash with ours: always mint a new one.
+            while (!ids.add('${++next}')) {}
+            newRules.add(
+              StoredRule(id: '$next', rule: r.rule, enabled: r.enabled),
+            );
+          }
         }
-      }
-      if (newRules.isNotEmpty) {
-        final updated = [...newRules.reversed, ..._rules];
-        await _ruleStore.save(updated);
-        _rules = updated;
-        rulesAdded = newRules.length;
-      }
+        if (newRules.isNotEmpty) {
+          final updated = [...newRules.reversed, ..._rules];
+          await _commitRules(updated);
+          rulesAdded = newRules.length;
+        }
+      });
     }
 
     await loadNotifications();
