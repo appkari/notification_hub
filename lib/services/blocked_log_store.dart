@@ -71,25 +71,28 @@ class BlockedLogStore {
     return File('${dir.path}/$fileName');
   }
 
+  /// A missing or corrupt file reads as an empty log. Any other read error
+  /// (a transient I/O problem) is thrown, so a change never rewrites the file
+  /// from an empty list and drops the entries on disk.
   Future<List<BlockedEntry>> _read(DateTime now) async {
+    final file = await _file();
+    if (!await file.exists()) return [];
+    final Object? decoded;
     try {
-      final file = await _file();
-      if (!await file.exists()) return [];
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! List) return [];
-      final cutoff = now.subtract(maxAge);
-      final list =
-          decoded
-              .map(BlockedEntry.tryParse)
-              .whereType<BlockedEntry>()
-              .where((e) => e.blockedAt.isAfter(cutoff))
-              .toList();
-      list.sort((a, b) => b.blockedAt.compareTo(a.blockedAt));
-      return list;
-    } catch (_) {
-      // Unreadable or corrupt: start again with an empty log.
+      decoded = jsonDecode(await file.readAsString());
+    } on FormatException {
       return [];
     }
+    if (decoded is! List) return [];
+    final cutoff = now.subtract(maxAge);
+    final list =
+        decoded
+            .map(BlockedEntry.tryParse)
+            .whereType<BlockedEntry>()
+            .where((e) => e.blockedAt.isAfter(cutoff))
+            .toList();
+    list.sort((a, b) => b.blockedAt.compareTo(a.blockedAt));
+    return list;
   }
 
   /// Writes to a temporary file, then renames it over the log, so a crash

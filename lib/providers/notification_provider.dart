@@ -929,6 +929,8 @@ class NotificationProvider with ChangeNotifier {
   void _logBlockedByRule(AppNotification notification) {
     final now = DateTime.now();
     final stored = firstIgnoringRule(_rules, notification, now);
+    // No matching rule to name: nothing honest to log.
+    if (stored == null) return;
     try {
       unawaited(
         _blockedLog
@@ -937,8 +939,8 @@ class NotificationProvider with ChangeNotifier {
                 notification,
                 reason: BlockedReason.rule,
                 blockedAt: now,
-                ruleId: stored?.id,
-                ruleName: stored?.rule.name,
+                ruleId: stored.id,
+                ruleName: stored.rule.name,
               ),
               now: now,
             )
