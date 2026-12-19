@@ -276,6 +276,8 @@ class NotificationProvider with ChangeNotifier {
       await _loadNotifications(merge: true);
       await loadHistory();
       if (_disposed) return;
+      await _drainNativeQueue();
+      if (_disposed) return;
       _setupLifecycleListener();
       _isInitialized = true;
       _initError = null;
@@ -288,9 +290,29 @@ class NotificationProvider with ChangeNotifier {
       _isInitialized = true; // Unblock the UI so it doesn't spin forever
       _initError = e.toString();
     } finally {
+      // Replay what the Android side queued while the app was closed, even
+      // after a failed start, so the native side learns that Dart is ready.
+      // Events go through the serial queue, which waits on the startup gate.
+      if (!_disposed) await _drainNativeQueue();
       if (!_startupGate.isCompleted) _startupGate.complete();
     }
     notifyListeners();
+  }
+
+  bool _nativeQueueDrained = false;
+
+  /// Replays notifications queued natively. Needs the subscription made at the
+  /// start of [_initialize]; runs once per provider.
+  Future<void> _drainNativeQueue() async {
+    if (_nativeQueueDrained || _disposed) return;
+    _nativeQueueDrained = true;
+    try {
+      await _notificationService.drainPendingEvents();
+    } catch (e, stack) {
+      debugPrint(
+        'NotificationProvider: Draining queued events failed: $e\n$stack',
+      );
+    }
   }
 
   // Make method public

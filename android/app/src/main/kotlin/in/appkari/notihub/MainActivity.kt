@@ -22,10 +22,12 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL = "notification_capture"
     private val NOTIFICATION_LISTENER_SETTINGS = "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
     private val POST_NOTIFICATIONS_REQUEST_CODE = 1001
+    private var ownChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        ownChannel = channel
         NotiHubNotificationService.channel = channel
         // Dart is not listening yet; events queue until it calls drainPendingEvents.
         NotiHubNotificationService.dartReady = false
@@ -95,8 +97,13 @@ class MainActivity : FlutterActivity() {
                 }
                 "startListening" -> {
                     NotiHubNotificationService.isListening = true
-                    NotiHubKeepaliveService.setListeningEnabled(this, true)
-                    NotiHubKeepaliveService.start(this)
+                    try {
+                        NotiHubKeepaliveService.setListeningEnabled(this, true)
+                        NotiHubKeepaliveService.start(this)
+                    } catch (e: Exception) {
+                        // Listening still works without the keepalive service.
+                        Log.e("MainActivity", "Could not start the keepalive service: ${e.message}")
+                    }
                     result.success(true)
                 }
                 "updateSummary" -> {
@@ -106,18 +113,21 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "drainPendingEvents" -> {
-                    // Read, clear and mark ready in one step on the main thread, so
-                    // no event can be queued or sent in between.
+                    // Read and mark ready in one step on the main thread, so no
+                    // event can be queued or sent in between. The queue file is
+                    // deleted only when Dart acknowledges.
                     try {
-                        val queue = NotiHubNotificationService.pendingQueue(this)
-                        val events = queue.readAll()
-                        queue.clear()
+                        val events = NotiHubNotificationService.pendingQueue(this).snapshot()
                         NotiHubNotificationService.dartReady = true
                         result.success(events)
                     } catch (e: Exception) {
                         Log.e("MainActivity", "Could not read queued events: ${e.message}")
                         result.error("DRAIN_ERROR", e.message, null)
                     }
+                }
+                "ackPendingEvents" -> {
+                    NotiHubNotificationService.pendingQueue(this).acknowledge()
+                    result.success(null)
                 }
                 "stopListening" -> {
                     NotiHubNotificationService.isListening = false
@@ -239,9 +249,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        NotiHubNotificationService.channel?.setMethodCallHandler(null)
-        NotiHubNotificationService.channel = null
-        NotiHubNotificationService.dartReady = false
+        // A newer activity may already have installed its own channel; leave it alone.
+        val mine = ownChannel
+        mine?.setMethodCallHandler(null)
+        if (mine != null && NotiHubNotificationService.channel === mine) {
+            NotiHubNotificationService.channel = null
+            NotiHubNotificationService.dartReady = false
+        }
+        ownChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

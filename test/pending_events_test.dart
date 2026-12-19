@@ -8,6 +8,8 @@ void main() {
 
   const channel = MethodChannel('notification_capture');
   final now = DateTime(2026, 1, 10, 12);
+  final calls = <String>[];
+  setUp(calls.clear);
 
   Map<String, dynamic> event(
     String method,
@@ -34,7 +36,8 @@ void main() {
   test('replays queued events in order and drops old ones', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-          expect(call.method, 'drainPendingEvents');
+          calls.add(call.method);
+          if (call.method == 'ackPendingEvents') return null;
           return [
             event(
               'onNotificationReceived',
@@ -71,6 +74,7 @@ void main() {
       'a:true',
       'b:false',
     ]);
+    expect(calls, ['drainPendingEvents', 'ackPendingEvents']);
     expect(received.first.timestamp, now.subtract(const Duration(hours: 3)));
   });
 
