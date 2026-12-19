@@ -12,6 +12,10 @@ class SubscriptionModel {
   final bool isTrialPeriod;
   final int trialDaysRemaining;
 
+  /// Google Play purchase token, sent to the Worker so it can verify the
+  /// subscription with Google. Null until a purchase or restore is received.
+  final String? purchaseToken;
+
   const SubscriptionModel({
     required this.id,
     required this.productId,
@@ -23,10 +27,25 @@ class SubscriptionModel {
     required this.currency,
     this.isTrialPeriod = false,
     this.trialDaysRemaining = 0,
+    this.purchaseToken,
   });
 
   bool get isActive => status == SubscriptionStatus.active;
-  bool get isPremium => status == SubscriptionStatus.active || isTrialPeriod;
+
+  /// When access ends: the end date, else the next billing date.
+  DateTime? get expiry => endDate ?? nextBillingDate;
+
+  /// True when the subscription is active and has not passed its expiry at
+  /// [now]. An active subscription with no known expiry is not premium.
+  bool isPremiumAt(DateTime now) {
+    if (status != SubscriptionStatus.active) return false;
+    final end = expiry;
+    return end != null && end.isAfter(now);
+  }
+
+  /// Computed on every read, so a long-running app does not stay premium after
+  /// the expiry passes.
+  bool get isPremium => isPremiumAt(DateTime.now());
 
   SubscriptionModel copyWith({
     String? id,
@@ -39,6 +58,7 @@ class SubscriptionModel {
     String? currency,
     bool? isTrialPeriod,
     int? trialDaysRemaining,
+    String? purchaseToken,
   }) {
     return SubscriptionModel(
       id: id ?? this.id,
@@ -51,6 +71,7 @@ class SubscriptionModel {
       currency: currency ?? this.currency,
       isTrialPeriod: isTrialPeriod ?? this.isTrialPeriod,
       trialDaysRemaining: trialDaysRemaining ?? this.trialDaysRemaining,
+      purchaseToken: purchaseToken ?? this.purchaseToken,
     );
   }
 
@@ -66,6 +87,7 @@ class SubscriptionModel {
       'currency': currency,
       'isTrialPeriod': isTrialPeriod,
       'trialDaysRemaining': trialDaysRemaining,
+      'purchaseToken': purchaseToken,
     };
   }
 
@@ -93,6 +115,7 @@ class SubscriptionModel {
       currency: json['currency'] as String? ?? 'INR',
       isTrialPeriod: json['isTrialPeriod'] as bool? ?? false,
       trialDaysRemaining: json['trialDaysRemaining'] as int? ?? 0,
+      purchaseToken: json['purchaseToken'] as String?,
     );
   }
 

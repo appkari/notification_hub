@@ -450,6 +450,7 @@ class FakeNotificationProvider extends NotificationProvider {
     List<AppNotification>? notifications,
     List<AppNotification>? history,
     this.requestPermissionResult = true,
+    this.hasAccess = true,
   }) : _isListeningValue = isListening,
        _notificationsValue = List<AppNotification>.from(
          notifications ?? const [],
@@ -465,6 +466,8 @@ class FakeNotificationProvider extends NotificationProvider {
 
   bool _isListeningValue;
   final bool requestPermissionResult;
+  bool hasAccess;
+  int openSettingsCalls = 0;
   final List<AppNotification> _notificationsValue;
   final List<AppNotification> _historyValue;
 
@@ -506,6 +509,14 @@ class FakeNotificationProvider extends NotificationProvider {
 
   @override
   Future<void> loadHistory() async {}
+
+  @override
+  Future<bool> hasNotificationAccess() async => hasAccess;
+
+  @override
+  Future<void> openNotificationSettings() async {
+    openSettingsCalls += 1;
+  }
 
   @override
   Future<bool> requestPermission() async {
@@ -574,11 +585,11 @@ class _FakeNotificationStore implements NotificationStore {
   @override
   Future<void> clearNotifications() async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -595,7 +606,6 @@ class _FakeNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }
 
@@ -616,11 +626,11 @@ class _LoadMoreNotificationStore implements NotificationStore {
   @override
   Future<void> clearNotifications() async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -644,7 +654,6 @@ class _LoadMoreNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }
 

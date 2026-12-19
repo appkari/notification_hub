@@ -454,6 +454,9 @@ class FakeNotificationProvider extends NotificationProvider {
   bool get isListening => _isListeningValue;
 
   @override
+  Future<bool> hasNotificationAccess() async => true;
+
+  @override
   Map<String, List<AppNotification>> getNotificationsByApp({
     int page = 0,
     int pageSize = 20,
@@ -571,13 +574,13 @@ class _FakeNotificationStore implements NotificationStore {
   Future<void> clearNotifications() async {}
 
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
 
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
 
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
 
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
@@ -600,6 +603,5 @@ class _FakeNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }

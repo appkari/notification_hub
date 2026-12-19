@@ -45,6 +45,8 @@ class _NotificationListViewState extends State<NotificationListView> {
             children: [
               Expanded(
                 child: ListView.builder(
+                  // Lets pull-to-refresh work when the list is shorter than the screen.
+                  physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.only(bottom: 96),
                   itemCount: appEntries.length + (appEntries.isEmpty ? 2 : 1),
                   addAutomaticKeepAlives: false,

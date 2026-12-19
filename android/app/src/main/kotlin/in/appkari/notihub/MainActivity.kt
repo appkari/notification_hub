@@ -7,6 +7,8 @@ import io.flutter.plugin.common.MethodChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.content.Intent
@@ -22,11 +24,17 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL = "notification_capture"
     private val NOTIFICATION_LISTENER_SETTINGS = "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
     private val POST_NOTIFICATIONS_REQUEST_CODE = 1001
+    private var ownChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        ownChannel = channel
         NotiHubNotificationService.channel = channel
+        // Dart is not listening yet; events queue until it calls drainPendingEvents.
+        NotiHubNotificationService.dartReady = false
+        // A new Dart side has seen nothing yet: resend what was not acknowledged.
+        NotiHubNotificationService.pendingQueue(this).resetDelivered()
 
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -38,6 +46,12 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.error("INVALID_KEY", "Key is null", null)
                     }
+                }
+                "updateExclusions" -> {
+                    val apps = call.argument<List<String>>("apps") ?: emptyList()
+                    val channels = call.argument<List<String>>("channels") ?: emptyList()
+                    NotiHubNotificationService.setExclusions(this, apps.toSet(), channels.toSet())
+                    result.success(null)
                 }
                 "updateRemoveSystemTraySetting" -> {
                     // Allows Flutter to control whether notifications are removed from the system tray
@@ -87,8 +101,13 @@ class MainActivity : FlutterActivity() {
                 }
                 "startListening" -> {
                     NotiHubNotificationService.isListening = true
-                    NotiHubKeepaliveService.setListeningEnabled(this, true)
-                    NotiHubKeepaliveService.start(this)
+                    try {
+                        NotiHubKeepaliveService.setListeningEnabled(this, true)
+                        NotiHubKeepaliveService.start(this)
+                    } catch (e: Exception) {
+                        // Listening still works without the keepalive service.
+                        Log.e("MainActivity", "Could not start the keepalive service: ${e.message}")
+                    }
                     result.success(true)
                 }
                 "updateSummary" -> {
@@ -97,8 +116,45 @@ class MainActivity : FlutterActivity() {
                     NotiHubKeepaliveService.updateSummary(this, count, packages)
                     result.success(true)
                 }
+                "drainPendingEvents" -> {
+                    // The read runs on the queue thread; the reply and the ready
+                    // flag are handled on the main thread. The flag flips only if
+                    // no event was queued after this call, so nothing queued
+                    // later is skipped by the live path. Otherwise Dart drains again.
+                    val queue = NotiHubNotificationService.pendingQueue(this)
+                    val mark = queue.appendCount
+                    val callChannel = NotiHubNotificationService.channel
+                    val force = call.argument<Boolean>("force") == true
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    queue.drain { events ->
+                        mainHandler.post {
+                            if (events == null) {
+                                // Do not leave live events queued for the whole session.
+                                if (NotiHubNotificationService.channel === callChannel) {
+                                    NotiHubNotificationService.dartReady = true
+                                }
+                                result.error("DRAIN_ERROR", "Could not read queued events", null)
+                            } else {
+                                val caughtUp = force || queue.appendCount == mark
+                                // Only the engine that asked may go live; a newer one has its own drain.
+                                if (caughtUp && callChannel != null &&
+                                    NotiHubNotificationService.channel === callChannel
+                                ) {
+                                    NotiHubNotificationService.dartReady = true
+                                }
+                                result.success(mapOf("events" to events, "ready" to caughtUp))
+                            }
+                        }
+                    }
+                }
+                "ackPendingEvents" -> {
+                    val upTo = call.argument<Number>("upToSeq")?.toLong() ?: 0L
+                    NotiHubNotificationService.pendingQueue(this).acknowledge(upTo)
+                    result.success(null)
+                }
                 "stopListening" -> {
                     NotiHubNotificationService.isListening = false
+                    NotiHubNotificationService.pendingQueue(this).clear()
                     NotiHubKeepaliveService.setListeningEnabled(this, false)
                     NotiHubKeepaliveService.stop(this)
                     result.success(true)
@@ -212,37 +268,45 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun isNotificationServiceEnabled(): Boolean {
-        val packageName = packageName
-        val flat = android.provider.Settings.Secure.getString(contentResolver,
-            "enabled_notification_listeners")
-        return flat?.contains(packageName) ?: false
+        return ListenerAccess.isEnabled(this)
     }
 
-    private fun requestNotificationListenerPermission() {
-        if (!isNotificationServiceEnabled()) {
-            val intent = Intent(NOTIFICATION_LISTENER_SETTINGS)
-            startActivity(intent)
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        // A newer activity may already have installed its own channel; leave it alone.
+        val mine = ownChannel
+        mine?.setMethodCallHandler(null)
+        if (mine != null && NotiHubNotificationService.channel === mine) {
+            NotiHubNotificationService.channel = null
+            NotiHubNotificationService.dartReady = false
         }
+        ownChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
-        // Request notification listener permission
-        requestNotificationListenerPermission()
+        // Notification access is asked for in the app (a bottom sheet), so the
+        // system screen is no longer opened here on every launch.
         // Request POST_NOTIFICATIONS permission for Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), POST_NOTIFICATIONS_REQUEST_CODE)
             }
         }
-        // Prompt user to exclude from battery optimizations"
+        // Offer the battery setting once. Asking on every launch is a nag, and a
+        // device with no such screen must not crash the app.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val packageName = packageName
+            val prefs = getSharedPreferences("notihub_prefs", Context.MODE_PRIVATE)
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                intent.data = Uri.parse("package:" + packageName)
-                startActivity(intent)
+            if (!prefs.getBoolean("battery_prompted", false) && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                prefs.edit().putBoolean("battery_prompted", true).apply()
+                try {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    intent.data = Uri.parse("package:" + packageName)
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Battery optimization screen unavailable: ${e.message}")
+                }
             }
         }
     }

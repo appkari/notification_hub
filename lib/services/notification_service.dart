@@ -3,7 +3,7 @@ import 'dart:convert' show jsonDecode, jsonEncode;
 
 import 'package:material_ui/material_ui.dart' show debugPrint;
 import 'package:flutter/services.dart'
-    show MethodChannel, PlatformException, MethodCall;
+    show MethodChannel, PlatformException, MethodCall, MissingPluginException;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -102,6 +102,9 @@ class NotificationService {
     debugPrint('NotificationService: Initializing...');
     await _loadExcludedApps(); // Load excluded apps on initialization
     await _loadExcludedChannels();
+    // Tell the Android side what is excluded before anything can be cleared from
+    // the tray, so excluded apps are left alone there.
+    await _syncExclusionsToNative();
     // Load removeSystemTrayNotification setting from SharedPreferences
     final prefs = await SharedPreferences.getInstance();
     _removeSystemTrayNotification =
@@ -126,6 +129,9 @@ class NotificationService {
     _localNotificationsInitialized = true;
   }
 
+  /// Events older than this are dropped when replaying the native queue.
+  static const Duration pendingEventMaxAge = Duration(days: 1);
+
   // Start listening to platform notifications
   Future<void> startListening() async {
     if (!_isListening) {
@@ -148,6 +154,81 @@ class NotificationService {
         );
       }
       _notificationChannel.setMethodCallHandler(_handleMethodCall);
+    }
+  }
+
+  /// Replays events the Android side queued while the Flutter engine was not
+  /// running, oldest first, through the same path as live events. The caller
+  /// must already be subscribed to [notificationsStream], because that stream
+  /// drops events with no listener. This does not delete anything natively:
+  /// call [ackPendingEvents] once the replayed events have been processed.
+  /// When [PendingDrain.ready] is false, more events were queued meanwhile and
+  /// the caller should drain again.
+  Future<PendingDrain> drainPendingEvents({
+    DateTime? now,
+    bool force = false,
+  }) async {
+    // The native side starts sending live events once it has answered, so the
+    // handler must exist by then, even when startListening was not called.
+    _notificationChannel.setMethodCallHandler(_handleMethodCall);
+    try {
+      final Map<dynamic, dynamic>? reply = await _notificationChannel
+          .invokeMethod<Map<dynamic, dynamic>>('drainPendingEvents', {
+            'force': force,
+          });
+      if (reply == null) return const PendingDrain(ready: true);
+      final events = reply['events'];
+      final ready = reply['ready'] != false;
+      if (events is! List) return PendingDrain(ready: ready);
+      final cutoff = (now ?? DateTime.now()).subtract(pendingEventMaxAge);
+      var count = 0;
+      int? upToSeq;
+      for (final event in events) {
+        if (event is! Map) continue;
+        final data = Map<dynamic, dynamic>.from(event);
+        final method = data.remove('method');
+        final seq = data.remove('seq');
+        if (seq is int && (upToSeq == null || seq > upToSeq)) upToSeq = seq;
+        final timestamp = data['timestamp'];
+        if (method is! String) continue;
+        if (timestamp is int &&
+            DateTime.fromMillisecondsSinceEpoch(timestamp).isBefore(cutoff)) {
+          continue;
+        }
+        // Order events by when they were posted, not when they were queued.
+        final postTime = data.remove('postTime');
+        if (postTime is int) data['timestamp'] = postTime;
+        count++;
+        try {
+          await _handleMethodCall(MethodCall(method, data));
+        } catch (e) {
+          debugPrint('NotificationService: Replayed event failed: $e');
+        }
+      }
+      return PendingDrain(count: count, upToSeq: upToSeq, ready: ready);
+    } on PlatformException catch (e) {
+      debugPrint(
+        'NotificationService: Failed to drain pending events: ${e.message}',
+      );
+    } on MissingPluginException {
+      // Older native side without a queue: nothing to replay.
+    }
+    return const PendingDrain(ready: true);
+  }
+
+  /// Tells the native side the events up to [upToSeq] were processed, so it can
+  /// delete them.
+  Future<void> ackPendingEvents(int upToSeq) async {
+    try {
+      await _notificationChannel.invokeMethod<void>('ackPendingEvents', {
+        'upToSeq': upToSeq,
+      });
+    } on PlatformException catch (e) {
+      debugPrint(
+        'NotificationService: Failed to acknowledge pending events: ${e.message}',
+      );
+    } on MissingPluginException {
+      // Older native side without a queue.
     }
   }
 
@@ -379,10 +460,25 @@ class NotificationService {
     }
   }
 
+  /// Excluded apps and channels are also needed on the Android side, which
+  /// removes notifications from the tray. Without this it removed excluded
+  /// apps' notifications too, even though the app never saved them.
+  Future<void> _syncExclusionsToNative() async {
+    try {
+      await _notificationChannel.invokeMethod('updateExclusions', {
+        'apps': _excludedApps.toList(),
+        'channels': _excludedChannels.toList(),
+      });
+    } catch (e) {
+      debugPrint('NotificationService: Failed to sync exclusions: $e');
+    }
+  }
+
   Future<void> _saveExcludedApps() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_excludedAppsKey, _excludedApps.toList());
+      await _syncExclusionsToNative();
     } catch (e) {
       debugPrint('NotificationService: Error saving excluded apps: $e');
     }
@@ -408,6 +504,7 @@ class NotificationService {
         _excludedChannelsKey,
         _excludedChannels.toList()..sort(),
       );
+      await _syncExclusionsToNative();
     } catch (e) {
       debugPrint('NotificationService: Error saving excluded channels: $e');
     }
@@ -571,9 +668,9 @@ class NotificationService {
     }
   }
 
-  // Dispose the stream controller
+  // This is a singleton: its broadcast controller must outlive any provider,
+  // or a provider created later would get a closed stream.
   void dispose() {
-    _notificationsStreamController.close();
     debugPrint('NotificationService: Disposed.');
   }
 
@@ -809,4 +906,18 @@ extension StringExtension on String {
   String capitalize() {
     return isEmpty ? this : '${this[0].toUpperCase()}${substring(1)}';
   }
+}
+
+/// Result of one native queue drain.
+class PendingDrain {
+  const PendingDrain({this.count = 0, this.upToSeq, this.ready = true});
+
+  /// Events handed to the live path.
+  final int count;
+
+  /// Highest native sequence number seen, to acknowledge.
+  final int? upToSeq;
+
+  /// False when more events were queued meanwhile and another drain is needed.
+  final bool ready;
 }

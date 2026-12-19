@@ -5,7 +5,7 @@ abstract class NotificationStore {
 
   Future<void> insertNotification(NotificationsCompanion entry);
 
-  Future<void> deleteNotification(String id);
+  Future<void> deleteNotification(String packageName, String id);
 
   Future<void> clearNotifications();
 
@@ -13,7 +13,7 @@ abstract class NotificationStore {
 
   Future<void> insertHistory(NotificationHistoryCompanion entry);
 
-  Future<void> deleteHistory(String id);
+  Future<void> deleteHistory(String packageName, String id);
 
   Future<void> clearHistory();
 
@@ -21,10 +21,9 @@ abstract class NotificationStore {
 
   Future<List<Notification>> getPaginatedNotifications(int offset, int limit);
 
-  Future<void> restoreFromHistory(
-    List<NotificationsCompanion> entries,
-    List<String> historyIds,
-  );
+  /// Moves [entries] back to the active table and removes the history rows
+  /// with the same package and id, in one transaction.
+  Future<void> restoreFromHistory(List<NotificationsCompanion> entries);
 }
 
 class DriftNotificationStore implements NotificationStore {
@@ -40,15 +39,16 @@ class DriftNotificationStore implements NotificationStore {
   Future<void> clearNotifications() => _database.clearNotifications();
 
   @override
-  Future<void> deleteHistory(String id) => _database.deleteHistory(id);
+  Future<void> deleteHistory(String packageName, String id) =>
+      _database.deleteHistory(packageName, id);
 
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) =>
       _database.deleteHistoryOlderThan(cutoff);
 
   @override
-  Future<void> deleteNotification(String id) =>
-      _database.deleteNotification(id);
+  Future<void> deleteNotification(String packageName, String id) =>
+      _database.deleteNotification(packageName, id);
 
   @override
   Future<List<NotificationHistoryData>> getAllHistory() =>
@@ -71,8 +71,6 @@ class DriftNotificationStore implements NotificationStore {
       _database.insertNotification(entry);
 
   @override
-  Future<void> restoreFromHistory(
-    List<NotificationsCompanion> entries,
-    List<String> historyIds,
-  ) => _database.restoreFromHistory(entries, historyIds);
+  Future<void> restoreFromHistory(List<NotificationsCompanion> entries) =>
+      _database.restoreFromHistory(entries);
 }

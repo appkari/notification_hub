@@ -288,6 +288,9 @@ Map<String, Object?> _tray(
 };
 
 class _ListeningProvider extends NotificationProvider {
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+
   _ListeningProvider()
     : super(
         store: _EmptyStore(),
@@ -303,7 +306,7 @@ class _EmptyStore implements NotificationStore {
   @override
   Future<List<db.Notification>> getAllNotifications() async => [];
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<void> clearNotifications() async {}
   @override
@@ -313,7 +316,7 @@ class _EmptyStore implements NotificationStore {
   @override
   Future<void> insertNotification(db.NotificationsCompanion entry) async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> clearHistory() async {}
   @override
@@ -326,6 +329,5 @@ class _EmptyStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }

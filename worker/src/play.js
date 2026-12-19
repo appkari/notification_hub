@@ -25,13 +25,23 @@ async function accessToken(sa, fetchFn) {
     }),
   });
   if (!res.ok) throw new Error("google_auth");
-  return (await res.json()).access_token;
+  const access = (await res.json()).access_token;
+  if (!access) throw new Error("google_auth");
+  return access;
 }
 
-export function isActive(sub, productId) {
-  const states = ["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"];
-  return states.includes(sub?.subscriptionState) &&
-    (sub?.lineItems || []).some((l) => l.productId === productId);
+// Active, in grace period, or cancelled but still paid up until the expiry time.
+export function isActive(sub, productId, now = Date.now()) {
+  const state = sub?.subscriptionState;
+  const live = ["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"].includes(state);
+  const cancelledButPaid = state === "SUBSCRIPTION_STATE_CANCELED";
+  if (!live && !cancelledButPaid) return false;
+  return (sub?.lineItems || []).some((l) => {
+    if (l.productId !== productId) return false;
+    if (!cancelledButPaid) return true;
+    const end = Date.parse(l.expiryTime || "");
+    return Number.isFinite(end) && end > now;
+  });
 }
 
 export async function verifySubscription(env, purchaseToken, fetchFn = fetch) {
@@ -39,6 +49,9 @@ export async function verifySubscription(env, purchaseToken, fetchFn = fetch) {
   const token = await accessToken(sa, fetchFn);
   const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${env.PLAY_PACKAGE}/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`;
   const res = await fetchFn(url, { headers: { authorization: `Bearer ${token}` } });
-  if (!res.ok) return false;
+  // A bad or unknown token is a clear no. Anything else (Play outage, quota)
+  // is not the user's fault, so let the caller answer with a server error.
+  if ([400, 404, 410].includes(res.status)) return false;
+  if (!res.ok) throw new Error(`play_${res.status}`);
   return isActive(await res.json(), env.PLAY_PRODUCT_ID);
 }
