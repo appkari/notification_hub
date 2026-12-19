@@ -14,6 +14,13 @@ import 'data_layer_test.dart' show FakeIcons, FakeService, MemStore;
 class _ToggleService extends FakeService {
   bool on = false;
   @override
+  Future<bool> requestPermission() async => true;
+  @override
+  Future<void> sendTestNotification({
+    String title = 'Test',
+    String body = 'Test',
+  }) async {}
+  @override
   bool get isListening => on;
   @override
   Future<void> startListening() async {
@@ -234,6 +241,30 @@ void main() {
       expect(svc.on, isTrue, reason: 'flag must be cleared when turned on');
     });
 
+    test('granting access ends an earlier pause', () async {
+      final svc = _ToggleService();
+      final p = launch(svc);
+      addTearDown(p.dispose);
+      await p.testInitialize();
+      await p.stopListening();
+      await p.requestPermission();
+      svc.on = false;
+      await resume();
+      expect(svc.on, isTrue, reason: 'flag must be cleared: ${svc.calls}');
+    });
+
+    test('sending a test notification ends an earlier pause', () async {
+      final svc = _ToggleService();
+      final p = launch(svc);
+      addTearDown(p.dispose);
+      await p.testInitialize();
+      await p.stopListening();
+      await p.sendTestNotification();
+      svc.on = false;
+      await resume();
+      expect(svc.on, isTrue, reason: 'flag must be cleared: ${svc.calls}');
+    });
+
     test('without the flag, resume still starts listening', () async {
       final svc = _ToggleService();
       final p = launch(svc);
@@ -275,6 +306,39 @@ void main() {
       expect(r.imported, 0);
       expect(r.alreadyPresent, 1);
       expect(store.active.length + store.history.length, 1);
+    });
+
+    test(
+      'a row stored in history and another active are both matched',
+      () async {
+        final store = MemStore();
+        final p = _mk(store);
+        addTearDown(p.dispose);
+        final old = DateTime(2026, 1, 1, 9);
+        await p.debugIngest(_n('1', 'OLD message', t: old));
+        await p.removeNotification('1', packageName: 'com.chat'); // to history
+        await p.debugIngest(_n('1', 'NEW message on this phone'));
+        expect(store.history.length, 1);
+        expect(store.active.length, 1);
+        final r = await p.importBackup(file([_n('1', 'OLD message', t: old)]));
+        expect(r.imported, 0, reason: r.summary);
+        expect(r.alreadyPresent, 1);
+        expect(store.active.length + store.history.length, 2);
+      },
+    );
+
+    test('times are compared in whole seconds', () async {
+      final store = MemStore();
+      final p = _mk(store);
+      addTearDown(p.dispose);
+      await p.debugIngest(
+        _n('1', 'same', t: DateTime(2026, 1, 1, 10, 0, 0, 750)),
+      );
+      final r = await p.importBackup(
+        file([_n('1', 'same', t: DateTime(2026, 1, 1, 10))]),
+      );
+      expect(r.imported, 0, reason: r.summary);
+      expect(r.alreadyPresent, 1);
     });
 
     test('importing the same file twice never duplicates', () async {
