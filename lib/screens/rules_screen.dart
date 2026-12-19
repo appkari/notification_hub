@@ -183,10 +183,7 @@ class _RulesScreenState extends State<RulesScreen> {
             children: [
               _NewRuleButton(onPressed: _openEditor),
               const SizedBox(height: AppSpace.m),
-              RuleSuggestionsSection(
-                requirePremium: widget.requirePremium,
-                showTeaser: false,
-              ),
+              RuleSuggestionsSection(requirePremium: widget.requirePremium),
               Text(
                 'Say what you want, for example "hide Swiggy promotions '
                 'between 10pm and 7am".',
@@ -221,7 +218,8 @@ class _RulesScreenState extends State<RulesScreen> {
                           ),
                 ),
               ),
-              if (_needsPremium)
+              // The suggestions teaser is the banner while the gate is locked.
+              if (_needsPremium && _allowed(context))
                 const PremiumBanner(
                   message: 'Subscribe to create rules with AI.',
                   forceShow: true,

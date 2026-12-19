@@ -4,8 +4,11 @@ import 'package:provider/provider.dart'
 
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../providers/subscription_provider.dart' show SubscriptionProvider;
+import '../services/privacy_lock_service.dart' show PrivacyController;
 import '../services/ai_rule_client.dart' show kAiRulesRequirePremium;
 import '../models/rule_model.dart' show Rule;
+import '../services/rule_engine.dart' show StoredRule;
+import '../utils/message_masking.dart' show revealKeyFor;
 import '../services/rule_suggestions.dart' show RuleSuggestion;
 import '../theme/app_theme.dart';
 import 'premium_banner.dart' show PremiumBanner;
@@ -14,7 +17,7 @@ import 'privacy/privacy_lock_gate.dart' show PrivacyScope;
 /// "Suggestions" cards at the top of the Rules screen.
 ///
 /// Suggestions are worked out on the phone from the notifications the user
-/// dismissed, so they need no network and cost nothing.
+/// received, so they need no network and cost nothing.
 class RuleSuggestionsSection extends StatefulWidget {
   const RuleSuggestionsSection({
     super.key,
@@ -22,8 +25,8 @@ class RuleSuggestionsSection extends StatefulWidget {
     this.showTeaser = true,
   });
 
-  /// False when the screen already shows its own upgrade banner, so the
-  /// user does not see two at once. A locked section then shows nothing.
+  /// False to hide the upgrade teaser while the section is locked, for a
+  /// screen that shows its own banner. A locked section then shows nothing.
   final bool showTeaser;
 
   /// Premium hook. It reads the same switch as the AI rules gate, so turning
@@ -40,7 +43,6 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
   Future<List<RuleSuggestion>>? _future;
   String? _error;
   final Set<String> _busy = {};
-  final Set<String> _shown = {};
 
   SubscriptionProvider? _subscription({bool listen = false}) {
     try {
@@ -70,6 +72,10 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
   bool _sameRule(Rule a, Rule b) =>
       a.action == b.action &&
       a.snoozeMinutes == b.snoozeMinutes &&
+      a.fromHour == b.fromHour &&
+      a.toHour == b.toHour &&
+      _sameList(a.allWords, b.allWords) &&
+      _sameList(a.notWords, b.notWords) &&
       _sameList(a.appNames, b.appNames) &&
       _sameList(a.packages, b.packages) &&
       _sameList(a.channels, b.channels) &&
@@ -83,11 +89,23 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
     setState(() {});
     final provider = Provider.of<NotificationProvider>(context, listen: false);
     try {
-      final exists = provider.rules.any((r) => _sameRule(r.rule, s.rule));
-      final added =
-          exists
-              ? true
-              : await provider.addRule(hideText ? s.maskedRule : s.rule);
+      StoredRule? same;
+      for (final r in provider.rules) {
+        if (_sameRule(r.rule, s.rule)) {
+          // Prefer an enabled copy: then nothing needs to change.
+          if (same == null || r.enabled) same = r;
+        }
+      }
+      final bool added;
+      if (same == null) {
+        added = await provider.addRule(hideText ? s.maskedRule : s.rule);
+      } else if (same.enabled) {
+        added = true;
+      } else {
+        // An equal rule exists but is switched off: turn it on.
+        await provider.setRuleEnabled(same.id, true);
+        added = true;
+      }
       if (!mounted) return;
       if (added) {
         _error = null;
@@ -111,6 +129,13 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
     });
   }
 
+  String _revealKey(RuleSuggestion s) => revealKeyFor('rule-suggestion', s.id);
+
+  /// The reveal state lives in the privacy controller, so it clears when the
+  /// app locks or the setting is switched.
+  bool _masked(PrivacyController? c, RuleSuggestion s) =>
+      c?.isMasked(_revealKey(s)) ?? false;
+
   @override
   Widget build(BuildContext context) {
     if (_lockedNow(listen: true)) {
@@ -120,11 +145,12 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
         return const SizedBox.shrink();
       }
       return const PremiumBanner(
-        message: 'Premium suggests rules from the notifications you dismiss.',
+        message: 'Premium suggests rules from the notifications you receive.',
         forceShow: true,
       );
     }
-    final hideText = PrivacyScope.maybeOf(context)?.hideText ?? false;
+    final privacy = PrivacyScope.maybeOf(context);
+    final hideText = privacy?.hideText ?? false;
     return FutureBuilder<List<RuleSuggestion>>(
       future: _future,
       builder: (context, snapshot) {
@@ -146,9 +172,7 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        hideText && !_shown.contains(s.id)
-                            ? s.maskedText
-                            : s.text,
+                        _masked(privacy, s) ? s.maskedText : s.text,
                         style: theme.textTheme.bodyMedium,
                       ),
                       const SizedBox(height: AppSpace.s),
@@ -156,9 +180,9 @@ class _RuleSuggestionsSectionState extends State<RuleSuggestionsSection> {
                         alignment: WrapAlignment.end,
                         spacing: AppSpace.s,
                         children: [
-                          if (hideText && !_shown.contains(s.id))
+                          if (_masked(privacy, s))
                             TextButton(
-                              onPressed: () => setState(() => _shown.add(s.id)),
+                              onPressed: () => privacy?.reveal(_revealKey(s)),
                               child: const Text('Show word'),
                             ),
                           TextButton(
