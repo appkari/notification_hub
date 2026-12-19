@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:installed_apps/app_category.dart' show AppCategory;
 import 'package:installed_apps/app_info.dart' show AppInfo;
@@ -20,12 +22,26 @@ class _Store implements NotificationStore {
   dynamic noSuchMethod(Invocation invocation) async => null;
 }
 
-/// A rule store whose save can be made to fail.
+/// A rule store whose save can be made to fail or to wait.
 class _FlakyRuleStore extends RuleStore {
   bool failing = false;
 
+  /// When set, save waits for it.
+  Completer<void>? gate;
+
+  /// When set, load waits for it.
+  Completer<void>? loadGate;
+
+  @override
+  Future<List<StoredRule>> load() async {
+    final result = await super.load();
+    await loadGate?.future;
+    return result;
+  }
+
   @override
   Future<void> save(List<StoredRule> rules) async {
+    await gate?.future;
     if (failing) throw StateError('disk full');
     return super.save(rules);
   }
@@ -263,7 +279,69 @@ void main() {
     });
   });
 
+  group('Rules screen delete', () {
+    Future<void> pumpRules(WidgetTester tester, NotificationProvider p) =>
+        tester.pumpWidget(
+          ChangeNotifierProvider<NotificationProvider>.value(
+            value: p,
+            child: const MaterialApp(home: RulesScreen(requirePremium: false)),
+          ),
+        );
+
+    testWidgets('a swipe during a slow save leaves no dismissed row', (
+      tester,
+    ) async {
+      final store = _FlakyRuleStore();
+      final p = newProvider(ruleStore: store);
+      addTearDown(p.dispose);
+      await p.addRule(simple('Gone'));
+      await pumpRules(tester, p);
+      store.gate = Completer<void>();
+      await tester.drag(find.text('Gone'), const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Gone'), findsNothing);
+      p.notifyListeners();
+      await tester.pump();
+      store.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Gone'), findsNothing);
+      expect(p.rules, isEmpty);
+    });
+
+    testWidgets('a failed delete brings the row back with a message', (
+      tester,
+    ) async {
+      final store = _FlakyRuleStore();
+      final p = newProvider(ruleStore: store);
+      addTearDown(p.dispose);
+      await p.addRule(simple('Stays'));
+      await pumpRules(tester, p);
+      store.failing = true;
+      await tester.drag(find.text('Stays'), const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Could not delete the rule.'), findsOneWidget);
+      expect(find.text('Stays'), findsOneWidget);
+      expect(p.rules, hasLength(1));
+    });
+  });
+
   group('provider rule queue', () {
+    test('a change racing the first load is not overwritten', () async {
+      final store = _FlakyRuleStore()..loadGate = Completer<void>();
+      final p = NotificationProvider(
+        autoInitialize: false,
+        enableSummaryNotificationUpdates: false,
+        store: _Store(),
+        ruleStore: store,
+      );
+      addTearDown(p.dispose);
+      final load = p.loadRulesForTest();
+      final add = p.addRule(simple('mid'));
+      store.loadGate!.complete();
+      await Future.wait([load, add]);
+      expect(p.rules.map((r) => r.rule.name), ['mid']);
+    });
     test('addRule then immediate removeRule keeps the removal', () async {
       final p = newProvider();
       addTearDown(p.dispose);

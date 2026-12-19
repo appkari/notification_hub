@@ -446,9 +446,12 @@ class NotificationProvider with ChangeNotifier {
     return names.take(50).toList();
   }
 
+  @visibleForTesting
+  Future<void> loadRulesForTest() => _loadRules();
+
   Future<void> _loadRules() async {
-    final loaded = await _ruleStore.load();
-    await _ruleQueue(() async => _rules = loaded);
+    // Read inside the queue so a stale read cannot overwrite a change.
+    await _ruleQueue(() async => _rules = await _ruleStore.load());
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_snoozedKey);
