@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Build
@@ -33,6 +35,8 @@ class NotiHubKeepaliveService : Service() {
         private const val TAG = "NotiHubKeepalive"
         private const val CHANNEL_ID = "notihub_keepalive_channel"
         private const val NOTIFICATION_ID = 9998
+        private const val NEW_APP_CHANNEL_ID = "notihub_new_apps_channel"
+        private const val NEW_APP_NOTIFICATION_BASE = 20000
         private const val PREFS_NAME = "notihub_prefs"
         private const val PREF_LISTENING_ENABLED = "pref_listening_enabled"
         private const val PREF_SAVED_COUNT = "pref_saved_count"
@@ -173,10 +177,84 @@ class NotiHubKeepaliveService : Service() {
         }
     }
 
+    private var packageAddedReceiver: BroadcastReceiver? = null
+
     override fun onCreate() {
         super.onCreate()
         Log.d(TAG, "Keepalive service created")
         startForegroundWithNotification()
+        registerPackageAddedReceiver()
+    }
+
+    /**
+     * Posts a quiet notification when a new app is installed, so the user can
+     * choose in Notification Hub whether to track it. Manifest receivers do not
+     * get this broadcast any more, so it is registered here while the service
+     * runs. Updates of an existing app and system apps are ignored.
+     */
+    private fun registerPackageAddedReceiver() {
+        if (packageAddedReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != Intent.ACTION_PACKAGE_ADDED) return
+                if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+                val pkg = intent.data?.schemeSpecificPart ?: return
+                if (pkg.startsWith("in.appkari.notihub")) return
+                postNewAppNotification(context, pkg)
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+            packageAddedReceiver = receiver
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not register the new app receiver: ${e.message}")
+        }
+    }
+
+    private fun postNewAppNotification(context: Context, pkg: String) {
+        try {
+            val pm = context.packageManager
+            // Only apps the user can open (skips services and libraries).
+            if (pm.getLaunchIntentForPackage(pkg) == null) return
+            val label = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                manager.getNotificationChannel(NEW_APP_CHANNEL_ID) == null
+            ) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        NEW_APP_CHANNEL_ID,
+                        "New apps",
+                        NotificationManager.IMPORTANCE_LOW,
+                    ).apply { description = "Asks whether to track a newly installed app" },
+                )
+            }
+            val tap = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pending = PendingIntent.getActivity(context, pkg.hashCode(), tap, flags)
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, NEW_APP_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+            builder
+                .setContentTitle("New app: $label")
+                .setContentText("Tap to choose whether Notification Hub tracks it")
+                .setSmallIcon(R.drawable.ic_stat_bell)
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+            manager.notify(NEW_APP_NOTIFICATION_BASE + (pkg.hashCode() and 0xFFFF), builder.build())
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not post the new app notification: ${e.message}")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -188,6 +266,14 @@ class NotiHubKeepaliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        packageAddedReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not unregister the new app receiver: ${e.message}")
+            }
+        }
+        packageAddedReceiver = null
         running = false
         Log.d(TAG, "Keepalive service destroyed")
         super.onDestroy()

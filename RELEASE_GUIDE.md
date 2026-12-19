@@ -41,6 +41,12 @@ For major releases, updates to native code, or new app store submissions.
     ```
     > ⚠️ After adding the secret, **grant the service account access in Google Play Console**: Go to Play Console → Users & Permissions → Invite new user, add the service account email (from `client_email` in the JSON), and assign at minimum a **"Release"** permission. Without this, CI will fail with `Google Api Error: The caller does not have permission`.
 
+### Codemagic setup (one-time)
+
+Builds are defined in `codemagic.yaml`. In Codemagic, open the app, Settings, and choose "Use codemagic.yaml" (the old UI workflow is ignored after that). The file expects these names in your Codemagic account; change the file if yours differ:
+- Android keystore reference `notihub_release` (Teams, Code signing identities)
+- Environment variable group `google_play` holding `GCLOUD_SERVICE_ACCOUNT_CREDENTIALS` (the Play service account JSON)
+
 ### Creating a Release
 
 1. **Tag your release using the helper script (recommended):**
@@ -63,7 +69,7 @@ For major releases, updates to native code, or new app store submissions.
    git push origin prod@1.0.2
    ```
 
-2. **Codemagic will automatically** (it watches the tags and uses the Flutter version in `.fvmrc`):
+2. **Codemagic will automatically** (workflows are in `codemagic.yaml`; the Flutter version is pinned there and checked against `.fvmrc`):
    - Build the signed App Bundle for the production flavor
    - Upload prod tags to the Play **internal testing** track
    - Dev tags are built but not deployed to Play
@@ -73,7 +79,7 @@ For major releases, updates to native code, or new app store submissions.
    - To run it by hand (other tracks, a specific version code, draft or staged status), use Actions, "Promote Play release", Run workflow.
    - Promotion to **production** stays manual: run the same workflow with target track `production`, preferably as `draft` or `inProgress` with a small rollout fraction. Production releases go to Google Play review.
 
-4. **Toolchain upgrades:** change `.fvmrc`, the Gradle wrapper, the Android Gradle Plugin and the NDK in one PR. The release build needs JDK 21 (set Java 21 in the Codemagic workflow). Play also requires an up-to-date Play Billing library (currently 9.1.0 through `in_app_purchase_android`).
+4. **Toolchain upgrades:** change `.fvmrc`, the Gradle wrapper, the Android Gradle Plugin and the NDK in one PR. Change `flutter_pin` in `codemagic.yaml` together with `.fvmrc`. The release build needs JDK 21 (`java: 21` in `codemagic.yaml`). Play also requires an up-to-date Play Billing library (currently 9.1.0 through `in_app_purchase_android`).
 
 ---
 

@@ -22,6 +22,7 @@ import 'screens/settings_screen.dart' show SettingsScreen;
 import 'screens/dashboard_screen.dart' show DashboardScreen;
 import 'screens/app_management_screen.dart' show AppManagementScreen;
 import 'screens/subscription_screen.dart' show SubscriptionScreen;
+import 'screens/rules_screen.dart' show RulesScreen;
 import 'providers/theme_provider.dart';
 import 'theme/app_theme.dart' show AppTheme;
 import 'flavors.dart';
@@ -77,6 +78,7 @@ class MyApp extends StatelessWidget {
               '/dashboard': (context) => const DashboardScreen(),
               '/apps': (context) => const AppManagementScreen(),
               '/subscription': (context) => const SubscriptionScreen(),
+              '/rules': (context) => const RulesScreen(),
             },
           );
         },

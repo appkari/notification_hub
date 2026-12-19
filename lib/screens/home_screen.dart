@@ -24,10 +24,13 @@ import 'package:material_ui/material_ui.dart'
         Theme,
         TextButton,
         Widget,
+        WidgetsBinding,
         showDialog;
-import 'package:provider/provider.dart' show Consumer;
+import 'package:provider/provider.dart' show Consumer, Provider;
 
 import '../providers/notification_provider.dart' show NotificationProvider;
+import '../services/new_apps_service.dart' show NewAppsService;
+import '../widgets/new_apps_dialog.dart' show showNewAppsDialog;
 import '../theme/gradients.dart' show AuroraBackground, GradientText;
 import '../widgets/empty_state.dart' show EmptyState;
 import 'notification_history_screen.dart' show NotificationHistoryScreen;
@@ -37,7 +40,10 @@ import '../widgets/home/notification_list_view.dart';
 import '../widgets/home/draggable_clear_button.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.newAppsService});
+
+  /// Replaceable in tests.
+  final NewAppsService? newAppsService;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -55,6 +61,22 @@ class _HomeScreenState extends State<HomeScreen>
       vsync: this,
       duration: const Duration(milliseconds: 620),
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _askAboutNewApps());
+  }
+
+  /// Offers to exclude apps installed since the last visit. Tracking is the
+  /// default, so closing the dialog by "Done" with nothing changed keeps them.
+  Future<void> _askAboutNewApps() async {
+    final service = widget.newAppsService ?? NewAppsService();
+    final newApps = await service.checkForNewApps();
+    if (newApps.isEmpty || !mounted) return;
+    final excluded = await showNewAppsDialog(context, newApps);
+    if (!mounted) return;
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    for (final pkg in excluded) {
+      await provider.excludeApp(pkg);
+    }
+    await service.markKnown(newApps);
   }
 
   @override
