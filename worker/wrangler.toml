@@ -1,0 +1,20 @@
+name = "notihub-rules"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+OPENAI_MODEL = "gpt-6.2-luna-wm"
+PLAY_PACKAGE = "in.appkari.notihub"
+PLAY_PRODUCT_ID = "notihub_ai_monthly"
+DAILY_LIMIT = "30"
+# Set to "false" only for local testing. Production must verify the purchase.
+REQUIRE_SUBSCRIPTION = "true"
+
+# Secrets (set in the Cloudflare dashboard or with `wrangler secret put`):
+#   OPENAI_API_KEY
+#   GOOGLE_SERVICE_ACCOUNT_JSON   (service account with Play subscriptions read access)
+#
+# Optional daily-limit counter: create a KV namespace and bind it as RATE.
+# [[kv_namespaces]]
+# binding = "RATE"
+# id = "<namespace id>"
