@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart' show Consumer, Provider;
+import 'package:provider/provider.dart'
+    show Consumer, Provider, ProviderNotFoundException;
 
 import '../models/rule_model.dart' show Rule;
 import '../providers/notification_provider.dart' show NotificationProvider;
@@ -8,13 +9,21 @@ import '../services/ai_rule_client.dart';
 import '../services/rule_engine.dart' show describeRule;
 import '../services/rule_store.dart' show RuleStore;
 import '../theme/app_theme.dart';
+import '../widgets/premium_banner.dart' show PremiumBanner;
 
 /// Lists the user's rules and creates new ones from a sentence.
 class RulesScreen extends StatefulWidget {
-  const RulesScreen({super.key, this.client});
+  const RulesScreen({
+    super.key,
+    this.client,
+    this.requirePremium = kAiRulesRequirePremium,
+  });
 
   /// Replaceable in tests.
   final AiRuleClient? client;
+
+  /// Whether AI rules need a premium subscription. Replaceable in tests.
+  final bool requirePremium;
 
   @override
   State<RulesScreen> createState() => _RulesScreenState();
@@ -25,6 +34,7 @@ class _RulesScreenState extends State<RulesScreen> {
   late final AiRuleClient _client = widget.client ?? AiRuleClient();
   bool _busy = false;
   String? _error;
+  bool _needsPremium = false;
 
   @override
   void dispose() {
@@ -32,9 +42,17 @@ class _RulesScreenState extends State<RulesScreen> {
     super.dispose();
   }
 
+  SubscriptionProvider? _subscription(BuildContext context) {
+    try {
+      return Provider.of<SubscriptionProvider>(context, listen: false);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   bool _allowed(BuildContext context) {
-    if (!kAiRulesRequirePremium) return true;
-    return Provider.of<SubscriptionProvider>(context, listen: false).isPremium;
+    if (!widget.requirePremium) return true;
+    return _subscription(context)?.isPremium ?? false;
   }
 
   Future<void> _create() async {
@@ -47,18 +65,32 @@ class _RulesScreenState extends State<RulesScreen> {
       return;
     }
     if (!_allowed(context)) {
-      setState(() => _error = 'AI rules need a premium subscription.');
+      setState(() {
+        _error = 'AI rules need a premium subscription.';
+        _needsPremium = true;
+      });
       return;
     }
+    final purchaseToken = _subscription(context)?.purchaseToken;
     setState(() {
       _busy = true;
       _error = null;
+      _needsPremium = false;
     });
     Rule? rule;
     try {
-      rule = await _client.createRule(sentence, apps: provider.knownAppNames);
+      rule = await _client.createRule(
+        sentence,
+        apps: provider.knownAppNames,
+        purchaseToken: purchaseToken,
+      );
     } on AiRuleException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _needsPremium = e.code == 'subscription_required';
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => _error = 'Something went wrong. Try again.');
     }
@@ -139,6 +171,10 @@ class _RulesScreenState extends State<RulesScreen> {
                           ),
                 ),
               ),
+              if (_needsPremium)
+                const PremiumBanner(
+                  message: 'Subscribe to create rules with AI.',
+                ),
               const SizedBox(height: AppSpace.s),
               Text(
                 'Only your sentence and app names are sent. Notification '

@@ -3,18 +3,42 @@ import '../models/subscription_model.dart';
 import '../services/subscription_service.dart';
 
 class SubscriptionProvider with ChangeNotifier {
-  final SubscriptionService _subscriptionService = SubscriptionService();
+  /// [service] is replaceable in tests. The default is the process-wide
+  /// [SubscriptionService]; this provider never shuts it down.
+  SubscriptionProvider({SubscriptionGateway? service})
+    : _subscriptionService = service ?? SubscriptionService() {
+    _subscriptionService.addListener(_onServiceChanged);
+  }
 
-  SubscriptionModel _currentSubscription = SubscriptionModel.defaultFree;
+  final SubscriptionGateway _subscriptionService;
+
   bool _isLoading = false;
+  bool _disposed = false;
   String? _error;
 
   // Getters
-  SubscriptionModel get currentSubscription => _currentSubscription;
+  SubscriptionModel get currentSubscription =>
+      _subscriptionService.currentSubscription;
   bool get isLoading => _isLoading;
+  bool get purchasePending => _subscriptionService.purchasePending;
   String? get error => _error;
-  bool get isPremium => _currentSubscription.isPremium;
-  bool get isSubscriptionActive => _currentSubscription.isActive;
+
+  /// Computed from the end date on every read.
+  bool get isPremium => currentSubscription.isPremium;
+  bool get isSubscriptionActive => currentSubscription.isActive;
+
+  /// Store price text for the monthly plan, or null when not loaded.
+  String? get priceLabel => _subscriptionService.priceLabel;
+
+  /// Play purchase token to send to the Worker, or null when none is stored.
+  String? get purchaseToken {
+    final token = currentSubscription.purchaseToken;
+    return token == null || token.isEmpty ? null : token;
+  }
+
+  void _onServiceChanged() {
+    if (!_disposed) notifyListeners();
+  }
 
   Future<void> initialize() async {
     _isLoading = true;
@@ -23,14 +47,13 @@ class SubscriptionProvider with ChangeNotifier {
 
     try {
       await _subscriptionService.initialize();
-      _currentSubscription = _subscriptionService.currentSubscription;
       _error = null;
     } catch (e) {
       _error = 'Failed to initialize subscription service: $e';
       debugPrint(_error);
     } finally {
       _isLoading = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -55,7 +78,7 @@ class SubscriptionProvider with ChangeNotifier {
       return false;
     } finally {
       _isLoading = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -66,14 +89,13 @@ class SubscriptionProvider with ChangeNotifier {
 
     try {
       await _subscriptionService.refreshSubscriptionStatus();
-      _currentSubscription = _subscriptionService.currentSubscription;
       _error = null;
     } catch (e) {
       _error = 'Failed to refresh subscription status: $e';
       debugPrint(_error);
     } finally {
       _isLoading = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -84,7 +106,8 @@ class SubscriptionProvider with ChangeNotifier {
 
   @override
   void dispose() {
-    _subscriptionService.dispose();
+    _disposed = true;
+    _subscriptionService.removeListener(_onServiceChanged);
     super.dispose();
   }
 }
