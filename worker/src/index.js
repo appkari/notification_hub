@@ -9,9 +9,9 @@ async function sha256(s) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// Daily use per caller, kept in KV when it is bound. Reading and counting are
-// separate so a failed AI call does not use up the quota. KV is eventually
-// consistent, so this limit is approximate under parallel requests.
+// Daily use per caller, kept in KV when it is bound. A use is reserved before
+// the AI call and given back if it fails. KV is eventually consistent, so the
+// limit is still approximate under many parallel requests.
 async function limitKey(env, who) {
   return `u:${await sha256(who)}:${new Date().toISOString().slice(0, 10)}`;
 }
@@ -22,11 +22,17 @@ async function overLimit(env, who) {
   return used >= parseInt(env.DAILY_LIMIT || "30", 10);
 }
 
-async function countUse(env, who) {
+// Adds delta (1 to reserve, -1 to give back). Never throws: a KV problem must
+// not turn a good answer into an error.
+async function countUse(env, who, delta = 1) {
   if (!env.RATE) return;
-  const key = await limitKey(env, who);
-  const used = parseInt((await env.RATE.get(key)) || "0", 10);
-  await env.RATE.put(key, String(used + 1), { expirationTtl: 172800 });
+  try {
+    const key = await limitKey(env, who);
+    const used = parseInt((await env.RATE.get(key)) || "0", 10);
+    await env.RATE.put(key, String(Math.max(0, used + delta)), { expirationTtl: 172800 });
+  } catch {
+    // ignore
+  }
 }
 
 export async function handle(request, env, fetchFn = fetch) {
@@ -72,11 +78,14 @@ export async function handle(request, env, fetchFn = fetch) {
       : `ip:${request.headers.get("cf-connecting-ip") || "unknown"}`;
   if (await overLimit(env, who)) return json({ error: "daily_limit" }, 429);
 
+  // Reserve the use before the slow AI call, so parallel requests cannot all
+  // slip under the limit, and give it back if the call fails.
+  await countUse(env, who, 1);
   try {
     const rule = await askOpenAI(env, text, cleanApps(body?.apps), fetchFn);
-    await countUse(env, who);
     return json({ rule });
   } catch (e) {
+    await countUse(env, who, -1);
     // Details only while the subscription check is off (testing).
     const detail = env.REQUIRE_SUBSCRIPTION === "false" ? String(e?.message || e).slice(0, 400) : undefined;
     return json({ error: "ai_failed", detail }, 502);

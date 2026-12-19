@@ -6,6 +6,7 @@ import '../providers/notification_provider.dart' show NotificationProvider;
 import '../providers/subscription_provider.dart' show SubscriptionProvider;
 import '../services/ai_rule_client.dart';
 import '../services/rule_engine.dart' show describeRule;
+import '../services/rule_store.dart' show RuleStore;
 import '../theme/app_theme.dart';
 
 /// Lists the user's rules and creates new ones from a sentence.
@@ -40,6 +41,11 @@ class _RulesScreenState extends State<RulesScreen> {
     final sentence = _text.text.trim();
     if (sentence.isEmpty || _busy) return;
     final provider = Provider.of<NotificationProvider>(context, listen: false);
+    // Check before spending an AI call on a rule that cannot be saved.
+    if (provider.rules.length >= RuleStore.maxRules) {
+      setState(() => _error = 'Rule limit reached. Delete a rule first.');
+      return;
+    }
     if (!_allowed(context)) {
       setState(() => _error = 'AI rules need a premium subscription.');
       return;
