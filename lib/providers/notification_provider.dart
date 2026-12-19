@@ -1,4 +1,5 @@
 import 'dart:async' show StreamSubscription, Timer;
+import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:ui' show AppLifecycleState;
 import 'package:flutter/foundation.dart'
     show ChangeNotifier, debugPrint, visibleForTesting;
@@ -15,6 +16,10 @@ import '../database/app_database.dart'
         NotificationHistoryCompanion;
 import '../services/notification_store.dart'
     show DriftNotificationStore, NotificationStore;
+import '../models/rule_model.dart' show Rule;
+import '../services/rule_engine.dart'
+    show RuleOutcome, StoredRule, evaluateRules;
+import '../services/rule_store.dart' show RuleStore;
 import 'package:shared_preferences/shared_preferences.dart'
     show SharedPreferences;
 import 'package:drift/drift.dart' show Value;
@@ -24,12 +29,14 @@ class NotificationProvider with ChangeNotifier {
     NotificationService? notificationService,
     IconCacheService? iconCacheService,
     NotificationStore? store,
+    RuleStore? ruleStore,
     bool autoInitialize = true,
     bool enableSummaryNotificationUpdates = true,
   }) : _notificationService = notificationService ?? NotificationService(),
        _ownsNotificationService = notificationService == null,
        _iconCacheService = iconCacheService ?? IconCacheService(),
        _store = store ?? DriftNotificationStore(),
+       _ruleStore = ruleStore ?? RuleStore(),
        _enableSummaryNotificationUpdates = enableSummaryNotificationUpdates {
     if (autoInitialize) {
       _initialize();
@@ -40,6 +47,13 @@ class NotificationProvider with ChangeNotifier {
   final bool _ownsNotificationService;
   final IconCacheService _iconCacheService;
   final NotificationStore _store;
+  final RuleStore _ruleStore;
+  List<StoredRule> _rules = [];
+
+  /// Notifications hidden by a snooze rule, as "package|id" to epoch millis.
+  final Map<String, int> _snoozedUntil = {};
+  Timer? _snoozeTimer;
+  static const _snoozedKey = 'rule_snoozed_until_v1';
   final bool _enableSummaryNotificationUpdates;
   List<AppNotification> _notifications = [];
   List<AppNotification> _notificationHistory = [];
@@ -56,7 +70,8 @@ class NotificationProvider with ChangeNotifier {
   AppLifecycleListener? _lifecycleListener;
 
   // Getters
-  List<AppNotification> get notifications => _notifications;
+  List<AppNotification> get notifications => _visible;
+  List<StoredRule> get rules => List.unmodifiable(_rules);
   List<AppNotification> get notificationHistory => _notificationHistory;
   bool get isListening => _notificationService.isListening;
   bool get isInitialized => _isInitialized;
@@ -74,6 +89,99 @@ class NotificationProvider with ChangeNotifier {
   bool get isLoadingMore => _isLoadingMore;
   bool get hasMoreData => _hasMoreData;
   String? get initError => _initError;
+
+  String _snoozeKey(AppNotification n) => '${n.packageName}|${n.id}';
+
+  /// The saved notifications, without the ones a snooze rule is hiding.
+  List<AppNotification> get _visible {
+    if (_snoozedUntil.isEmpty) return _notifications;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return _notifications
+        .where((n) => (_snoozedUntil[_snoozeKey(n)] ?? 0) <= now)
+        .toList();
+  }
+
+  /// True when an enabled "important" rule matches [n].
+  bool isImportant(AppNotification n) =>
+      evaluateRules(_rules, n, DateTime.now()).important;
+
+  /// Names of the apps seen so far, sent to the AI to help it match app names.
+  List<String> get knownAppNames {
+    final names = <String>{
+      for (final n in _notifications) n.appName,
+      for (final n in _notificationHistory) n.appName,
+    }..removeWhere((e) => e.isEmpty);
+    return names.take(50).toList();
+  }
+
+  Future<void> _loadRules() async {
+    _rules = await _ruleStore.load();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_snoozedKey);
+      if (raw != null) {
+        final map = jsonDecode(raw);
+        if (map is Map) {
+          map.forEach((k, v) {
+            if (k is String && v is int) _snoozedUntil[k] = v;
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('NotificationProvider: could not read snoozed list: $e');
+    }
+    _expireSnoozed();
+  }
+
+  Future<void> _saveSnoozed() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_snoozedKey, jsonEncode(_snoozedUntil));
+    } catch (e) {
+      debugPrint('NotificationProvider: could not save snoozed list: $e');
+    }
+  }
+
+  /// Drops finished snoozes and arms a timer for the next one to end.
+  void _expireSnoozed() {
+    _snoozeTimer?.cancel();
+    _snoozeTimer = null;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final before = _snoozedUntil.length;
+    _snoozedUntil.removeWhere((_, until) => until <= now);
+    if (_snoozedUntil.length != before) {
+      _saveSnoozed();
+      _updatePersistentSummaryNotification();
+      _scheduleNotifyListeners();
+    }
+    if (_snoozedUntil.isEmpty) return;
+    final next = _snoozedUntil.values.reduce((a, b) => a < b ? a : b);
+    _snoozeTimer = Timer(
+      Duration(milliseconds: next - now + 50),
+      _expireSnoozed,
+    );
+  }
+
+  Future<void> addRule(Rule rule) async {
+    final id = DateTime.now().microsecondsSinceEpoch.toString();
+    _rules = [StoredRule(id: id, rule: rule), ..._rules];
+    await _ruleStore.save(_rules);
+    notifyListeners();
+  }
+
+  Future<void> removeRule(String id) async {
+    _rules = _rules.where((r) => r.id != id).toList();
+    await _ruleStore.save(_rules);
+    notifyListeners();
+  }
+
+  Future<void> setRuleEnabled(String id, bool enabled) async {
+    _rules = [
+      for (final r in _rules) r.id == id ? r.copyWith(enabled: enabled) : r,
+    ];
+    await _ruleStore.save(_rules);
+    notifyListeners();
+  }
 
   void _scheduleNotifyListeners() {
     _hasPendingUiUpdate = true;
@@ -99,6 +207,7 @@ class NotificationProvider with ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _historyDays = prefs.getInt('historyDays') ?? 7;
+      await _loadRules();
       await _notificationService.initialize();
       final hasPermission = await _notificationService.isPermissionGranted();
       if (hasPermission) {
@@ -207,6 +316,67 @@ class NotificationProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Saves one new or updated notification, after the rules had their say.
+  Future<void> _ingestSaved(
+    AppNotification notification,
+    bool shouldLog,
+  ) async {
+    // Match by both id and packageName to avoid cross-app collisions.
+    final existingIdx = _notifications.indexWhere(
+      (n) =>
+          n.id == notification.id && n.packageName == notification.packageName,
+    );
+    final outcome =
+        existingIdx == -1
+            ? evaluateRules(_rules, notification, DateTime.now())
+            : RuleOutcome.none;
+    if (outcome.ignore) {
+      // A rule says not to keep this one.
+      if (shouldLog) {
+        debugPrint(
+          'NotificationProvider: Notification \\${notification.id} ignored by a rule.',
+        );
+      }
+    } else if (existingIdx == -1) {
+      // New notification — insert at top
+      _notifications.insert(0, notification);
+      final snooze = outcome.snoozeMinutes;
+      if (snooze != null) {
+        _snoozedUntil[_snoozeKey(notification)] =
+            DateTime.now()
+                .add(Duration(minutes: snooze))
+                .millisecondsSinceEpoch;
+        _saveSnoozed();
+        _expireSnoozed();
+      }
+      if (shouldLog) {
+        debugPrint(
+          'NotificationProvider: Inserting new notification \\${notification.id} into database...',
+        );
+      }
+      await _store.insertNotification(_toDbNotification(notification));
+      if (shouldLog) {
+        debugPrint(
+          'NotificationProvider: Notification \\${notification.id} inserted into database.',
+        );
+      }
+    } else {
+      // Ongoing notification updated in place (e.g. download/install progress)
+      _notifications[existingIdx] = notification;
+      if (shouldLog) {
+        debugPrint(
+          'NotificationProvider: Updated existing notification \\${notification.id} in place.',
+        );
+      }
+      await _store.insertNotification(_toDbNotification(notification));
+    }
+  }
+
+  /// Runs the same path as a notification arriving from the listener.
+  @visibleForTesting
+  Future<void> debugIngest(AppNotification notification) =>
+      _ingestSaved(notification, false);
+
   // Start listening to notification stream
   void _startListeningToNotifications() {
     debugPrint(
@@ -267,36 +437,7 @@ class NotificationProvider with ChangeNotifier {
           }
         }
       } else {
-        // Match by both id and packageName to avoid cross-app collisions.
-        final existingIdx = _notifications.indexWhere(
-          (n) =>
-              n.id == notification.id &&
-              n.packageName == notification.packageName,
-        );
-        if (existingIdx == -1) {
-          // New notification — insert at top
-          _notifications.insert(0, notification);
-          if (shouldLog) {
-            debugPrint(
-              'NotificationProvider: Inserting new notification \\${notification.id} into database...',
-            );
-          }
-          await _store.insertNotification(_toDbNotification(notification));
-          if (shouldLog) {
-            debugPrint(
-              'NotificationProvider: Notification \\${notification.id} inserted into database.',
-            );
-          }
-        } else {
-          // Ongoing notification updated in place (e.g. download/install progress)
-          _notifications[existingIdx] = notification;
-          if (shouldLog) {
-            debugPrint(
-              'NotificationProvider: Updated existing notification \\${notification.id} in place.',
-            );
-          }
-          await _store.insertNotification(_toDbNotification(notification));
-        }
+        await _ingestSaved(notification, shouldLog);
       }
       if (shouldLog) {
         debugPrint(
@@ -562,7 +703,7 @@ class NotificationProvider with ChangeNotifier {
     final groupedNotifications = <String, List<AppNotification>>{};
     final startIndex = page * pageSize;
 
-    final paginatedNotifications = _notifications
+    final paginatedNotifications = _visible
         .where((n) => !n.isRemoved)
         .skip(startIndex)
         .take(pageSize);
@@ -932,7 +1073,7 @@ class NotificationProvider with ChangeNotifier {
   void _updatePersistentSummaryNotification() {
     if (!_enableSummaryNotificationUpdates) return;
     final saved =
-        _notifications.where((n) => !n.isRemoved).toList()
+        _visible.where((n) => !n.isRemoved).toList()
           ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
     final packages = <String>[];
     for (final n in saved) {
@@ -977,6 +1118,7 @@ class NotificationProvider with ChangeNotifier {
   void dispose() {
     _lifecycleListener?.dispose();
     _notifyThrottle?.cancel();
+    _snoozeTimer?.cancel();
     _subscription?.cancel();
     if (_ownsNotificationService) {
       _notificationService.dispose();

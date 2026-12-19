@@ -363,6 +363,12 @@ class SettingsScreenState extends State<SettingsScreen> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/apps'),
               ),
+              ListTile(
+                title: const Text('Rules'),
+                subtitle: const Text('Hide, snooze or mark notifications'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pushNamed(context, '/rules'),
+              ),
               FutureBuilder<Set<String>>(
                 future: provider.getExcludedApps().then(
                   (excluded) => pruneUninstalledApps(
