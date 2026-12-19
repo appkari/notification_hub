@@ -63,8 +63,17 @@ class RuleDraft {
   static const int maxNameLength = 80;
   static const int maxListLength = 20;
 
-  static List<String> _clean(List<String> values) =>
-      splitTerms(values.join(','));
+  /// Trims, lower-cases and de-duplicates. It never splits a term, because a
+  /// loaded rule may have a comma inside one term. The editor splits typed
+  /// text with [splitTerms] before it reaches the draft.
+  static List<String> _clean(List<String> values) {
+    final out = <String>[];
+    for (final v in values) {
+      final t = v.trim().toLowerCase();
+      if (t.isNotEmpty && !out.contains(t)) out.add(t);
+    }
+    return out;
+  }
 
   /// The draft as a rule, without checking it. Use [build] to save.
   Rule toRule() => Rule(
