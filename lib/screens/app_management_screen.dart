@@ -168,8 +168,9 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
             content: Text(
               'Your per-app history choices will be cleared and every app will '
               'use the default retention (${days == 0 ? 'Forever' : retentionLabel(days)}). '
-              'History older than that can be deleted at the next cleanup, '
-              'which resumes now.',
+              'History of apps you had kept longer than that will be deleted '
+              'when cleanup resumes, which happens right away. Saved '
+              'notifications are kept.',
             ),
             actions: [
               TextButton(

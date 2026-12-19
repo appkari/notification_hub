@@ -559,7 +559,7 @@ void main() {
       final a = Harness();
       addTearDown(a.provider.dispose);
       await a.provider.setHistoryRetention('com.bank', 0);
-      await a.provider.setHistoryRetention('com.promo', 1);
+      await a.provider.setHistoryRetention('com.promo', 30);
       final text = BackupService.build(
         notifications: [_n('1', pkg: 'com.bank')],
         rules: const [],
@@ -576,7 +576,7 @@ void main() {
       expect(r.summary, contains('2 per-app history settings restored'));
       expect(await b.provider.getHistoryRetentionOverrides(), {
         'com.bank': 0,
-        'com.promo': 1,
+        'com.promo': 30,
       });
     });
 
@@ -616,6 +616,47 @@ void main() {
         'com.zero': 0,
         'com.new': 30,
       });
+    });
+
+    test('a setting shorter than the default is ignored', () async {
+      SharedPreferences.setMockInitialValues({'historyDays': 30});
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      final r = await h.provider.importBackup(
+        BackupService.parse(
+          _bytes({
+            ..._file([_item({})]),
+            'retention': {
+              'com.short': 7,
+              'com.same': 30,
+              'com.longer': 90,
+              'com.forever': 0,
+            },
+          }),
+        ),
+      );
+      expect(r.retentionApplied, 3);
+      expect(await stored(), {
+        'com.same': 30,
+        'com.longer': 90,
+        'com.forever': 0,
+      });
+    });
+
+    test('when the default is forever only forever is applied', () async {
+      SharedPreferences.setMockInitialValues({'historyDays': 0});
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      final r = await h.provider.importBackup(
+        BackupService.parse(
+          _bytes({
+            ..._file([_item({})]),
+            'retention': {'com.a': 365, 'com.b': 0},
+          }),
+        ),
+      );
+      expect(r.retentionApplied, 1);
+      expect(await stored(), {'com.b': 0});
     });
 
     test('unreadable local settings are not overwritten', () async {
@@ -1020,7 +1061,10 @@ void main() {
         find.textContaining('adds up to 2 per-app history settings'),
         findsOneWidget,
       );
-      expect(find.textContaining('your own settings are kept'), findsOneWidget);
+      expect(
+        find.textContaining('keep history for less time than your default'),
+        findsOneWidget,
+      );
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
 

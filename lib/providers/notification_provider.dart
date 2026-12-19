@@ -609,7 +609,8 @@ class NotificationProvider with ChangeNotifier {
     await loadHistory();
   }
 
-  /// Adds [incoming] settings for apps without a local one. Returns how many
+  /// Adds [incoming] settings for apps without a local one, skipping any that
+  /// would keep history for less time than the default. Returns how many
   /// were added; [unreadable] is true when the stored value cannot be read, in
   /// which case it is left untouched.
   Future<({int applied, bool unreadable})> _mergeRetention(
@@ -620,10 +621,16 @@ class NotificationProvider with ChangeNotifier {
       prefs.getString(historyRetentionOverridesKey),
     );
     if (current == null) return (applied: 0, unreadable: true);
+    final defaultDays = prefs.getInt('historyDays') ?? _historyDays;
     var applied = 0;
     for (final e in incoming.entries) {
       if (e.key.trim().isEmpty || e.value < 0) continue;
       if (current.containsKey(e.key)) continue; // the local choice wins
+      // An import may only keep history longer than this phone's default,
+      // never shorten it, because the next cleanup would delete the older rows.
+      final keepsAtLeastDefault =
+          e.value == 0 || (defaultDays != 0 && e.value >= defaultDays);
+      if (!keepsAtLeastDefault) continue;
       current[e.key] = e.value;
       applied++;
     }
