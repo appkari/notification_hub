@@ -330,6 +330,23 @@ class SettingsScreenState extends State<SettingsScreen>
                   );
                 },
               ),
+              Consumer<NotificationProvider>(
+                builder: (context, provider, _) {
+                  return SwitchListTile(
+                    title: const Text(
+                      'Show latest items on home screen widget',
+                    ),
+                    subtitle: const Text(
+                      'The widget shows only the count by default. If on, it '
+                      'also lists the app and title of the latest items, which '
+                      'anyone can read on your home or lock screen, including '
+                      'OTPs and bank messages.',
+                    ),
+                    value: provider.widgetShowItems,
+                    onChanged: provider.setWidgetShowItems,
+                  );
+                },
+              ),
 
               ListTile(
                 title: const Text('Notification Listener Service'),

@@ -25,6 +25,8 @@ import '../models/rule_model.dart' show Rule;
 import '../services/rule_engine.dart'
     show RuleOutcome, StoredRule, evaluateRules;
 import '../services/rule_store.dart' show RuleStore;
+import '../services/home_widget_sync.dart' show HomeWidgetSync;
+import '../utils/widget_summary.dart' show WidgetSummary;
 import '../utils/history_retention.dart'
     show
         encodeRetentionOverrides,
@@ -75,6 +77,31 @@ class NotificationProvider with ChangeNotifier {
   /// Whether the same message posted again under a new id, within
   /// [repeatWindow], is folded into the row already shown. On by default.
   bool get collapseRepeats => _collapseRepeats;
+
+  final HomeWidgetSync _widgetSync = HomeWidgetSync();
+  bool _widgetShowItems = false;
+
+  /// Opt-in: the home screen widget lists the latest items, not just the
+  /// count. Off by default because the widget shows on the lock screen.
+  bool get widgetShowItems => _widgetShowItems;
+
+  Future<void> setWidgetShowItems(bool value) async {
+    _widgetShowItems = value;
+    _updateHomeWidget();
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(HomeWidgetSync.showItemsKey, value);
+    } catch (e) {
+      debugPrint('NotificationProvider: could not save widgetShowItems: $e');
+    }
+  }
+
+  void _updateHomeWidget() {
+    _widgetSync.schedule(
+      WidgetSummary.from(_visible, showItems: _widgetShowItems),
+    );
+  }
 
   /// Tray keys of earlier posts folded into a row, as "package|id" to keys.
   /// Kept in memory only: after a restart the old tray entries are not known.
@@ -302,6 +329,7 @@ class NotificationProvider with ChangeNotifier {
       if (_disposed) return;
       _historyDays = prefs.getInt('historyDays') ?? 7;
       _collapseRepeats = prefs.getBool(_collapseRepeatsKey) ?? true;
+      _widgetShowItems = prefs.getBool(HomeWidgetSync.showItemsKey) ?? false;
       await _loadRules();
       if (_disposed) return;
       await _notificationService.initialize();
@@ -1861,6 +1889,7 @@ class NotificationProvider with ChangeNotifier {
 
   void _updatePersistentSummaryNotification() {
     if (_disposed || !_enableSummaryNotificationUpdates) return;
+    _updateHomeWidget();
     final saved =
         _visible.where((n) => !n.isRemoved).toList()
           ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
@@ -1912,6 +1941,7 @@ class NotificationProvider with ChangeNotifier {
     _lifecycleListener?.dispose();
     _notifyThrottle?.cancel();
     _snoozeTimer?.cancel();
+    _widgetSync.dispose();
     _subscription?.cancel();
     if (_ownsNotificationService) {
       _notificationService.dispose();
