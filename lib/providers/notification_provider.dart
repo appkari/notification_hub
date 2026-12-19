@@ -451,6 +451,10 @@ class NotificationProvider with ChangeNotifier {
     });
   }
 
+  /// Whether Android currently lets this app read notifications.
+  Future<bool> hasNotificationAccess() =>
+      _notificationService.isPermissionGranted();
+
   // Open notification listener settings directly
   Future<void> openNotificationSettings() async {
     await _notificationService.openNotificationSettings();

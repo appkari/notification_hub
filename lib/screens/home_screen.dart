@@ -31,6 +31,8 @@ import 'package:provider/provider.dart' show Consumer, Provider;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/new_apps_service.dart' show NewAppsService;
 import '../widgets/new_apps_dialog.dart' show showNewAppsDialog;
+import '../widgets/notification_access_sheet.dart'
+    show showNotificationAccessSheet;
 import '../theme/gradients.dart' show AuroraBackground, GradientText;
 import '../widgets/empty_state.dart' show EmptyState;
 import 'notification_history_screen.dart' show NotificationHistoryScreen;
@@ -61,7 +63,22 @@ class _HomeScreenState extends State<HomeScreen>
       vsync: this,
       duration: const Duration(milliseconds: 620),
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) => _askAboutNewApps());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _askOnOpen());
+  }
+
+  Future<void> _askOnOpen() async {
+    await _askForNotificationAccess();
+    if (!mounted) return;
+    await _askAboutNewApps();
+  }
+
+  /// A new install or a reinstall starts without notification access, so ask
+  /// for it once each time the app opens until it is granted.
+  Future<void> _askForNotificationAccess() async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    if (await provider.hasNotificationAccess() || !mounted) return;
+    final allow = await showNotificationAccessSheet(context);
+    if (allow) await provider.openNotificationSettings();
   }
 
   /// Offers to exclude apps installed since the last visit. Tracking is the

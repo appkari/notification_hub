@@ -454,6 +454,9 @@ class FakeNotificationProvider extends NotificationProvider {
   bool get isListening => _isListeningValue;
 
   @override
+  Future<bool> hasNotificationAccess() async => true;
+
+  @override
   Map<String, List<AppNotification>> getNotificationsByApp({
     int page = 0,
     int pageSize = 20,
