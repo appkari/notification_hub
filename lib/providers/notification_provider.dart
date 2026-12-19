@@ -56,6 +56,19 @@ class NotificationProvider with ChangeNotifier {
   Timer? _snoozeTimer;
   static const _snoozedKey = 'rule_snoozed_until_v1';
   final bool _enableSummaryNotificationUpdates;
+
+  /// How close in time two posts must be to count as the same message.
+  static const repeatWindow = Duration(seconds: 60);
+  static const _collapseRepeatsKey = 'collapseRepeats';
+  bool _collapseRepeats = true;
+
+  /// Whether the same message posted again under a new id, within
+  /// [repeatWindow], is folded into the row already shown. On by default.
+  bool get collapseRepeats => _collapseRepeats;
+
+  /// Tray keys of earlier posts folded into a row, as "package|id" to keys.
+  /// Kept in memory only: after a restart the old tray entries are not known.
+  final Map<String, Set<String>> _foldedTrayKeys = {};
   List<AppNotification> _notifications = [];
   List<AppNotification> _notificationHistory = [];
   int _historyDays = 7;
@@ -273,6 +286,7 @@ class NotificationProvider with ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       if (_disposed) return;
       _historyDays = prefs.getInt('historyDays') ?? 7;
+      _collapseRepeats = prefs.getBool(_collapseRepeatsKey) ?? true;
       await _loadRules();
       if (_disposed) return;
       await _notificationService.initialize();
@@ -460,6 +474,53 @@ class NotificationProvider with ChangeNotifier {
     await loadHistory();
   }
 
+  /// Turns repeat suppression on or off and remembers the choice.
+  Future<void> setCollapseRepeats(bool value) async {
+    _collapseRepeats = value;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_collapseRepeatsKey, value);
+    } catch (e) {
+      debugPrint('NotificationProvider: could not save collapseRepeats: $e');
+    }
+  }
+
+  /// The newest active row that [n] repeats: same app, channel, title and
+  /// text, a different id, posted within [repeatWindow]. Null when off, when
+  /// the text is empty, or when nothing matches.
+  int _repeatIndex(AppNotification n) {
+    if (!_collapseRepeats || (n.title.isEmpty && n.body.isEmpty)) return -1;
+    var best = -1;
+    for (var i = 0; i < _notifications.length; i++) {
+      final e = _notifications[i];
+      if (e.isRemoved ||
+          e.packageName != n.packageName ||
+          e.id == n.id ||
+          e.channelId != n.channelId ||
+          e.title != n.title ||
+          e.body != n.body) {
+        continue;
+      }
+      if (n.timestamp.difference(e.timestamp).abs() > repeatWindow) continue;
+      if (best == -1 || e.timestamp.isAfter(_notifications[best].timestamp)) {
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /// Removes [n] from the tray, and the earlier posts folded into it.
+  Future<void> _removeFromTray(AppNotification n) async {
+    final folded = _foldedTrayKeys.remove(_snoozeKey(n));
+    await _notificationService.removeNotificationFromSystemTray(n.key);
+    for (final key in folded ?? const <String>{}) {
+      if (key != n.key) {
+        await _notificationService.removeNotificationFromSystemTray(key);
+      }
+    }
+  }
+
   /// Saves one new or updated notification, after the rules had their say.
   Future<void> _ingestSaved(
     AppNotification notification,
@@ -501,8 +562,50 @@ class NotificationProvider with ChangeNotifier {
       return;
     }
 
-    final wasSaved = isUpdate && _notifications[existingIdx].saved;
-    if (isUpdate) {
+    // The same message under a new id: fold it into the row already shown.
+    final repeatIdx = isUpdate ? -1 : _repeatIndex(notification);
+    AppNotification? folded;
+    int? carriedSnooze;
+    if (repeatIdx != -1) {
+      final existing = _notifications[repeatIdx];
+      if (notification.timestamp.isBefore(existing.timestamp)) {
+        // A late, older copy: nothing to show, but its tray entry must still
+        // go when the row is dismissed.
+        final k = notification.key;
+        if (k != null) {
+          (_foldedTrayKeys[_snoozeKey(existing)] ??= <String>{}).add(k);
+        }
+        return;
+      }
+      folded = existing;
+      carriedSnooze = _snoozedUntil[_snoozeKey(existing)];
+    }
+
+    final wasSaved =
+        (isUpdate && _notifications[existingIdx].saved) ||
+        (folded?.saved ?? false);
+    if (folded != null) {
+      final oldKey = _snoozeKey(folded);
+      final keys = _foldedTrayKeys.remove(oldKey) ?? <String>{};
+      final oldTrayKey = folded.key;
+      if (oldTrayKey != null) keys.add(oldTrayKey);
+      if (keys.isNotEmpty) {
+        _foldedTrayKeys[_snoozeKey(notification)] = keys;
+      }
+      _snoozedUntil.remove(oldKey);
+      if (carriedSnooze != null) {
+        _snoozedUntil[_snoozeKey(notification)] = carriedSnooze;
+      }
+      _notifications[repeatIdx] = notification.copyWith(
+        iconData: notification.iconData ?? folded.iconData,
+        saved: folded.saved,
+      );
+      if (shouldLog) {
+        debugPrint(
+          'NotificationProvider: Notification \${notification.id} repeats \${folded.id}, folded into it.',
+        );
+      }
+    } else if (isUpdate) {
       final existing = _notifications[existingIdx];
       // A replayed post older than the stored one must not overwrite it.
       if (notification.fromQueue &&
@@ -540,7 +643,7 @@ class NotificationProvider with ChangeNotifier {
       final now = DateTime.now().millisecondsSinceEpoch;
       final running = _snoozedUntil[key];
       // A running snooze is not pushed back by each update of the same item.
-      if (!isUpdate || running == null || running <= now) {
+      if ((!isUpdate && folded == null) || running == null || running <= now) {
         _snoozedUntil[key] =
             DateTime.now()
                 .add(Duration(minutes: snooze))
@@ -554,6 +657,11 @@ class NotificationProvider with ChangeNotifier {
         wasSaved ? notification.copyWith(saved: true) : notification,
       ),
     );
+    if (folded != null) {
+      // The row now lives under the new id; the old stored one must go.
+      await _store.deleteNotification(folded.packageName, folded.id);
+      if (carriedSnooze != null) _saveSnoozed();
+    }
     if (shouldLog) {
       debugPrint(
         'NotificationProvider: Notification \\${notification.id} saved to database.',
@@ -678,6 +786,7 @@ class NotificationProvider with ChangeNotifier {
           n.id == removedNotif.id && n.packageName == removedNotif.packageName,
     );
     _removeSnooze(removedNotif);
+    _foldedTrayKeys.remove(_snoozeKey(removedNotif));
     if (shouldLog) {
       debugPrint(
         'NotificationProvider: Notification \\${removedNotif.id} deleted from active database due to source app removal.',
@@ -731,6 +840,7 @@ class NotificationProvider with ChangeNotifier {
     debugPrint('NotificationProvider: Clearing all notifications...');
     final cleared = List<AppNotification>.from(_visible);
     final clearedKeys = {for (final n in cleared) _snoozeKey(n)};
+    clearedKeys.forEach(_foldedTrayKeys.remove);
 
     // Add the snapshot to history in the database
     await _archiveNotifications(cleared);
@@ -778,9 +888,7 @@ class NotificationProvider with ChangeNotifier {
     // Archive to history and clean up from DB / system tray
     await _archiveNotifications(removed);
     for (final notification in removed) {
-      await _notificationService.removeNotificationFromSystemTray(
-        notification.key,
-      );
+      await _removeFromTray(notification);
       await _store.deleteNotification(
         notification.packageName,
         notification.id,
@@ -864,9 +972,7 @@ class NotificationProvider with ChangeNotifier {
     // Archive to history and clean up system tray / DB
     await _archiveNotifications(appNotifications);
     for (final notification in appNotifications) {
-      await _notificationService.removeNotificationFromSystemTray(
-        notification.key,
-      );
+      await _removeFromTray(notification);
       await _store.deleteNotification(
         notification.packageName,
         notification.id,
@@ -890,9 +996,7 @@ class NotificationProvider with ChangeNotifier {
 
     await _archiveNotifications(channelNotifications);
     for (final notification in channelNotifications) {
-      await _notificationService.removeNotificationFromSystemTray(
-        notification.key,
-      );
+      await _removeFromTray(notification);
       await _store.deleteNotification(
         notification.packageName,
         notification.id,
@@ -935,9 +1039,7 @@ class NotificationProvider with ChangeNotifier {
       await _store.insertHistory(_toDbHistory(notification));
       _notificationHistory.insert(0, notification);
 
-      await _notificationService.removeNotificationFromSystemTray(
-        notification.key,
-      );
+      await _removeFromTray(notification);
 
       // Remove from active notifications (by identity: the list may have changed
       // during the awaits above, so the earlier index can point at another item).

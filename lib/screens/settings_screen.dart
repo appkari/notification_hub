@@ -313,6 +313,20 @@ class SettingsScreenState extends State<SettingsScreen>
                 },
               ),
 
+              Consumer<NotificationProvider>(
+                builder: (context, provider, _) {
+                  return SwitchListTile(
+                    title: const Text('Collapse repeated notifications'),
+                    subtitle: const Text(
+                      'Show the same message posted again within a minute '
+                      'as one notification.',
+                    ),
+                    value: provider.collapseRepeats,
+                    onChanged: provider.setCollapseRepeats,
+                  );
+                },
+              ),
+
               ListTile(
                 title: const Text('Notification Listener Service'),
                 subtitle: Text(provider.isListening ? 'Enabled' : 'Disabled'),
