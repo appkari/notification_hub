@@ -40,7 +40,7 @@ AppNotification note(
   String id, {
   String pkg = 'com.a',
   String title = 'hello',
-  String body = 'x',
+  String? body,
   String? iconData,
   bool isRemoved = false,
 }) => AppNotification(
@@ -48,7 +48,8 @@ AppNotification note(
   packageName: pkg,
   appName: pkg,
   title: title,
-  body: body,
+  // Distinct per id by default, so fixtures are not repeats of each other.
+  body: body ?? 'x$id',
   timestamp: DateTime(2026, 1, 1),
   iconData: iconData,
   isRemoved: isRemoved,
