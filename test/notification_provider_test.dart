@@ -581,6 +581,9 @@ class FakeNotificationProvider extends NotificationProvider {
 
 class _FakeNotificationStore implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   Future<void> clearHistory() async {}
   @override
   Future<void> clearNotifications() async {}
@@ -610,6 +613,9 @@ class _FakeNotificationStore implements NotificationStore {
 }
 
 class _LoadMoreNotificationStore implements NotificationStore {
+  @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
   _LoadMoreNotificationStore({
     this.shouldThrowOnPaginatedRead = false,
     this.paginatedNotifications = const {},
@@ -675,5 +681,6 @@ db.Notification _dbNotification({
     hasContentIntent: false,
     channelId: channelId,
     channelName: channelName,
+    saved: false,
   );
 }

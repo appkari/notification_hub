@@ -454,6 +454,14 @@ class SettingsScreenState extends State<SettingsScreen>
                 onTap: () => Navigator.pushNamed(context, '/dashboard'),
               ),
 
+              ListTile(
+                leading: const Icon(Icons.bookmark_border),
+                title: const Text('Saved Notifications'),
+                subtitle: const Text('Bookmarked items kept through cleanup'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pushNamed(context, '/saved'),
+              ),
+
               _sectionHeading(context, 'Apps and channels'),
               ListTile(
                 title: const Text('Manage Apps'),

@@ -22,6 +22,9 @@ class Notifications extends Table {
   TextColumn get channelId => text().nullable()();
   TextColumn get channelName => text().nullable()();
 
+  /// Bookmarked by the user. Saved rows survive history pruning and clearing.
+  BoolColumn get saved => boolean().withDefault(const Constant(false))();
+
   /// Identity is the app plus its Android id: ids are not unique across apps.
   @override
   Set<Column> get primaryKey => {packageName, id};
@@ -47,6 +50,9 @@ class NotificationHistory extends Table {
   /// schema 6 on a path that did not backfill; readers fall back to timestamp.
   DateTimeColumn get archivedAt => dateTime().nullable()();
 
+  /// Bookmarked by the user. Saved rows survive history pruning and clearing.
+  BoolColumn get saved => boolean().withDefault(const Constant(false))();
+
   @override
   Set<Column> get primaryKey => {packageName, id};
 }
@@ -56,7 +62,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase({QueryExecutor? executor}) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -102,11 +108,17 @@ class AppDatabase extends _$AppDatabase {
             // archived_at. Each alterTable creates the new table, copies every
             // row, drops the old one and renames the new one.
             // ignore: experimental_member_use
-            await m.alterTable(TableMigration(notifications));
+            // The tables are rebuilt from the current definition, so `saved`
+            // (added in 7) is a new column here and must not be copied.
+            await m.alterTable(
+              // ignore: experimental_member_use
+              TableMigration(notifications, newColumns: [notifications.saved]),
+            );
             await m.alterTable(
               // ignore: experimental_member_use
               TableMigration(
                 notificationHistory,
+                newColumns: [notificationHistory.saved],
                 columnTransformer: {
                   notificationHistory.archivedAt: notificationHistory.timestamp,
                 },
@@ -115,6 +127,12 @@ class AppDatabase extends _$AppDatabase {
             // Dropping the old tables dropped their indexes.
             await _createIndexes(m);
             await _createArchivedIndex(m);
+          }
+          if (from == 6) {
+            // Databases created before 6 already got `saved` in the rebuild
+            // above. No index uses the new column, so nothing else is needed.
+            await m.addColumn(notifications, notifications.saved);
+            await m.addColumn(notificationHistory, notificationHistory.saved);
           }
         }),
   );
@@ -174,17 +192,35 @@ class AppDatabase extends _$AppDatabase {
       (delete(notificationHistory)..where(
         (tbl) => tbl.packageName.equals(packageName) & tbl.id.equals(id),
       )).go();
-  Future<void> clearHistory() => delete(notificationHistory).go();
+
+  /// Clears history except saved entries.
+  Future<void> clearHistory() =>
+      (delete(notificationHistory)
+        ..where((tbl) => tbl.saved.equals(false))).go();
 
   /// Deletes entries archived before [cutoff]. The posting time is ignored, so
   /// an old notification that was just archived is kept for the full period.
+  /// Saved entries are never deleted.
   Future<void> deleteHistoryOlderThan(DateTime cutoff) =>
       (delete(notificationHistory)..where(
         (tbl) =>
-            tbl.archivedAt.isSmallerThanValue(cutoff) |
-            (tbl.archivedAt.isNull() &
-                tbl.timestamp.isSmallerThanValue(cutoff)),
+            tbl.saved.equals(false) &
+            (tbl.archivedAt.isSmallerThanValue(cutoff) |
+                (tbl.archivedAt.isNull() &
+                    tbl.timestamp.isSmallerThanValue(cutoff))),
       )).go();
+
+  /// Bookmarks or un-bookmarks a notification wherever it lives now.
+  Future<void> setSaved(String packageName, String id, bool saved) {
+    return transaction(() async {
+      await (update(notifications)..where(
+        (tbl) => tbl.packageName.equals(packageName) & tbl.id.equals(id),
+      )).write(NotificationsCompanion(saved: Value(saved)));
+      await (update(notificationHistory)..where(
+        (tbl) => tbl.packageName.equals(packageName) & tbl.id.equals(id),
+      )).write(NotificationHistoryCompanion(saved: Value(saved)));
+    });
+  }
 
   // Restore notifications from history in a single transaction
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries) {

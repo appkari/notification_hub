@@ -2,10 +2,11 @@ import 'dart:convert' show base64Decode;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart' show DateFormat;
-import 'package:provider/provider.dart' show Provider;
+import 'package:provider/provider.dart' show Consumer, Provider;
 
 import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
+import '../services/share_service.dart' show ShareService;
 import '../theme/app_theme.dart';
 import '../widgets/home/otp_copy_chip.dart' show OtpCopyChip;
 
@@ -20,7 +21,33 @@ class NotificationDetailScreen extends StatelessWidget {
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: Text('Notification from ${notification.appName}')),
+      appBar: AppBar(
+        title: Text('Notification from ${notification.appName}'),
+        actions: [
+          IconButton(
+            tooltip: 'Share',
+            icon: const Icon(Icons.share_outlined),
+            onPressed: () => ShareService.share(notification),
+          ),
+          Consumer<NotificationProvider>(
+            builder: (context, provider, _) {
+              final saved = provider.isSaved(
+                notification.packageName,
+                notification.id,
+              );
+              return IconButton(
+                tooltip: saved ? 'Unsave' : 'Save',
+                icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
+                onPressed:
+                    () => provider.toggleSaved(
+                      notification.packageName,
+                      notification.id,
+                    ),
+              );
+            },
+          ),
+        ],
+      ),
       bottomNavigationBar: SafeArea(
         minimum: const EdgeInsets.all(AppSpace.m),
         child: FilledButton.icon(

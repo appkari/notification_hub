@@ -34,6 +34,9 @@ SubscriptionModel sub({
 
 class _Store implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) async => null;
 }
 

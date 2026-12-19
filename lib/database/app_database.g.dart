@@ -141,6 +141,19 @@ class $NotificationsTable extends Notifications
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _savedMeta = const VerificationMeta('saved');
+  @override
+  late final GeneratedColumn<bool> saved = GeneratedColumn<bool>(
+    'saved',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("saved" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -155,6 +168,7 @@ class $NotificationsTable extends Notifications
     hasContentIntent,
     channelId,
     channelName,
+    saved,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -258,6 +272,12 @@ class $NotificationsTable extends Notifications
         ),
       );
     }
+    if (data.containsKey('saved')) {
+      context.handle(
+        _savedMeta,
+        saved.isAcceptableOrUnknown(data['saved']!, _savedMeta),
+      );
+    }
     return context;
   }
 
@@ -323,6 +343,11 @@ class $NotificationsTable extends Notifications
         DriftSqlType.string,
         data['${effectivePrefix}channel_name'],
       ),
+      saved:
+          attachedDatabase.typeMapping.read(
+            DriftSqlType.bool,
+            data['${effectivePrefix}saved'],
+          )!,
     );
   }
 
@@ -345,6 +370,9 @@ class Notification extends DataClass implements Insertable<Notification> {
   final bool hasContentIntent;
   final String? channelId;
   final String? channelName;
+
+  /// Bookmarked by the user. Saved rows survive history pruning and clearing.
+  final bool saved;
   const Notification({
     required this.id,
     required this.packageName,
@@ -358,6 +386,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     required this.hasContentIntent,
     this.channelId,
     this.channelName,
+    required this.saved,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -382,6 +411,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     if (!nullToAbsent || channelName != null) {
       map['channel_name'] = Variable<String>(channelName);
     }
+    map['saved'] = Variable<bool>(saved);
     return map;
   }
 
@@ -408,6 +438,7 @@ class Notification extends DataClass implements Insertable<Notification> {
           channelName == null && nullToAbsent
               ? const Value.absent()
               : Value(channelName),
+      saved: Value(saved),
     );
   }
 
@@ -429,6 +460,7 @@ class Notification extends DataClass implements Insertable<Notification> {
       hasContentIntent: serializer.fromJson<bool>(json['hasContentIntent']),
       channelId: serializer.fromJson<String?>(json['channelId']),
       channelName: serializer.fromJson<String?>(json['channelName']),
+      saved: serializer.fromJson<bool>(json['saved']),
     );
   }
   @override
@@ -447,6 +479,7 @@ class Notification extends DataClass implements Insertable<Notification> {
       'hasContentIntent': serializer.toJson<bool>(hasContentIntent),
       'channelId': serializer.toJson<String?>(channelId),
       'channelName': serializer.toJson<String?>(channelName),
+      'saved': serializer.toJson<bool>(saved),
     };
   }
 
@@ -463,6 +496,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     bool? hasContentIntent,
     Value<String?> channelId = const Value.absent(),
     Value<String?> channelName = const Value.absent(),
+    bool? saved,
   }) => Notification(
     id: id ?? this.id,
     packageName: packageName ?? this.packageName,
@@ -476,6 +510,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     hasContentIntent: hasContentIntent ?? this.hasContentIntent,
     channelId: channelId.present ? channelId.value : this.channelId,
     channelName: channelName.present ? channelName.value : this.channelName,
+    saved: saved ?? this.saved,
   );
   Notification copyWithCompanion(NotificationsCompanion data) {
     return Notification(
@@ -496,6 +531,7 @@ class Notification extends DataClass implements Insertable<Notification> {
       channelId: data.channelId.present ? data.channelId.value : this.channelId,
       channelName:
           data.channelName.present ? data.channelName.value : this.channelName,
+      saved: data.saved.present ? data.saved.value : this.saved,
     );
   }
 
@@ -513,7 +549,8 @@ class Notification extends DataClass implements Insertable<Notification> {
           ..write('key: $key, ')
           ..write('hasContentIntent: $hasContentIntent, ')
           ..write('channelId: $channelId, ')
-          ..write('channelName: $channelName')
+          ..write('channelName: $channelName, ')
+          ..write('saved: $saved')
           ..write(')'))
         .toString();
   }
@@ -532,6 +569,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     hasContentIntent,
     channelId,
     channelName,
+    saved,
   );
   @override
   bool operator ==(Object other) =>
@@ -548,7 +586,8 @@ class Notification extends DataClass implements Insertable<Notification> {
           other.key == this.key &&
           other.hasContentIntent == this.hasContentIntent &&
           other.channelId == this.channelId &&
-          other.channelName == this.channelName);
+          other.channelName == this.channelName &&
+          other.saved == this.saved);
 }
 
 class NotificationsCompanion extends UpdateCompanion<Notification> {
@@ -564,6 +603,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
   final Value<bool> hasContentIntent;
   final Value<String?> channelId;
   final Value<String?> channelName;
+  final Value<bool> saved;
   final Value<int> rowid;
   const NotificationsCompanion({
     this.id = const Value.absent(),
@@ -578,6 +618,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     this.hasContentIntent = const Value.absent(),
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
+    this.saved = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   NotificationsCompanion.insert({
@@ -593,6 +634,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     this.hasContentIntent = const Value.absent(),
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
+    this.saved = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        packageName = Value(packageName),
@@ -613,6 +655,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     Expression<bool>? hasContentIntent,
     Expression<String>? channelId,
     Expression<String>? channelName,
+    Expression<bool>? saved,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -628,6 +671,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
       if (hasContentIntent != null) 'has_content_intent': hasContentIntent,
       if (channelId != null) 'channel_id': channelId,
       if (channelName != null) 'channel_name': channelName,
+      if (saved != null) 'saved': saved,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -645,6 +689,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     Value<bool>? hasContentIntent,
     Value<String?>? channelId,
     Value<String?>? channelName,
+    Value<bool>? saved,
     Value<int>? rowid,
   }) {
     return NotificationsCompanion(
@@ -660,6 +705,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
+      saved: saved ?? this.saved,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -703,6 +749,9 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     if (channelName.present) {
       map['channel_name'] = Variable<String>(channelName.value);
     }
+    if (saved.present) {
+      map['saved'] = Variable<bool>(saved.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -724,6 +773,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
           ..write('hasContentIntent: $hasContentIntent, ')
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName, ')
+          ..write('saved: $saved, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -879,6 +929,19 @@ class $NotificationHistoryTable extends NotificationHistory
     type: DriftSqlType.dateTime,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _savedMeta = const VerificationMeta('saved');
+  @override
+  late final GeneratedColumn<bool> saved = GeneratedColumn<bool>(
+    'saved',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("saved" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -894,6 +957,7 @@ class $NotificationHistoryTable extends NotificationHistory
     channelId,
     channelName,
     archivedAt,
+    saved,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -1003,6 +1067,12 @@ class $NotificationHistoryTable extends NotificationHistory
         archivedAt.isAcceptableOrUnknown(data['archived_at']!, _archivedAtMeta),
       );
     }
+    if (data.containsKey('saved')) {
+      context.handle(
+        _savedMeta,
+        saved.isAcceptableOrUnknown(data['saved']!, _savedMeta),
+      );
+    }
     return context;
   }
 
@@ -1075,6 +1145,11 @@ class $NotificationHistoryTable extends NotificationHistory
         DriftSqlType.dateTime,
         data['${effectivePrefix}archived_at'],
       ),
+      saved:
+          attachedDatabase.typeMapping.read(
+            DriftSqlType.bool,
+            data['${effectivePrefix}saved'],
+          )!,
     );
   }
 
@@ -1103,6 +1178,9 @@ class NotificationHistoryData extends DataClass
   /// the time the notification was posted. Null only for rows written before
   /// schema 6 on a path that did not backfill; readers fall back to timestamp.
   final DateTime? archivedAt;
+
+  /// Bookmarked by the user. Saved rows survive history pruning and clearing.
+  final bool saved;
   const NotificationHistoryData({
     required this.id,
     required this.packageName,
@@ -1117,6 +1195,7 @@ class NotificationHistoryData extends DataClass
     this.channelId,
     this.channelName,
     this.archivedAt,
+    required this.saved,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1144,6 +1223,7 @@ class NotificationHistoryData extends DataClass
     if (!nullToAbsent || archivedAt != null) {
       map['archived_at'] = Variable<DateTime>(archivedAt);
     }
+    map['saved'] = Variable<bool>(saved);
     return map;
   }
 
@@ -1174,6 +1254,7 @@ class NotificationHistoryData extends DataClass
           archivedAt == null && nullToAbsent
               ? const Value.absent()
               : Value(archivedAt),
+      saved: Value(saved),
     );
   }
 
@@ -1196,6 +1277,7 @@ class NotificationHistoryData extends DataClass
       channelId: serializer.fromJson<String?>(json['channelId']),
       channelName: serializer.fromJson<String?>(json['channelName']),
       archivedAt: serializer.fromJson<DateTime?>(json['archivedAt']),
+      saved: serializer.fromJson<bool>(json['saved']),
     );
   }
   @override
@@ -1215,6 +1297,7 @@ class NotificationHistoryData extends DataClass
       'channelId': serializer.toJson<String?>(channelId),
       'channelName': serializer.toJson<String?>(channelName),
       'archivedAt': serializer.toJson<DateTime?>(archivedAt),
+      'saved': serializer.toJson<bool>(saved),
     };
   }
 
@@ -1232,6 +1315,7 @@ class NotificationHistoryData extends DataClass
     Value<String?> channelId = const Value.absent(),
     Value<String?> channelName = const Value.absent(),
     Value<DateTime?> archivedAt = const Value.absent(),
+    bool? saved,
   }) => NotificationHistoryData(
     id: id ?? this.id,
     packageName: packageName ?? this.packageName,
@@ -1246,6 +1330,7 @@ class NotificationHistoryData extends DataClass
     channelId: channelId.present ? channelId.value : this.channelId,
     channelName: channelName.present ? channelName.value : this.channelName,
     archivedAt: archivedAt.present ? archivedAt.value : this.archivedAt,
+    saved: saved ?? this.saved,
   );
   NotificationHistoryData copyWithCompanion(NotificationHistoryCompanion data) {
     return NotificationHistoryData(
@@ -1268,6 +1353,7 @@ class NotificationHistoryData extends DataClass
           data.channelName.present ? data.channelName.value : this.channelName,
       archivedAt:
           data.archivedAt.present ? data.archivedAt.value : this.archivedAt,
+      saved: data.saved.present ? data.saved.value : this.saved,
     );
   }
 
@@ -1286,7 +1372,8 @@ class NotificationHistoryData extends DataClass
           ..write('hasContentIntent: $hasContentIntent, ')
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName, ')
-          ..write('archivedAt: $archivedAt')
+          ..write('archivedAt: $archivedAt, ')
+          ..write('saved: $saved')
           ..write(')'))
         .toString();
   }
@@ -1306,6 +1393,7 @@ class NotificationHistoryData extends DataClass
     channelId,
     channelName,
     archivedAt,
+    saved,
   );
   @override
   bool operator ==(Object other) =>
@@ -1323,7 +1411,8 @@ class NotificationHistoryData extends DataClass
           other.hasContentIntent == this.hasContentIntent &&
           other.channelId == this.channelId &&
           other.channelName == this.channelName &&
-          other.archivedAt == this.archivedAt);
+          other.archivedAt == this.archivedAt &&
+          other.saved == this.saved);
 }
 
 class NotificationHistoryCompanion
@@ -1341,6 +1430,7 @@ class NotificationHistoryCompanion
   final Value<String?> channelId;
   final Value<String?> channelName;
   final Value<DateTime?> archivedAt;
+  final Value<bool> saved;
   final Value<int> rowid;
   const NotificationHistoryCompanion({
     this.id = const Value.absent(),
@@ -1356,6 +1446,7 @@ class NotificationHistoryCompanion
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
     this.archivedAt = const Value.absent(),
+    this.saved = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   NotificationHistoryCompanion.insert({
@@ -1372,6 +1463,7 @@ class NotificationHistoryCompanion
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
     this.archivedAt = const Value.absent(),
+    this.saved = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        packageName = Value(packageName),
@@ -1393,6 +1485,7 @@ class NotificationHistoryCompanion
     Expression<String>? channelId,
     Expression<String>? channelName,
     Expression<DateTime>? archivedAt,
+    Expression<bool>? saved,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1409,6 +1502,7 @@ class NotificationHistoryCompanion
       if (channelId != null) 'channel_id': channelId,
       if (channelName != null) 'channel_name': channelName,
       if (archivedAt != null) 'archived_at': archivedAt,
+      if (saved != null) 'saved': saved,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1427,6 +1521,7 @@ class NotificationHistoryCompanion
     Value<String?>? channelId,
     Value<String?>? channelName,
     Value<DateTime?>? archivedAt,
+    Value<bool>? saved,
     Value<int>? rowid,
   }) {
     return NotificationHistoryCompanion(
@@ -1443,6 +1538,7 @@ class NotificationHistoryCompanion
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
       archivedAt: archivedAt ?? this.archivedAt,
+      saved: saved ?? this.saved,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1489,6 +1585,9 @@ class NotificationHistoryCompanion
     if (archivedAt.present) {
       map['archived_at'] = Variable<DateTime>(archivedAt.value);
     }
+    if (saved.present) {
+      map['saved'] = Variable<bool>(saved.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1511,6 +1610,7 @@ class NotificationHistoryCompanion
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName, ')
           ..write('archivedAt: $archivedAt, ')
+          ..write('saved: $saved, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1547,6 +1647,7 @@ typedef $$NotificationsTableCreateCompanionBuilder =
       Value<bool> hasContentIntent,
       Value<String?> channelId,
       Value<String?> channelName,
+      Value<bool> saved,
       Value<int> rowid,
     });
 typedef $$NotificationsTableUpdateCompanionBuilder =
@@ -1563,6 +1664,7 @@ typedef $$NotificationsTableUpdateCompanionBuilder =
       Value<bool> hasContentIntent,
       Value<String?> channelId,
       Value<String?> channelName,
+      Value<bool> saved,
       Value<int> rowid,
     });
 
@@ -1632,6 +1734,11 @@ class $$NotificationsTableFilterComposer
 
   ColumnFilters<String> get channelName => $composableBuilder(
     column: $table.channelName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get saved => $composableBuilder(
+    column: $table.saved,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1704,6 +1811,11 @@ class $$NotificationsTableOrderingComposer
     column: $table.channelName,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get saved => $composableBuilder(
+    column: $table.saved,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$NotificationsTableAnnotationComposer
@@ -1756,6 +1868,9 @@ class $$NotificationsTableAnnotationComposer
     column: $table.channelName,
     builder: (column) => column,
   );
+
+  GeneratedColumn<bool> get saved =>
+      $composableBuilder(column: $table.saved, builder: (column) => column);
 }
 
 class $$NotificationsTableTableManager
@@ -1805,6 +1920,7 @@ class $$NotificationsTableTableManager
                 Value<bool> hasContentIntent = const Value.absent(),
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
+                Value<bool> saved = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => NotificationsCompanion(
                 id: id,
@@ -1819,6 +1935,7 @@ class $$NotificationsTableTableManager
                 hasContentIntent: hasContentIntent,
                 channelId: channelId,
                 channelName: channelName,
+                saved: saved,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1835,6 +1952,7 @@ class $$NotificationsTableTableManager
                 Value<bool> hasContentIntent = const Value.absent(),
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
+                Value<bool> saved = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => NotificationsCompanion.insert(
                 id: id,
@@ -1849,6 +1967,7 @@ class $$NotificationsTableTableManager
                 hasContentIntent: hasContentIntent,
                 channelId: channelId,
                 channelName: channelName,
+                saved: saved,
                 rowid: rowid,
               ),
           withReferenceMapper:
@@ -1898,6 +2017,7 @@ typedef $$NotificationHistoryTableCreateCompanionBuilder =
       Value<String?> channelId,
       Value<String?> channelName,
       Value<DateTime?> archivedAt,
+      Value<bool> saved,
       Value<int> rowid,
     });
 typedef $$NotificationHistoryTableUpdateCompanionBuilder =
@@ -1915,6 +2035,7 @@ typedef $$NotificationHistoryTableUpdateCompanionBuilder =
       Value<String?> channelId,
       Value<String?> channelName,
       Value<DateTime?> archivedAt,
+      Value<bool> saved,
       Value<int> rowid,
     });
 
@@ -1989,6 +2110,11 @@ class $$NotificationHistoryTableFilterComposer
 
   ColumnFilters<DateTime> get archivedAt => $composableBuilder(
     column: $table.archivedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get saved => $composableBuilder(
+    column: $table.saved,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -2066,6 +2192,11 @@ class $$NotificationHistoryTableOrderingComposer
     column: $table.archivedAt,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get saved => $composableBuilder(
+    column: $table.saved,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$NotificationHistoryTableAnnotationComposer
@@ -2123,6 +2254,9 @@ class $$NotificationHistoryTableAnnotationComposer
     column: $table.archivedAt,
     builder: (column) => column,
   );
+
+  GeneratedColumn<bool> get saved =>
+      $composableBuilder(column: $table.saved, builder: (column) => column);
 }
 
 class $$NotificationHistoryTableTableManager
@@ -2184,6 +2318,7 @@ class $$NotificationHistoryTableTableManager
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
                 Value<DateTime?> archivedAt = const Value.absent(),
+                Value<bool> saved = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => NotificationHistoryCompanion(
                 id: id,
@@ -2199,6 +2334,7 @@ class $$NotificationHistoryTableTableManager
                 channelId: channelId,
                 channelName: channelName,
                 archivedAt: archivedAt,
+                saved: saved,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2216,6 +2352,7 @@ class $$NotificationHistoryTableTableManager
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
                 Value<DateTime?> archivedAt = const Value.absent(),
+                Value<bool> saved = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => NotificationHistoryCompanion.insert(
                 id: id,
@@ -2231,6 +2368,7 @@ class $$NotificationHistoryTableTableManager
                 channelId: channelId,
                 channelName: channelName,
                 archivedAt: archivedAt,
+                saved: saved,
                 rowid: rowid,
               ),
           withReferenceMapper:
