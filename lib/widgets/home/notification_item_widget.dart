@@ -38,6 +38,7 @@ import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../theme/app_theme.dart' show AppSpace;
 import '../../utils/notification_selection.dart' show NotificationSelection;
 import 'otp_copy_chip.dart' show OtpCopyChip;
+import 'smart_chips.dart' show CopyText, OpenUri, SmartChips;
 
 class NotificationItemWidget extends StatelessWidget {
   final AppNotification notification;
@@ -47,11 +48,17 @@ class NotificationItemWidget extends StatelessWidget {
   /// a tap toggles this row instead of opening the app.
   final NotificationSelection? selection;
 
+  /// Replace what smart chips do, for tests.
+  final OpenUri? smartChipOpen;
+  final CopyText? smartChipCopy;
+
   const NotificationItemWidget({
     super.key,
     required this.notification,
     this.enableInteractions = true,
     this.selection,
+    this.smartChipOpen,
+    this.smartChipCopy,
   });
 
   /// "12:41" today, "Yesterday", otherwise "18 Dec".
@@ -249,6 +256,14 @@ class NotificationItemWidget extends StatelessWidget {
               ),
             if (enableInteractions)
               OtpCopyChip(title: notification.title, body: notification.body),
+            if (enableInteractions)
+              SmartChips(
+                title: notification.title,
+                body: notification.body,
+                enabled: !selecting,
+                open: smartChipOpen,
+                copy: smartChipCopy,
+              ),
             if (!enableInteractions && channel != null && channel.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 2),

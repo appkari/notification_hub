@@ -9,6 +9,7 @@ import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/share_service.dart' show ShareService;
 import '../theme/app_theme.dart';
 import '../widgets/home/otp_copy_chip.dart' show OtpCopyChip;
+import '../widgets/home/smart_chips.dart' show SmartChips;
 
 class NotificationDetailScreen extends StatelessWidget {
   final AppNotification notification;
@@ -122,6 +123,7 @@ class NotificationDetailScreen extends StatelessWidget {
               Text(notification.body, style: theme.textTheme.bodyLarge),
             ],
             OtpCopyChip(title: notification.title, body: notification.body),
+            SmartChips(title: notification.title, body: notification.body),
             if (notification.channelId?.isNotEmpty == true) ...[
               const SizedBox(height: AppSpace.l),
               const Divider(),
