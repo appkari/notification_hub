@@ -575,6 +575,29 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Initialize the provider
+  /// Set when the user switches capture off in Settings; the app then never
+  /// starts listening by itself (launch or resume) until they switch it on.
+  static const _userPausedKey = 'captureUserPaused';
+
+  Future<bool> _isUserPaused() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_userPausedKey) ?? false;
+    } catch (e) {
+      debugPrint('NotificationProvider: could not read paused flag: $e');
+      return false;
+    }
+  }
+
+  Future<void> _setUserPaused(bool value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_userPausedKey, value);
+    } catch (e) {
+      debugPrint('NotificationProvider: could not save paused flag: $e');
+    }
+  }
+
   Future<void> _initialize() async {
     if (_disposed) return;
     debugPrint('NotificationProvider: Initializing...');
@@ -594,10 +617,10 @@ class NotificationProvider with ChangeNotifier {
       if (_disposed) return;
       final hasPermission = await _notificationService.isPermissionGranted();
       if (_disposed) return;
-      if (hasPermission) {
+      if (hasPermission && !await _isUserPaused()) {
         await _notificationService.startListening();
-        if (_disposed) return;
       }
+      if (_disposed) return;
       await _loadNotifications(merge: true);
       await loadHistory();
       if (_disposed) return;
@@ -994,6 +1017,15 @@ class NotificationProvider with ChangeNotifier {
     });
   }
 
+  /// The time a rule's hours are judged at. A replayed event (from the Android
+  /// queue) is judged at the time it was posted, never in the future; a live
+  /// one at now.
+  DateTime _ruleTime(AppNotification n) {
+    final now = DateTime.now();
+    if (!n.fromQueue) return now;
+    return n.timestamp.isAfter(now) ? now : n.timestamp;
+  }
+
   /// Saves one new or updated notification, after the rules had their say.
   Future<void> _ingestSaved(
     AppNotification notification,
@@ -1013,7 +1045,7 @@ class NotificationProvider with ChangeNotifier {
     final outcome =
         !applyRules || _rules.isEmpty
             ? RuleOutcome.none
-            : evaluateRules(_rules, notification, DateTime.now());
+            : evaluateRules(_rules, notification, _ruleTime(notification));
     if (outcome.ignore) {
       // A rule says not to keep this one. Note it in the blocked log.
       _logBlockedByRule(notification);
@@ -1395,12 +1427,14 @@ class NotificationProvider with ChangeNotifier {
 
   // Start notification listening
   Future<void> startListening() async {
+    await _setUserPaused(false);
     await _notificationService.startListening();
     notifyListeners();
   }
 
   // Stop notification listening
   Future<void> stopListening() async {
+    await _setUserPaused(true);
     await _notificationService.stopListening();
     notifyListeners();
   }
@@ -1572,6 +1606,10 @@ class NotificationProvider with ChangeNotifier {
               (n) => n.packageName == packageName && n.channelId == channelId,
             )
             .toList();
+    // Only these rows go from memory: others may arrive during the awaits.
+    final clearedKeys = {
+      for (final n in channelNotifications) '${n.packageName}|${n.id}',
+    };
 
     await _archiveNotifications(channelNotifications);
     for (final notification in channelNotifications) {
@@ -1583,7 +1621,7 @@ class NotificationProvider with ChangeNotifier {
     }
 
     _notifications.removeWhere(
-      (n) => n.packageName == packageName && n.channelId == channelId,
+      (n) => clearedKeys.contains('${n.packageName}|${n.id}'),
     );
     _dropSnoozes(channelNotifications);
     _updatePersistentSummaryNotification();
@@ -1974,25 +2012,52 @@ class NotificationProvider with ChangeNotifier {
       _serial(() => _importBackupNow(contents));
 
   Future<BackupImportResult> _importBackupNow(BackupContents contents) async {
-    final existing = <String, bool>{};
+    // Per app+id: the saved flag and the content of what is stored. Dates are
+    // compared in whole seconds: the database keeps seconds, a live row ms.
+    String fingerprint(AppNotification n) =>
+        '${n.title}\u0000${n.body}\u0000'
+        '${n.timestamp.millisecondsSinceEpoch ~/ 1000}';
+    final saved = <String, bool>{};
+    final prints = <String, String>{};
     for (final n in await _store.getAllNotifications()) {
-      existing['${n.packageName}|${n.id}'] = n.saved;
+      final key = '${n.packageName}|${n.id}';
+      saved[key] = n.saved;
+      prints[key] = fingerprint(_fromDbNotification(n));
     }
     for (final n in await _store.getAllHistory()) {
       final key = '${n.packageName}|${n.id}';
-      existing[key] = (existing[key] ?? false) || n.saved;
+      saved[key] = (saved[key] ?? false) || n.saved;
+      prints.putIfAbsent(key, () => fingerprint(_fromDbNotificationHistory(n)));
     }
 
     final fresh = <AppNotification>[];
     final toBookmark = <AppNotification>[];
     var alreadyPresent = 0;
     for (final n in contents.notifications) {
-      final stored = existing['${n.packageName}|${n.id}'];
-      if (stored == null) {
-        fresh.add(n);
-      } else {
-        alreadyPresent++;
-        if (n.saved && !stored) toBookmark.add(n);
+      // Same app and id but other content is a different message (e.g. from
+      // another phone): keep it under a derived id. The derived id depends
+      // only on the row, so importing the same file again finds it.
+      final baseId = '${n.id}~r${n.timestamp.millisecondsSinceEpoch}';
+      var candidate = n;
+      var attempt = 0;
+      while (true) {
+        final key = '${candidate.packageName}|${candidate.id}';
+        final stored = saved[key];
+        if (stored == null) {
+          saved[key] = n.saved;
+          prints[key] = fingerprint(n);
+          fresh.add(candidate);
+          break;
+        }
+        if (prints[key] == fingerprint(n)) {
+          alreadyPresent++;
+          if (n.saved && !stored) toBookmark.add(candidate);
+          break;
+        }
+        attempt++;
+        candidate = n.copyWith(
+          id: attempt == 1 ? baseId : '${baseId}_$attempt',
+        );
       }
     }
 
@@ -2287,7 +2352,9 @@ class NotificationProvider with ChangeNotifier {
   Future<void> _recheckPermissionOnResume() async {
     final hasPermission = await _notificationService.isPermissionGranted();
     if (_disposed) return;
-    if (hasPermission && !_notificationService.isListening) {
+    if (hasPermission &&
+        !_notificationService.isListening &&
+        !await _isUserPaused()) {
       debugPrint(
         'NotificationProvider: Permission granted on resume, starting listener.',
       );

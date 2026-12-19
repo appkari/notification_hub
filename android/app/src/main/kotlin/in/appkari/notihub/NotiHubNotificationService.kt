@@ -545,6 +545,13 @@ class NotiHubNotificationService : NotificationListenerService() {
             pendingIntents.remove(key)
             return
         }
+        loadExclusions(applicationContext)
+        if (isExcluded(sbn)) {
+            // Excluded by the user: its text is not queued or sent, as when posted.
+            programmaticallyRemovedKeys.remove(key)
+            pendingIntents.remove(key)
+            return
+        }
         val packageManager = applicationContext.packageManager
         val appName = try {
             val applicationInfo = packageManager.getApplicationInfo(sbn.packageName, 0)
