@@ -17,6 +17,8 @@ import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
 import '../utils/excluded_apps.dart' show pruneUninstalledApps;
 import '../theme/app_theme.dart';
+import '../widgets/privacy/privacy_settings_section.dart'
+    show PrivacySettingsSection;
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -441,6 +443,8 @@ class SettingsScreenState extends State<SettingsScreen>
                   );
                 },
               ),
+
+              const PrivacySettingsSection(),
 
               _sectionHeading(context, 'Help'),
               ListTile(

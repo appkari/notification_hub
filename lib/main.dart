@@ -2,12 +2,14 @@ import 'package:material_ui/material_ui.dart'
     show
         BuildContext,
         MaterialApp,
-        StatelessWidget,
+        StatefulWidget,
         Widget,
         WidgetsFlutterBinding,
         debugPrint,
         runApp,
-        Builder;
+        Builder,
+        SizedBox,
+        State;
 // runApp is a top-level function and doesn't need to be shown explicitly.
 import 'package:provider/provider.dart'
     show ChangeNotifierProvider, MultiProvider, Provider;
@@ -27,6 +29,9 @@ import 'screens/saved_notifications_screen.dart' show SavedNotificationsScreen;
 import 'providers/theme_provider.dart';
 import 'theme/app_theme.dart' show AppTheme;
 import 'flavors.dart';
+import 'services/privacy_lock_service.dart'
+    show LocalAuthAuthenticator, PrivacyController;
+import 'widgets/privacy/privacy_lock_gate.dart' show PrivacyLockGate;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -51,8 +56,20 @@ void main() async {
   runApp(const MyApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class MyApp extends StatefulWidget {
+  /// Replace the lock controller, for tests.
+  final PrivacyController? privacy;
+
+  const MyApp({super.key, this.privacy});
+
+  @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> {
+  late final PrivacyController _privacy =
+      widget.privacy ??
+      (PrivacyController(authenticator: LocalAuthAuthenticator())..load());
 
   @override
   Widget build(BuildContext context) {
@@ -72,6 +89,11 @@ class MyApp extends StatelessWidget {
             theme: AppTheme.light,
             darkTheme: AppTheme.dark,
             themeMode: themeProvider.themeMode,
+            builder:
+                (context, child) => PrivacyLockGate(
+                  controller: _privacy,
+                  child: child ?? const SizedBox.shrink(),
+                ),
             initialRoute: '/',
             routes: {
               '/': (context) => const HomeScreen(),

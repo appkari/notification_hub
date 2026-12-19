@@ -1,7 +1,7 @@
 package `in`.appkari.notihub
 
 import `in`.appkari.notihub.NotiHubNotificationService
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import android.app.NotificationManager
@@ -19,8 +19,9 @@ import android.content.pm.PackageManager
 import android.util.Log
 import java.util.Random
 import android.app.PendingIntent
+import android.view.WindowManager
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "notification_capture"
     private val NOTIFICATION_LISTENER_SETTINGS = "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
     private val POST_NOTIFICATIONS_REQUEST_CODE = 1001
@@ -46,6 +47,16 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.error("INVALID_KEY", "Key is null", null)
                     }
+                }
+                "setSecureWindow" -> {
+                    // FLAG_SECURE blanks the recents thumbnail and blocks screenshots.
+                    val secure = call.argument<Boolean>("secure") ?: false
+                    if (secure) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                    result.success(null)
                 }
                 "updateExclusions" -> {
                     val apps = call.argument<List<String>>("apps") ?: emptyList()
