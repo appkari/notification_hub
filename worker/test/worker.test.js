@@ -1,0 +1,54 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { handle } from "../src/index.js";
+import { isActive } from "../src/play.js";
+import { toAppRule } from "../src/rules.js";
+
+const req = (body, path = "/v1/rules") =>
+  new Request(`https://x.test${path}`, { method: "POST", body: JSON.stringify(body) });
+const env = { REQUIRE_SUBSCRIPTION: "false", OPENAI_API_KEY: "k", OPENAI_MODEL: "m" };
+const ai = (rule) => async () =>
+  new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(rule) } }] }));
+
+test("rejects empty or long text", async () => {
+  assert.equal((await handle(req({ text: " " }), env)).status, 400);
+  assert.equal((await handle(req({ text: "a".repeat(301) }), env)).status, 400);
+});
+
+test("unknown path is 404", async () => {
+  assert.equal((await handle(req({}, "/x"), env)).status, 404);
+});
+
+test("subscription required without a token", async () => {
+  const r = await handle(req({ text: "hide promos" }), { ...env, REQUIRE_SUBSCRIPTION: "true" });
+  assert.equal(r.status, 402);
+});
+
+test("returns a trimmed rule", async () => {
+  const raw = {
+    name: "Quiet promos", action: "ignore", snoozeMinutes: null, appNames: ["swiggy"],
+    channels: [], anyWords: ["off"], allWords: [], notWords: [], fromHour: 22, toHour: 7,
+  };
+  const r = await handle(req({ text: "hide swiggy promos at night" }), env, ai(raw));
+  const { rule } = await r.json();
+  assert.deepEqual(rule, {
+    name: "Quiet promos", action: "ignore", appNames: ["swiggy"], anyWords: ["off"], fromHour: 22, toHour: 7,
+  });
+});
+
+test("AI failure is 502", async () => {
+  const r = await handle(req({ text: "x" }), env, async () => new Response("no", { status: 500 }));
+  assert.equal(r.status, 502);
+});
+
+test("toAppRule drops snoozeMinutes unless snoozing", () => {
+  assert.equal(toAppRule({ name: "n", action: "ignore", snoozeMinutes: 5 }).snoozeMinutes, undefined);
+  assert.equal(toAppRule({ name: "n", action: "snooze", snoozeMinutes: 5 }).snoozeMinutes, 5);
+});
+
+test("isActive needs an active state and the right product", () => {
+  const sub = { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", lineItems: [{ productId: "p" }] };
+  assert.equal(isActive(sub, "p"), true);
+  assert.equal(isActive(sub, "q"), false);
+  assert.equal(isActive({ ...sub, subscriptionState: "SUBSCRIPTION_STATE_EXPIRED" }, "p"), false);
+});
