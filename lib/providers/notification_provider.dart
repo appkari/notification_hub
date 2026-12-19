@@ -37,6 +37,9 @@ import '../utils/history_retention.dart'
         historyRetentionOverridesKey,
         parseRetentionOverrides;
 
+import '../services/rule_suggestions.dart'
+    show RuleSuggestion, SuggestionEngine;
+import '../services/suggestion_store.dart' show SuggestionStore;
 import 'package:shared_preferences/shared_preferences.dart'
     show SharedPreferences;
 import 'package:drift/drift.dart' show Value;
@@ -73,6 +76,7 @@ class NotificationProvider with ChangeNotifier {
     NotificationStore? store,
     RuleStore? ruleStore,
     BlockedLogStore? blockedLog,
+    SuggestionStore? suggestionStore,
     bool autoInitialize = true,
     bool enableSummaryNotificationUpdates = true,
     HomeWidgetSync? widgetSync,
@@ -85,6 +89,7 @@ class NotificationProvider with ChangeNotifier {
        _store = store ?? DriftNotificationStore(),
        _ruleStore = ruleStore ?? RuleStore(),
        _blockedLog = blockedLog ?? BlockedLogStore(),
+       _suggestionStore = suggestionStore ?? SuggestionStore(),
        _enableSummaryNotificationUpdates = enableSummaryNotificationUpdates {
     if (autoInitialize) {
       _initialize();
@@ -97,6 +102,7 @@ class NotificationProvider with ChangeNotifier {
   final NotificationStore _store;
   final RuleStore _ruleStore;
   final BlockedLogStore _blockedLog;
+  final SuggestionStore _suggestionStore;
   List<StoredRule> _rules = [];
 
   /// Time source for quiet hours. Replaced in tests.
@@ -542,6 +548,35 @@ class NotificationProvider with ChangeNotifier {
     ]);
     return true;
   });
+
+  /// Rules worth offering, worked out on this phone from the archived history.
+  /// Read-only: it changes nothing, and any failure gives an empty list.
+  Future<List<RuleSuggestion>> loadSuggestions({DateTime? now}) async {
+    try {
+      final at = now ?? DateTime.now();
+      final excluded = await _notificationService.getExcludedApps();
+      final dismissed = await _suggestionStore.activeDismissed(at);
+      return SuggestionEngine.suggest(
+        history: List.of(_notificationHistory),
+        rules: _rules,
+        now: at,
+        dismissedIds: dismissed,
+        excludedPackages: excluded,
+      );
+    } catch (e) {
+      debugPrint('NotificationProvider: could not load suggestions: $e');
+      return const [];
+    }
+  }
+
+  /// "Not now": hides the suggestion for 30 days. A failed write is ignored.
+  Future<void> dismissSuggestion(String id, {DateTime? now}) async {
+    try {
+      await _suggestionStore.dismiss(id, now ?? DateTime.now());
+    } catch (e) {
+      debugPrint('NotificationProvider: could not save dismissal: $e');
+    }
+  }
 
   Future<void> removeRule(String id) =>
       _ruleQueue(() => _commitRules(_rules.where((r) => r.id != id).toList()));
