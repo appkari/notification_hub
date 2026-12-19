@@ -95,4 +95,20 @@ void main() {
       expect(p.openSettingsCalls, 1);
     });
   });
+
+  testWidgets('switch follows the real state when the app resumes', (
+    tester,
+  ) async {
+    final p = FakeNotificationProvider(isListening: false, hasAccess: false);
+    addTearDown(p.dispose);
+    await tester.pumpWidget(app(p, const SettingsScreen()));
+    await tester.pumpAndSettle();
+    Finder sw() => find.widgetWithText(SwitchListTile, 'Notification access');
+    expect(tester.widget<SwitchListTile>(sw()).value, isFalse);
+
+    p.hasAccess = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(sw()).value, isTrue);
+  });
 }

@@ -288,6 +288,9 @@ Map<String, Object?> _tray(
 };
 
 class _ListeningProvider extends NotificationProvider {
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+
   _ListeningProvider()
     : super(
         store: _EmptyStore(),

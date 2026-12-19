@@ -21,7 +21,8 @@ class SettingsScreen extends StatefulWidget {
 
 class SettingsScreenState extends State<SettingsScreen>
     with WidgetsBindingObserver {
-  bool _hasAccess = false;
+  // Unknown until the first read, so the switch does not flash "off".
+  bool? _hasAccess;
   bool _removeSystemTrayNotification = true; // Default to no removal
   static const _removeSystemTrayKey = 'removeSystemTrayNotification';
 
@@ -199,13 +200,13 @@ class SettingsScreenState extends State<SettingsScreen>
               SwitchListTile(
                 title: const Text('Notification access'),
                 subtitle: Text(
-                  _hasAccess
+                  (_hasAccess ?? false)
                       ? 'On - Notification Hub can read notifications. Switch '
                           'off in system settings to stop.'
                       : 'Off - switch on, then allow Notification Hub in the '
                           'system list.',
                 ),
-                value: _hasAccess,
+                value: _hasAccess ?? false,
                 // Android grants and removes this only in its own settings
                 // screen, so either direction opens it and the switch follows
                 // the real state when the user comes back.
