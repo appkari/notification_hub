@@ -113,6 +113,9 @@ class NotificationProvider with ChangeNotifier {
   /// Why the last database read failed (after one automatic retry), or null.
   String? get loadError => _notificationsLoadError ?? _historyLoadError;
 
+  /// Why the last history read failed (after one retry), or null.
+  String? get historyLoadError => _historyLoadError;
+
   @override
   void notifyListeners() {
     if (_disposed) return;

@@ -52,6 +52,10 @@ class _ExportProvider extends FakeNotificationProvider {
   _ExportProvider(this.items) : super(isListening: true);
   final List<AppNotification> items;
   int loads = 0;
+  String? historyError;
+
+  @override
+  String? get historyLoadError => historyError;
 
   @override
   List<AppNotification> get exportableNotifications => items;
@@ -172,12 +176,13 @@ void main() {
 
     Future<_ExportProvider> pump(
       WidgetTester tester,
-      List<AppNotification> items,
-    ) async {
+      List<AppNotification> items, {
+      String? historyError,
+    }) async {
       tester.view.physicalSize = const Size(800, 6000);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
-      final p = _ExportProvider(items);
+      final p = _ExportProvider(items)..historyError = historyError;
       addTearDown(p.dispose);
       await tester.pumpWidget(
         MultiProvider(
@@ -224,6 +229,21 @@ void main() {
       await tester.tap(find.text('CSV'));
       await tester.pumpAndSettle();
       expect(find.text('Nothing to export'), findsOneWidget);
+      expect(fake.files, isEmpty);
+    });
+
+    testWidgets('a failed history load cancels instead of exporting part', (
+      tester,
+    ) async {
+      await pump(tester, [_n('1')], historyError: 'Could not load history: x');
+      await tester.tap(find.text('Export history'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('JSON'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('history could not be loaded'),
+        findsOneWidget,
+      );
       expect(fake.files, isEmpty);
     });
 
