@@ -1034,7 +1034,7 @@ class SettingsScreenState extends State<SettingsScreen>
                 'so review them under Rules afterwards. Imported '
                 'notifications can contain one-time passwords and bank '
                 'messages.'
-                '${contents.retention.isEmpty ? '' : ' It also adds up to ${contents.retention.length} per-app history setting${contents.retention.length == 1 ? '' : 's'} for apps that have none on this phone; your own settings are kept.'}',
+                '${contents.retention.isEmpty ? '' : ' It also adds up to ${contents.retention.length} per-app history setting${contents.retention.length == 1 ? '' : 's'} for apps that have none on this phone. Settings that keep history for less time than your default, and your own settings, are not changed.'}',
               ),
               actions: [
                 TextButton(
