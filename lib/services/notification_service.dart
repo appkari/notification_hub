@@ -590,9 +590,9 @@ class NotificationService {
     }
   }
 
-  // Dispose the stream controller
+  // This is a singleton: its broadcast controller must outlive any provider,
+  // or a provider created later would get a closed stream.
   void dispose() {
-    _notificationsStreamController.close();
     debugPrint('NotificationService: Disposed.');
   }
 

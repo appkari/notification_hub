@@ -22,8 +22,9 @@ class Notifications extends Table {
   TextColumn get channelId => text().nullable()();
   TextColumn get channelName => text().nullable()();
 
+  /// Identity is the app plus its Android id: ids are not unique across apps.
   @override
-  Set<Column> get primaryKey => {id};
+  Set<Column> get primaryKey => {packageName, id};
 }
 
 class NotificationHistory extends Table {
@@ -41,16 +42,21 @@ class NotificationHistory extends Table {
   TextColumn get channelId => text().nullable()();
   TextColumn get channelName => text().nullable()();
 
+  /// When the entry was moved to history. Retention counts from here, not from
+  /// the time the notification was posted. Null only for rows written before
+  /// schema 6 on a path that did not backfill; readers fall back to timestamp.
+  DateTimeColumn get archivedAt => dateTime().nullable()();
+
   @override
-  Set<Column> get primaryKey => {id};
+  Set<Column> get primaryKey => {packageName, id};
 }
 
 @DriftDatabase(tables: [Notifications, NotificationHistory])
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(_openConnection());
+  AppDatabase({QueryExecutor? executor}) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -80,6 +86,27 @@ class AppDatabase extends _$AppDatabase {
       if (from < 5) {
         await _createIndexes(m);
       }
+      if (from < 6) {
+        // Primary key is now (package_name, id) and history gets archived_at.
+        // Drift does not wrap onUpgrade in a transaction, so do it here: a
+        // failure rolls back and leaves the old tables. Each alterTable creates
+        // the new table, copies every row, drops the old one and renames.
+        await transaction(() async {
+          // ignore: experimental_member_use
+          await m.alterTable(TableMigration(notifications));
+          await m.alterTable(
+            // ignore: experimental_member_use
+            TableMigration(
+              notificationHistory,
+              columnTransformer: {
+                notificationHistory.archivedAt: notificationHistory.timestamp,
+              },
+            ),
+          );
+          // Dropping the old tables dropped their indexes.
+          await _createIndexes(m);
+        });
+      }
     },
   );
 
@@ -87,19 +114,25 @@ class AppDatabase extends _$AppDatabase {
     await m.createIndex(
       Index(
         'idx_notifications_timestamp',
-        'CREATE INDEX idx_notifications_timestamp ON notifications (timestamp DESC)',
+        'CREATE INDEX IF NOT EXISTS idx_notifications_timestamp ON notifications (timestamp DESC)',
       ),
     );
     await m.createIndex(
       Index(
         'idx_notifications_package',
-        'CREATE INDEX idx_notifications_package ON notifications (package_name)',
+        'CREATE INDEX IF NOT EXISTS idx_notifications_package ON notifications (package_name)',
       ),
     );
     await m.createIndex(
       Index(
         'idx_history_timestamp',
-        'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
+        'CREATE INDEX IF NOT EXISTS idx_history_timestamp ON notification_history (timestamp DESC)',
+      ),
+    );
+    await m.createIndex(
+      Index(
+        'idx_history_archived_at',
+        'CREATE INDEX IF NOT EXISTS idx_history_archived_at ON notification_history (archived_at DESC)',
       ),
     );
   }
@@ -111,36 +144,48 @@ class AppDatabase extends _$AppDatabase {
       ])).get();
   Future<void> insertNotification(NotificationsCompanion entry) =>
       into(notifications).insertOnConflictUpdate(entry);
-  Future<void> deleteNotification(String id) =>
-      (delete(notifications)..where((tbl) => tbl.id.equals(id))).go();
+  Future<void> deleteNotification(String packageName, String id) =>
+      (delete(notifications)..where(
+        (tbl) => tbl.packageName.equals(packageName) & tbl.id.equals(id),
+      )).go();
   Future<void> clearNotifications() => delete(notifications).go();
 
   // History CRUD
   Future<List<NotificationHistoryData>> getAllHistory() =>
       (select(notificationHistory)..orderBy([
-        (t) => OrderingTerm(expression: t.timestamp, mode: OrderingMode.desc),
+        (t) => OrderingTerm(
+          expression: coalesce<DateTime>([t.archivedAt, t.timestamp]),
+          mode: OrderingMode.desc,
+        ),
       ])).get();
   Future<void> insertHistory(NotificationHistoryCompanion entry) =>
       into(notificationHistory).insertOnConflictUpdate(entry);
-  Future<void> deleteHistory(String id) =>
-      (delete(notificationHistory)..where((tbl) => tbl.id.equals(id))).go();
+  Future<void> deleteHistory(String packageName, String id) =>
+      (delete(notificationHistory)..where(
+        (tbl) => tbl.packageName.equals(packageName) & tbl.id.equals(id),
+      )).go();
   Future<void> clearHistory() => delete(notificationHistory).go();
+
+  /// Deletes entries archived before [cutoff]. The posting time is ignored, so
+  /// an old notification that was just archived is kept for the full period.
   Future<void> deleteHistoryOlderThan(DateTime cutoff) =>
-      (delete(notificationHistory)
-        ..where((tbl) => tbl.timestamp.isSmallerThan(Constant(cutoff)))).go();
+      (delete(notificationHistory)..where(
+        (tbl) =>
+            tbl.archivedAt.isSmallerThanValue(cutoff) |
+            (tbl.archivedAt.isNull() &
+                tbl.timestamp.isSmallerThanValue(cutoff)),
+      )).go();
 
   // Restore notifications from history in a single transaction
-  Future<void> restoreFromHistory(
-    List<NotificationsCompanion> entries,
-    List<String> historyIds,
-  ) {
+  Future<void> restoreFromHistory(List<NotificationsCompanion> entries) {
     return transaction(() async {
       for (final entry in entries) {
         await into(notifications).insertOnConflictUpdate(entry);
-      }
-      for (final id in historyIds) {
-        await (delete(notificationHistory)
-          ..where((tbl) => tbl.id.equals(id))).go();
+        await (delete(notificationHistory)..where(
+          (tbl) =>
+              tbl.packageName.equals(entry.packageName.value) &
+              tbl.id.equals(entry.id.value),
+        )).go();
       }
     });
   }
