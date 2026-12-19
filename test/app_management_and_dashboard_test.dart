@@ -9,10 +9,16 @@ import 'package:notihub/services/notification_store.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-AppInfo _app(String name, String pkg, {bool system = false}) => AppInfo.create({
+AppInfo _app(
+  String name,
+  String pkg, {
+  bool system = false,
+  bool launchable = true,
+}) => AppInfo.create({
   'name': name,
   'package_name': pkg,
   'is_system_app': system,
+  'is_launchable_app': launchable,
 });
 
 class _Provider extends NotificationProvider {
@@ -67,22 +73,25 @@ void main() {
     final all = [
       _app('Alpha', 'com.alpha'),
       _app('Camera', 'com.sys.camera', system: true),
+      _app('SyncService', 'com.sys.sync', system: true, launchable: false),
       _app('Zed', 'com.zed'),
     ];
 
     Future<List<AppInfo>> loader({
-      required bool excludeSystemApps,
+      required bool excludeNonLaunchableApps,
       List<String>? packageNames,
     }) async =>
         all
-            .where((a) => !excludeSystemApps || !a.isSystemApp)
+            .where((a) => !excludeNonLaunchableApps || a.isLaunchableApp)
             .where(
               (a) =>
                   packageNames == null || packageNames.contains(a.packageName),
             )
             .toList();
 
-    testWidgets('switch shows system apps', (tester) async {
+    testWidgets('preinstalled launchable app visible, background hidden', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         _host(
           _Provider(),
@@ -94,17 +103,18 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Alpha'), findsOneWidget);
-      expect(find.text('Camera'), findsNothing);
+      expect(find.text('Camera'), findsOneWidget);
+      expect(find.text('SyncService'), findsNothing);
 
       await tester.tap(find.byType(Switch));
       await tester.pumpAndSettle();
-      expect(find.text('Camera'), findsOneWidget);
+      expect(find.text('SyncService'), findsOneWidget);
     });
 
-    testWidgets('excluded system app stays visible with switch off', (
+    testWidgets('excluded background app stays visible with switch off', (
       tester,
     ) async {
-      final provider = _Provider(excluded: {'com.sys.camera'});
+      final provider = _Provider(excluded: {'com.sys.sync'});
       await tester.pumpWidget(
         _host(
           provider,
@@ -115,7 +125,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Camera'), findsOneWidget);
+      expect(find.text('SyncService'), findsOneWidget);
     });
 
     testWidgets('icon loaded once per package and toggle keeps list', (

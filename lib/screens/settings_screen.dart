@@ -29,17 +29,18 @@ class SettingsScreenState extends State<SettingsScreen>
 
   // Cached so a provider rebuild does not restart the reads; refreshed
   // explicitly after the user changes the underlying data.
-  late Future<int> _historyDaysFuture;
-  late Future<Set<String>> _excludedAppsFuture;
-  late Future<Set<String>> _excludedChannelsFuture;
+  int _historyDays = 7;
+  // Null until the first read completes.
+  Set<String>? _excludedApps;
+  Set<String> _excludedChannels = {};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _historyDaysFuture = _loadHistoryDays();
-    _excludedAppsFuture = _loadExcludedApps();
-    _excludedChannelsFuture = _loadExcludedChannels();
+    _refreshHistoryDays();
+    _refreshExcludedApps();
+    _refreshExcludedChannels();
     _refreshAccess();
     _loadSetting();
     _showLockTipIfFirstLaunch();
@@ -94,29 +95,71 @@ class SettingsScreenState extends State<SettingsScreen>
   NotificationProvider get _provider =>
       Provider.of<NotificationProvider>(context, listen: false);
 
+  Future<void> _refreshHistoryDays() async {
+    final days = await _loadHistoryDays();
+    if (mounted) setState(() => _historyDays = days);
+  }
+
   /// Reads the excluded apps and removes the ones no longer installed.
-  Future<Set<String>> _loadExcludedApps() {
+  Future<void> _refreshExcludedApps() async {
     final provider = _provider;
-    return provider.getExcludedApps().then(
-      (excluded) => pruneUninstalledApps(
+    final excluded = await provider.getExcludedApps();
+    Set<String> apps;
+    try {
+      apps = await pruneUninstalledApps(
         excluded,
         InstalledApps.isAppInstalled,
         provider.includeApp,
-      ),
-    );
+      );
+    } catch (_) {
+      // A failed install check must not hide the list.
+      apps = excluded;
+    }
+    if (mounted) setState(() => _excludedApps = apps);
   }
 
-  Future<Set<String>> _loadExcludedChannels() =>
-      _provider.getExcludedChannelKeys();
-
-  void _refreshExcludedApps() {
-    if (!mounted) return;
-    setState(() => _excludedAppsFuture = _loadExcludedApps());
+  Future<void> _refreshExcludedChannels() async {
+    final keys = await _provider.getExcludedChannelKeys();
+    if (mounted) setState(() => _excludedChannels = keys);
   }
 
-  void _refreshExcludedChannels() {
-    if (!mounted) return;
-    setState(() => _excludedChannelsFuture = _loadExcludedChannels());
+  /// Updates the switch at once and puts it back if saving fails.
+  Future<void> _setChannelEnabled(
+    NotificationChannelInfo channel,
+    bool enabled,
+  ) async {
+    final key = channel.storageKey;
+    final provider = _provider;
+    setState(() {
+      _excludedChannels = {..._excludedChannels};
+      enabled ? _excludedChannels.remove(key) : _excludedChannels.add(key);
+    });
+    try {
+      await provider.setChannelEnabled(
+        packageName: channel.packageName,
+        channelId: channel.channelId,
+        enabled: enabled,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _excludedChannels = {..._excludedChannels};
+        enabled ? _excludedChannels.add(key) : _excludedChannels.remove(key);
+      });
+    }
+  }
+
+  Future<void> _changeHistoryDays(int days) async {
+    final previous = _historyDays;
+    setState(() => _historyDays = days);
+    try {
+      await _saveHistoryDays(days);
+      await _provider.loadHistory();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _historyDays = previous);
+      await _saveHistoryDays(previous);
+    }
   }
 
   Future<void> _showLockTipIfFirstLaunch() async {
@@ -336,11 +379,9 @@ class SettingsScreenState extends State<SettingsScreen>
                   'This prevents the system from killing the app in the background.',
                 ),
               ),
-              FutureBuilder<int>(
-                future: _historyDaysFuture,
-                builder: (context, snapshot) {
-                  int currentDays =
-                      snapshot.data ?? 7; // Default to 7 if no data
+              Builder(
+                builder: (context) {
+                  final currentDays = _historyDays;
                   return ListTile(
                     // Wrap in ListTile for consistent padding/style
                     title: const Text('Keep History For'),
@@ -354,17 +395,8 @@ class SettingsScreenState extends State<SettingsScreen>
                         DropdownMenuItem(value: 30, child: Text('30 Days')),
                         DropdownMenuItem(value: 0, child: Text('Forever')),
                       ],
-                      onChanged: (int? newValue) async {
-                        if (newValue != null) {
-                          await _saveHistoryDays(newValue);
-                          if (!mounted) return;
-                          setState(
-                            () => _historyDaysFuture = Future.value(newValue),
-                          );
-                          // Optionally notify provider to reload history with new setting
-                          provider
-                              .loadHistory(); // Assuming loadHistory handles the setting
-                        }
+                      onChanged: (int? newValue) {
+                        if (newValue != null) _changeHistoryDays(newValue);
                       },
                     ),
                   );
@@ -448,12 +480,10 @@ class SettingsScreenState extends State<SettingsScreen>
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.pushNamed(context, '/subscription'),
                 ),
-              FutureBuilder<Set<String>>(
-                future: _excludedAppsFuture,
-                builder: (context, snapshot) {
-                  if (!snapshot.hasData) return const SizedBox.shrink();
-
-                  final excludedApps = snapshot.data!;
+              Builder(
+                builder: (context) {
+                  final excludedApps = _excludedApps;
+                  if (excludedApps == null) return const SizedBox.shrink();
 
                   if (excludedApps.isEmpty) {
                     return ListTile(
@@ -488,12 +518,25 @@ class SettingsScreenState extends State<SettingsScreen>
                               ),
                             ),
                             onDismissed: (direction) async {
+                              // Remove synchronously: a dismissed row must
+                              // leave the tree in the same frame.
                               setState(() {
-                                _excludedAppsFuture = _excludedAppsFuture.then(
-                                  (apps) => {...apps}..remove(packageName),
-                                );
+                                _excludedApps = {...?_excludedApps}
+                                  ..remove(packageName);
                               });
-                              await provider.includeApp(packageName);
+                              try {
+                                await provider.includeApp(packageName);
+                              } catch (_) {
+                                if (mounted) {
+                                  setState(() {
+                                    _excludedApps = {
+                                      ...?_excludedApps,
+                                      packageName,
+                                    };
+                                  });
+                                }
+                                return;
+                              }
                               if (!context.mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
@@ -528,10 +571,9 @@ class SettingsScreenState extends State<SettingsScreen>
                 },
               ),
 
-              FutureBuilder<Set<String>>(
-                future: _excludedChannelsFuture,
-                builder: (context, excludedSnapshot) {
-                  final excludedChannels = excludedSnapshot.data ?? <String>{};
+              Builder(
+                builder: (context) {
+                  final excludedChannels = _excludedChannels;
                   final channels = provider.getKnownNotificationChannels();
 
                   if (channels.isEmpty) {
@@ -631,16 +673,10 @@ class SettingsScreenState extends State<SettingsScreen>
                                                   ),
                                                   onTap: () async {
                                                     Navigator.pop(sheetContext);
-                                                    await provider
-                                                        .setChannelEnabled(
-                                                          packageName:
-                                                              channel
-                                                                  .packageName,
-                                                          channelId:
-                                                              channel.channelId,
-                                                          enabled: false,
-                                                        );
-                                                    _refreshExcludedChannels();
+                                                    await _setChannelEnabled(
+                                                      channel,
+                                                      false,
+                                                    );
                                                     if (!mounted) return;
                                                     messenger.showSnackBar(
                                                       SnackBar(
@@ -696,14 +732,11 @@ class SettingsScreenState extends State<SettingsScreen>
                                     },
                                     trailing: Switch(
                                       value: isEnabled,
-                                      onChanged: (value) async {
-                                        await provider.setChannelEnabled(
-                                          packageName: channel.packageName,
-                                          channelId: channel.channelId,
-                                          enabled: value,
-                                        );
-                                        _refreshExcludedChannels();
-                                      },
+                                      onChanged:
+                                          (value) => _setChannelEnabled(
+                                            channel,
+                                            value,
+                                          ),
                                     ),
                                   );
                                 }).toList(),

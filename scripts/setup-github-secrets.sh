@@ -51,15 +51,31 @@ source_file_for() {
   esac
 }
 
+# True when the file holds valid JSON.
+is_json() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -e . "$1" >/dev/null 2>&1
+  else
+    python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$1" >/dev/null 2>&1
+  fi
+}
+
 # Check every value first so nothing is uploaded when one is missing.
 FAILED=0
 for name in "${USED[@]}"; do
   file="$(source_file_for "$name")"
   if [ -z "$file" ]; then
-    echo "Error: no source known for $name. Set it by hand with: gh secret set $name" >&2
+    if [ "$name" = "PLAY_STORE_SERVICE_ACCOUNT" ]; then
+      echo "Error: set PLAY_STORE_SERVICE_ACCOUNT_FILE to the service account JSON file." >&2
+    else
+      echo "Error: no source known for $name. Set it by hand with: gh secret set $name" >&2
+    fi
     FAILED=1
   elif [ ! -s "$file" ]; then
     echo "Error: value for $name is missing or empty ($file)." >&2
+    FAILED=1
+  elif ! is_json "$file"; then
+    echo "Error: value for $name is not valid JSON ($file)." >&2
     FAILED=1
   fi
 done
