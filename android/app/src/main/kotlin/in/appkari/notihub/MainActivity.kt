@@ -7,6 +7,8 @@ import io.flutter.plugin.common.MethodChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.content.Intent
@@ -113,20 +115,30 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "drainPendingEvents" -> {
-                    // Read and mark ready in one step on the main thread, so no
-                    // event can be queued or sent in between. The queue file is
-                    // deleted only when Dart acknowledges.
-                    try {
-                        val events = NotiHubNotificationService.pendingQueue(this).snapshot()
-                        NotiHubNotificationService.dartReady = true
-                        result.success(events)
-                    } catch (e: Exception) {
-                        Log.e("MainActivity", "Could not read queued events: ${e.message}")
-                        result.error("DRAIN_ERROR", e.message, null)
+                    // The read runs on the queue thread; the reply and the ready
+                    // flag are handled on the main thread. The flag flips only if
+                    // no event was queued after this call, so nothing queued
+                    // later is skipped by the live path. Otherwise Dart drains again.
+                    val queue = NotiHubNotificationService.pendingQueue(this)
+                    val mark = queue.appendCount
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    queue.drain { events ->
+                        mainHandler.post {
+                            if (events == null) {
+                                // Do not leave live events queued for the whole session.
+                                NotiHubNotificationService.dartReady = true
+                                result.error("DRAIN_ERROR", "Could not read queued events", null)
+                            } else {
+                                val caughtUp = queue.appendCount == mark
+                                if (caughtUp) NotiHubNotificationService.dartReady = true
+                                result.success(mapOf("events" to events, "ready" to caughtUp))
+                            }
+                        }
                     }
                 }
                 "ackPendingEvents" -> {
-                    NotiHubNotificationService.pendingQueue(this).acknowledge()
+                    val upTo = call.argument<Number>("upToSeq")?.toLong() ?: 0L
+                    NotiHubNotificationService.pendingQueue(this).acknowledge(upTo)
                     result.success(null)
                 }
                 "stopListening" -> {

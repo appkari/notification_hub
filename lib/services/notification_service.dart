@@ -160,36 +160,63 @@ class NotificationService {
   /// Replays events the Android side queued while the Flutter engine was not
   /// running, oldest first, through the same path as live events. The caller
   /// must already be subscribed to [notificationsStream], because that stream
-  /// drops events with no listener. After the events are handed over, the
-  /// native side is told to delete them and is told that Dart is ready.
-  Future<void> drainPendingEvents({DateTime? now}) async {
+  /// drops events with no listener. This does not delete anything natively:
+  /// call [ackPendingEvents] once the replayed events have been processed.
+  /// When [PendingDrain.ready] is false, more events were queued meanwhile and
+  /// the caller should drain again.
+  Future<PendingDrain> drainPendingEvents({DateTime? now}) async {
     // The native side starts sending live events once it has answered, so the
     // handler must exist by then, even when startListening was not called.
     _notificationChannel.setMethodCallHandler(_handleMethodCall);
     try {
-      final List<dynamic>? events = await _notificationChannel
-          .invokeMethod<List<dynamic>>('drainPendingEvents');
-      if (events == null) return;
+      final Map<dynamic, dynamic>? reply = await _notificationChannel
+          .invokeMethod<Map<dynamic, dynamic>>('drainPendingEvents');
+      if (reply == null) return const PendingDrain(ready: true);
+      final events = reply['events'];
+      final ready = reply['ready'] != false;
+      if (events is! List) return PendingDrain(ready: ready);
       final cutoff = (now ?? DateTime.now()).subtract(pendingEventMaxAge);
+      var count = 0;
+      int? upToSeq;
       for (final event in events) {
         if (event is! Map) continue;
         final data = Map<dynamic, dynamic>.from(event);
         final method = data.remove('method');
+        final seq = data.remove('seq');
+        if (seq is int && (upToSeq == null || seq > upToSeq)) upToSeq = seq;
         final timestamp = data['timestamp'];
         if (method is! String) continue;
         if (timestamp is int &&
             DateTime.fromMillisecondsSinceEpoch(timestamp).isBefore(cutoff)) {
           continue;
         }
+        count++;
         await _handleMethodCall(MethodCall(method, data));
       }
-      await _notificationChannel.invokeMethod<void>('ackPendingEvents');
+      return PendingDrain(count: count, upToSeq: upToSeq, ready: ready);
     } on PlatformException catch (e) {
       debugPrint(
         'NotificationService: Failed to drain pending events: ${e.message}',
       );
     } on MissingPluginException {
       // Older native side without a queue: nothing to replay.
+    }
+    return const PendingDrain(ready: true);
+  }
+
+  /// Tells the native side the events up to [upToSeq] were processed, so it can
+  /// delete them.
+  Future<void> ackPendingEvents(int upToSeq) async {
+    try {
+      await _notificationChannel.invokeMethod<void>('ackPendingEvents', {
+        'upToSeq': upToSeq,
+      });
+    } on PlatformException catch (e) {
+      debugPrint(
+        'NotificationService: Failed to acknowledge pending events: ${e.message}',
+      );
+    } on MissingPluginException {
+      // Older native side without a queue.
     }
   }
 
@@ -867,4 +894,18 @@ extension StringExtension on String {
   String capitalize() {
     return isEmpty ? this : '${this[0].toUpperCase()}${substring(1)}';
   }
+}
+
+/// Result of one native queue drain.
+class PendingDrain {
+  const PendingDrain({this.count = 0, this.upToSeq, this.ready = true});
+
+  /// Events handed to the live path.
+  final int count;
+
+  /// Highest native sequence number seen, to acknowledge.
+  final int? upToSeq;
+
+  /// False when more events were queued meanwhile and another drain is needed.
+  final bool ready;
 }

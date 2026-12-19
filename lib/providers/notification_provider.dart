@@ -302,12 +302,25 @@ class NotificationProvider with ChangeNotifier {
   bool _nativeQueueDrained = false;
 
   /// Replays notifications queued natively. Needs the subscription made at the
-  /// start of [_initialize]; runs once per provider.
+  /// start of [_initialize]; runs once per provider. Events are acknowledged
+  /// only after the serial queue has processed them, and the drain repeats
+  /// until the native side reports it has caught up.
   Future<void> _drainNativeQueue() async {
     if (_nativeQueueDrained || _disposed) return;
     _nativeQueueDrained = true;
     try {
-      await _notificationService.drainPendingEvents();
+      for (var round = 0; round < 10 && !_disposed; round++) {
+        final drain = await _notificationService.drainPendingEvents();
+        final upTo = drain.upToSeq;
+        if (upTo != null) {
+          // The events entered the serial queue; wait for them to finish.
+          await _serial(
+            () async {},
+          ).timeout(const Duration(seconds: 30), onTimeout: () {});
+          await _notificationService.ackPendingEvents(upTo);
+        }
+        if (drain.ready) break;
+      }
     } catch (e, stack) {
       debugPrint(
         'NotificationProvider: Draining queued events failed: $e\n$stack',
@@ -472,8 +485,15 @@ class NotificationProvider with ChangeNotifier {
     }
 
     if (isUpdate) {
-      // Ongoing notification updated in place (e.g. download/install progress)
-      _notifications[existingIdx] = notification;
+      final existing = _notifications[existingIdx];
+      // A replayed post older than the stored one must not overwrite it.
+      if (notification.timestamp.isBefore(existing.timestamp)) return;
+      // Ongoing notification updated in place (e.g. download/install progress).
+      // A replayed post has no icon; keep the one already known.
+      _notifications[existingIdx] =
+          notification.iconData == null
+              ? notification.copyWith(iconData: existing.iconData)
+              : notification;
       if (shouldLog) {
         debugPrint(
           'NotificationProvider: Updated existing notification \\${notification.id} in place.',
