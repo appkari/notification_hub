@@ -278,6 +278,24 @@ void main() {
       expect(h.held, isEmpty);
     });
 
+    test('unreadable settings release a persisted hold', () async {
+      final h = await _armed(night);
+      addTearDown(h.provider.dispose);
+      await h.post(_n('1', at: night));
+      expect(h.held, ['1']);
+      // The settings get damaged while the hold is saved.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(QuietHoursConfig.startKey, 'late');
+      final h2 = _H(night);
+      addTearDown(h2.provider.dispose);
+      h2.store.active.addAll(h.store.active);
+      await h2.provider.testInitialize();
+      await h2.provider.loadNotifications();
+      expect(h2.provider.quietHoursUnreadable, isTrue);
+      expect(h2.held, isEmpty);
+      expect(h2.visible, ['1']);
+    });
+
     test('a corrupt held list holds nothing', () async {
       SharedPreferences.setMockInitialValues({
         'quiet_hours_held_until_v1': '{not json',
