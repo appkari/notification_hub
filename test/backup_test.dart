@@ -70,6 +70,10 @@ Map<String, Object?> _item(Map<String, Object?> over) => {
   ...over,
 };
 
+/// The timestamp [_n] uses by default, as a backup file spells it.
+final _sameTime =
+    DateTime.fromMillisecondsSinceEpoch(1000000, isUtc: true).toIso8601String();
+
 Map<String, Object?> _file(List<Object?> items, {List<Object?>? rules}) => {
   'app': 'notification_hub',
   'format': 1,
@@ -811,34 +815,48 @@ void main() {
       skip: sqliteSkip,
     );
 
-    test('existing active and history rows win; bookmark is kept', () async {
-      final (p, d) = await realProvider();
-      await p.debugIngest(_n('1', title: 'LOCAL active'));
-      await p.debugIngest(_n('2', title: 'LOCAL history'));
-      await p.removeNotification('2', packageName: 'com.a');
-      final c = BackupService.parse(
-        _bytes(
-          _file([
-            _item({'id': '1', 'title': 'FILE one', 'saved': true}),
-            _item({'id': '2', 'title': 'FILE two', 'saved': true}),
-            _item({'id': '1', 'package': 'com.other', 'title': 'other app'}),
-          ]),
-        ),
-      );
-      final r = await p.importBackup(c);
-      expect(r.imported, 1);
-      expect(r.alreadyPresent, 2);
-      expect(r.bookmarksRestored, 2);
-      final active = await d.getAllNotifications();
-      expect(active.single.title, 'LOCAL active');
-      expect(active.single.saved, isTrue);
-      final hist = await d.getAllHistory();
-      expect(
-        hist.map((h) => '${h.packageName}|${h.id}|${h.title}'),
-        unorderedEquals(['com.a|2|LOCAL history', 'com.other|1|other app']),
-      );
-      expect(hist.firstWhere((h) => h.id == '2').saved, isTrue);
-    }, skip: sqliteSkip);
+    test(
+      'existing active and history rows are not replaced; bookmark is kept',
+      () async {
+        final (p, d) = await realProvider();
+        await p.debugIngest(_n('1', title: 'LOCAL active'));
+        await p.debugIngest(_n('2', title: 'LOCAL history'));
+        await p.removeNotification('2', packageName: 'com.a');
+        final c = BackupService.parse(
+          _bytes(
+            _file([
+              _item({
+                'id': '1',
+                'title': 'LOCAL active',
+                'timestamp': _sameTime,
+                'saved': true,
+              }),
+              _item({
+                'id': '2',
+                'title': 'LOCAL history',
+                'timestamp': _sameTime,
+                'saved': true,
+              }),
+              _item({'id': '1', 'package': 'com.other', 'title': 'other app'}),
+            ]),
+          ),
+        );
+        final r = await p.importBackup(c);
+        expect(r.imported, 1);
+        expect(r.alreadyPresent, 2);
+        expect(r.bookmarksRestored, 2);
+        final active = await d.getAllNotifications();
+        expect(active.single.title, 'LOCAL active');
+        expect(active.single.saved, isTrue);
+        final hist = await d.getAllHistory();
+        expect(
+          hist.map((h) => '${h.packageName}|${h.id}|${h.title}'),
+          unorderedEquals(['com.a|2|LOCAL history', 'com.other|1|other app']),
+        );
+        expect(hist.firstWhere((h) => h.id == '2').saved, isTrue);
+      },
+      skip: sqliteSkip,
+    );
 
     test('the database never replaces a stored row on import', () async {
       final (_, d) = await realProvider();
@@ -966,7 +984,7 @@ void main() {
         BackupService.parse(
           _bytes(
             _file([
-              _item({'id': '1'}),
+              _item({'id': '1', 'timestamp': _sameTime}),
             ]),
           ),
         ),

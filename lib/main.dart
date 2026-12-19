@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart'
 // runApp is a top-level function and doesn't need to be shown explicitly.
 import 'package:provider/provider.dart'
     show ChangeNotifierProvider, MultiProvider, Provider;
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 import 'package:notification_listener_service/notification_listener_service.dart'
     show NotificationListenerService;
@@ -34,6 +35,10 @@ import 'services/privacy_lock_service.dart'
 import 'widgets/privacy/privacy_lock_gate.dart' show PrivacyLockGate;
 
 void main() async {
+  // debugPrint is not stripped in release: keep titles and bodies out of logcat.
+  if (kReleaseMode) {
+    debugPrint = (String? message, {int? wrapWidth}) {};
+  }
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,

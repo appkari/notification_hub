@@ -36,8 +36,15 @@ class AppNotification {
   });
 
   factory AppNotification.fromMap(Map<String, dynamic> map) {
+    // Apps may reuse the same id with different tags (e.g. chat apps), so a
+    // non-empty tag becomes part of the identity. Built only here so post and
+    // removal events agree. toMap() never emits 'tag', so stored maps re-read
+    // without re-appending it.
+    final rawTag = map['tag'];
+    final tag = rawTag is String && rawTag.isNotEmpty ? rawTag : null;
+    final baseId = map['id']?.toString() ?? '';
     return AppNotification(
-      id: map['id']?.toString() ?? '',
+      id: tag == null ? baseId : '$baseId|$tag',
       packageName: map['packageName'] ?? '',
       appName: map['appName'] ?? 'Unknown App',
       title: map['title'] ?? '',

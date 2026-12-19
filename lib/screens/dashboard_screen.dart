@@ -8,6 +8,13 @@ import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../theme/app_theme.dart';
 
+/// Notifications per day since [first], over at least one day, so a burst in
+/// the first hour does not show as a huge daily rate.
+String averagePerDay(int total, DateTime first, DateTime now) {
+  final days = now.difference(first).inMinutes / (24 * 60);
+  return (total / (days < 1 ? 1 : days)).toStringAsFixed(1);
+}
+
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
 
@@ -116,9 +123,11 @@ class _DashboardScreenState extends State<DashboardScreen>
     final firstNotifDate = notifications
         .map((n) => n.timestamp)
         .reduce((a, b) => a.isBefore(b) ? a : b);
-    final days = DateTime.now().difference(firstNotifDate).inHours / 24;
-    final avgPerDay =
-        days > 0 ? (totalNotifications / days).toStringAsFixed(1) : 'N/A';
+    final avgPerDay = averagePerDay(
+      totalNotifications,
+      firstNotifDate,
+      DateTime.now(),
+    );
 
     return ListView(
       padding: const EdgeInsets.all(AppSpace.m),
