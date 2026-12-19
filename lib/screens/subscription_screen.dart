@@ -54,7 +54,10 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           Text(
             subscriptionProvider.isPremium
                 ? 'Enjoy all premium features'
-                : 'Get advanced features for just ₹1/month',
+                : subscriptionProvider.priceLabel != null
+                ? 'Get advanced features for just '
+                    '${subscriptionProvider.priceLabel}/month'
+                : 'Get advanced features with a monthly subscription',
             style: theme.textTheme.bodyLarge?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -144,14 +147,22 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              Text('₹1', style: theme.textTheme.displaySmall),
+              Text(
+                subscriptionProvider.priceLabel ?? 'Monthly',
+                style: theme.textTheme.displaySmall,
+              ),
               const SizedBox(width: AppSpace.xs),
-              Text('/month', style: theme.textTheme.bodySmall),
+              Text(
+                subscriptionProvider.priceLabel != null
+                    ? '/month'
+                    : 'price shown at checkout',
+                style: theme.textTheme.bodySmall,
+              ),
             ],
           ),
           const SizedBox(height: AppSpace.xs),
           Text(
-            'Billed monthly • Cancel anytime',
+            'Billed monthly. Cancel anytime in Google Play.',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: AppSpace.l),
@@ -159,11 +170,14 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             width: double.infinity,
             child: FilledButton(
               onPressed:
-                  subscriptionProvider.isLoading
+                  subscriptionProvider.isLoading ||
+                          subscriptionProvider.purchasePending
                       ? null
                       : () => _handlePurchase(subscriptionProvider),
               child:
-                  subscriptionProvider.isLoading
+                  subscriptionProvider.purchasePending
+                      ? const Text('Purchase pending')
+                      : subscriptionProvider.isLoading
                       ? SizedBox(
                         height: 20,
                         width: 20,
@@ -218,15 +232,16 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         _buildStatusRow('Status', _getStatusText(subscription.status)),
         if (subscription.startDate != null)
           _buildStatusRow('Started', _formatDate(subscription.startDate!)),
-        if (subscription.nextBillingDate != null)
+        if (subscription.expiry != null)
+          _buildStatusRow('Renews or ends', _formatDate(subscription.expiry!)),
+        if (subscriptionProvider.priceLabel != null)
+          _buildStatusRow('Price', '${subscriptionProvider.priceLabel}/month')
+        else if (subscription.price > 0 && subscription.currency.isNotEmpty)
           _buildStatusRow(
-            'Next Billing',
-            _formatDate(subscription.nextBillingDate!),
+            'Price',
+            '${subscription.price.toStringAsFixed(2)} '
+                '${subscription.currency}/month',
           ),
-        _buildStatusRow(
-          'Price',
-          '₹${subscription.price.toStringAsFixed(0)}/month',
-        ),
       ],
     );
   }

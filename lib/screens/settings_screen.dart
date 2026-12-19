@@ -384,6 +384,12 @@ class SettingsScreenState extends State<SettingsScreen>
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/rules'),
               ),
+              ListTile(
+                title: const Text('Premium'),
+                subtitle: const Text('Subscription and AI rules'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pushNamed(context, '/subscription'),
+              ),
               FutureBuilder<Set<String>>(
                 future: provider.getExcludedApps().then(
                   (excluded) => pruneUninstalledApps(

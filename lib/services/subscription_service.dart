@@ -1,27 +1,51 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/subscription_model.dart';
 
-class SubscriptionService {
+/// What the provider needs from the subscription backend. Lets tests inject a
+/// fake instead of the Play-backed [SubscriptionService].
+abstract interface class SubscriptionGateway implements Listenable {
+  SubscriptionModel get currentSubscription;
+  bool get purchasePending;
+
+  /// Store price text for the monthly product (for example "Rs 1.00"), or null
+  /// when the store has not returned the product.
+  String? get priceLabel;
+
+  Future<void> initialize();
+  Future<void> refreshSubscriptionStatus();
+  Future<bool> purchaseSubscription();
+}
+
+/// Process-wide singleton. It notifies listeners whenever the subscription or
+/// the pending state changes, including purchases and restores that arrive
+/// later on the purchase stream.
+class SubscriptionService extends ChangeNotifier
+    implements SubscriptionGateway {
   static final SubscriptionService _instance = SubscriptionService._internal();
   factory SubscriptionService() => _instance;
   SubscriptionService._internal();
+
+  static const String _prefsKey = 'subscription_data';
 
   final InAppPurchase _inAppPurchase = InAppPurchase.instance;
   StreamSubscription<List<PurchaseDetails>>? _subscription;
   bool _subscriptionAttached = false;
   bool _isInitialized = false;
+  Future<void> _purchaseQueue = Future<void>.value();
 
   // Product IDs for your subscription
   static const String monthlySubscriptionId = 'notihub_monthly_premium';
   static const Set<String> productIds = {monthlySubscriptionId};
 
+  /// Length of one billing period. Play does not tell the app the real expiry;
+  /// the Worker checks the purchase token with Google.
+  static const Duration billingPeriod = Duration(days: 30);
+
   List<ProductDetails> _products = [];
-  // List<PurchaseDetails> _purchases = [];
   bool _isAvailable = false;
   bool _purchasePending = false;
 
@@ -31,33 +55,49 @@ class SubscriptionService {
   // Getters
   List<ProductDetails> get products => _products;
   bool get isAvailable => _isAvailable;
+  @override
   bool get purchasePending => _purchasePending;
+  @override
   SubscriptionModel get currentSubscription => _currentSubscription;
 
+  @override
+  String? get priceLabel {
+    for (final product in _products) {
+      if (product.id == monthlySubscriptionId) return product.price;
+    }
+    return null;
+  }
+
+  void _attach() {
+    if (_subscriptionAttached) return;
+    _subscription = _inAppPurchase.purchaseStream.listen(
+      _onPurchaseUpdated,
+      onDone: _updateStreamOnDone,
+      onError: _updateStreamOnError,
+    );
+    _subscriptionAttached = true;
+  }
+
   // Initialize the service
+  @override
   Future<void> initialize() async {
     if (_isInitialized) {
       return;
     }
 
-    if (!_subscriptionAttached) {
-      final Stream<List<PurchaseDetails>> purchaseUpdated =
-          _inAppPurchase.purchaseStream;
-      _subscription = purchaseUpdated.listen(
-        _onPurchaseUpdated,
-        onDone: _updateStreamOnDone,
-        onError: _updateStreamOnError,
-      );
-      _subscriptionAttached = true;
-    }
-
-    await _initStoreInfo();
+    _attach();
+    // Load the stored subscription first so the restore below can see it and
+    // keep its dates.
     await _loadSubscriptionStatus();
+    await _initStoreInfo();
     _isInitialized = true;
+    notifyListeners();
   }
 
+  @override
   Future<void> refreshSubscriptionStatus() async {
     await _loadSubscriptionStatus();
+    notifyListeners();
   }
 
   Future<void> _initStoreInfo() async {
@@ -65,37 +105,20 @@ class SubscriptionService {
     if (!isAvailable) {
       _isAvailable = isAvailable;
       _products = [];
-      // _purchases = [];
       _purchasePending = false;
       return;
-    }
-
-    if (Platform.isAndroid) {
-      // Enable pending purchases on Android if needed
-      // This is handled automatically by the in_app_purchase plugin
     }
 
     final ProductDetailsResponse productDetailResponse = await _inAppPurchase
         .queryProductDetails(productIds);
 
-    if (productDetailResponse.error != null) {
-      _isAvailable = isAvailable;
-      _products = productDetailResponse.productDetails;
-      // _purchases = [];
-      _purchasePending = false;
-      return;
-    }
-
-    if (productDetailResponse.productDetails.isEmpty) {
-      _isAvailable = isAvailable;
-      _products = productDetailResponse.productDetails;
-      // _purchases = [];
-      _purchasePending = false;
-      return;
-    }
-
     _isAvailable = isAvailable;
     _products = productDetailResponse.productDetails;
+    if (productDetailResponse.error != null ||
+        productDetailResponse.productDetails.isEmpty) {
+      _purchasePending = false;
+      return;
+    }
 
     // Restore purchases
     await _restorePurchases();
@@ -109,14 +132,15 @@ class SubscriptionService {
     }
   }
 
+  @override
   Future<bool> purchaseSubscription() async {
-    if (_products.isEmpty) {
+    ProductDetails? productDetails;
+    for (final product in _products) {
+      if (product.id == monthlySubscriptionId) productDetails = product;
+    }
+    if (productDetails == null) {
       return false;
     }
-
-    final ProductDetails productDetails = _products.firstWhere(
-      (product) => product.id == monthlySubscriptionId,
-    );
 
     final PurchaseParam purchaseParam = PurchaseParam(
       productDetails: productDetails,
@@ -134,59 +158,103 @@ class SubscriptionService {
   }
 
   void _onPurchaseUpdated(List<PurchaseDetails> purchaseDetailsList) {
-    for (final PurchaseDetails purchaseDetails in purchaseDetailsList) {
-      _handlePurchaseUpdate(purchaseDetails);
-    }
+    // Handle batches one after another so saves and completions do not
+    // interleave.
+    _purchaseQueue = _purchaseQueue.then((_) async {
+      for (final PurchaseDetails purchaseDetails in purchaseDetailsList) {
+        try {
+          await _handlePurchaseUpdate(purchaseDetails);
+        } catch (e) {
+          debugPrint('Error handling purchase update: $e');
+        }
+      }
+    });
   }
 
-  void _handlePurchaseUpdate(PurchaseDetails purchaseDetails) {
-    if (purchaseDetails.status == PurchaseStatus.pending) {
-      _purchasePending = true;
-    } else {
-      if (purchaseDetails.status == PurchaseStatus.error) {
-        _purchasePending = false;
+  Future<void> _handlePurchaseUpdate(PurchaseDetails purchaseDetails) async {
+    switch (purchaseDetails.status) {
+      case PurchaseStatus.pending:
+        _purchasePending = true;
+        notifyListeners();
+        return;
+      case PurchaseStatus.error:
         debugPrint('Purchase error: ${purchaseDetails.error}');
-      } else if (purchaseDetails.status == PurchaseStatus.purchased ||
-          purchaseDetails.status == PurchaseStatus.restored) {
         _purchasePending = false;
-        _verifyPurchase(purchaseDetails);
-      }
-
-      if (purchaseDetails.pendingCompletePurchase) {
-        _inAppPurchase.completePurchase(purchaseDetails);
-      }
+        notifyListeners();
+      case PurchaseStatus.canceled:
+        _purchasePending = false;
+        notifyListeners();
+      case PurchaseStatus.purchased:
+      case PurchaseStatus.restored:
+        try {
+          await _verifyPurchase(purchaseDetails);
+        } finally {
+          _purchasePending = false;
+          notifyListeners();
+        }
+    }
+    // Only reached when the save did not throw. A purchase that is not
+    // completed is delivered again on the next launch.
+    if (purchaseDetails.pendingCompletePurchase) {
+      await _inAppPurchase.completePurchase(purchaseDetails);
     }
   }
 
   Future<void> _verifyPurchase(PurchaseDetails purchaseDetails) async {
-    // Here you would typically verify the purchase with your backend
-    // For now, we'll treat it as valid
-    if (purchaseDetails.productID == monthlySubscriptionId) {
+    // Real verification happens on the Worker with the purchase token.
+    if (purchaseDetails.productID != monthlySubscriptionId) return;
+
+    final token = purchaseDetails.verificationData.serverVerificationData;
+    ProductDetails? product;
+    for (final p in _products) {
+      if (p.id == monthlySubscriptionId) product = p;
+    }
+    final previous = _currentSubscription;
+    final purchaseId = purchaseDetails.purchaseID;
+    // The same order seen again (a restore on launch) keeps its dates. A new
+    // order id means a new purchase or a renewal and starts a new period.
+    final sameOrder =
+        previous.productId == monthlySubscriptionId &&
+        (purchaseId != null
+            ? previous.id == purchaseId
+            : previous.purchaseToken == token);
+
+    if (sameOrder) {
+      _currentSubscription = previous.copyWith(
+        purchaseToken: token,
+        price: product?.rawPrice,
+        currency: product?.currencyCode,
+      );
+    } else {
       final now = DateTime.now();
+      final end = now.add(billingPeriod);
       _currentSubscription = SubscriptionModel(
-        id: purchaseDetails.purchaseID ?? 'unknown',
+        id: purchaseId ?? 'unknown',
         productId: purchaseDetails.productID,
         status: SubscriptionStatus.active,
         startDate: now,
-        nextBillingDate: now.add(const Duration(days: 30)),
-        price: 1.0,
-        currency: 'INR',
+        endDate: end,
+        nextBillingDate: end,
+        price: product?.rawPrice ?? 0.0,
+        currency: product?.currencyCode ?? '',
+        purchaseToken: token,
       );
-
-      await _saveSubscriptionStatus();
-      debugPrint('Subscription activated: ${_currentSubscription.id}');
     }
+
+    await _saveSubscriptionStatus();
+    notifyListeners();
+    debugPrint('Subscription updated: ${_currentSubscription.id}');
   }
 
   Future<void> _saveSubscriptionStatus() async {
     final prefs = await SharedPreferences.getInstance();
     final subscriptionData = _currentSubscription.toJson();
-    await prefs.setString('subscription_data', jsonEncode(subscriptionData));
+    await prefs.setString(_prefsKey, jsonEncode(subscriptionData));
   }
 
   Future<void> _loadSubscriptionStatus() async {
     final prefs = await SharedPreferences.getInstance();
-    final subscriptionDataString = prefs.getString('subscription_data');
+    final subscriptionDataString = prefs.getString(_prefsKey);
 
     if (subscriptionDataString != null) {
       try {
@@ -194,10 +262,10 @@ class SubscriptionService {
             jsonDecode(subscriptionDataString) as Map<String, dynamic>;
         _currentSubscription = SubscriptionModel.fromJson(subscriptionData);
 
-        // Parse the saved data and check if subscription is still valid
-        final now = DateTime.now();
-        if (_currentSubscription.nextBillingDate?.isBefore(now) == true) {
-          // Subscription expired
+        final expiry = _currentSubscription.expiry;
+        if (_currentSubscription.status == SubscriptionStatus.active &&
+            expiry != null &&
+            expiry.isBefore(DateTime.now())) {
           _currentSubscription = _currentSubscription.copyWith(
             status: SubscriptionStatus.expired,
           );
@@ -211,21 +279,25 @@ class SubscriptionService {
   }
 
   void _updateStreamOnDone() {
-    if (_subscriptionAttached) {
-      _subscription?.cancel();
-      _subscriptionAttached = false;
-    }
+    _subscription?.cancel();
+    _subscription = null;
+    _subscriptionAttached = false;
+    // Let the next initialize() attach to the stream again.
+    _isInitialized = false;
   }
 
   void _updateStreamOnError(dynamic error) {
     debugPrint('Purchase stream error: $error');
+    _purchasePending = false;
+    notifyListeners();
   }
 
-  void dispose() {
-    if (_subscriptionAttached) {
-      _subscription?.cancel();
-      _subscriptionAttached = false;
-    }
+  /// Stops listening to the purchase stream. The service is a process-wide
+  /// singleton, so only app shutdown or tests call this; providers must not.
+  void detach() {
+    _subscription?.cancel();
+    _subscription = null;
+    _subscriptionAttached = false;
     _isInitialized = false;
   }
 }
