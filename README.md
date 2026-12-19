@@ -16,7 +16,7 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 - **Single Status Notification**: One persistent notification shows icons of the latest apps and how many notifications are saved
 - **Dashmon Integration**: View notification statistics and patterns with Dashmon integration
 - **AI Rules (in progress)**: `worker/` holds a Cloudflare Worker that turns a sentence into a notification rule for premium subscribers. The rule model is in the app; the rules screen is not built yet
-- **Privacy Focused**: All data stays on your device with no cloud uploads
+- **Privacy Focused**: Notifications stay on your device. Nothing leaves it unless you export or back up, share a notification, or use the AI rule helper (it sends only the sentence you type and your app names, never notification text). Android cloud backup is off
 
 ## Roadmap
 
