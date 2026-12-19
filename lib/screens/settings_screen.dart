@@ -850,12 +850,26 @@ class SettingsScreenState extends State<SettingsScreen>
     await _exportHistory(format);
   }
 
+  /// True while an export is being built, so a second tap cannot start another.
+  bool _exporting = false;
+
   Future<void> _exportHistory(ExportFormat format) async {
+    if (_exporting) return;
+    _exporting = true;
     final messenger = ScaffoldMessenger.of(context);
     final provider = Provider.of<NotificationProvider>(context, listen: false);
     try {
       await provider.loadHistory();
       if (!mounted) return;
+      if (provider.historyLoadError != null) {
+        // loadHistory never throws; sharing now would silently drop history.
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Export cancelled: history could not be loaded'),
+          ),
+        );
+        return;
+      }
       final items = provider.exportableNotifications;
       if (items.isEmpty) {
         messenger.showSnackBar(
@@ -867,6 +881,8 @@ class SettingsScreenState extends State<SettingsScreen>
     } catch (e) {
       if (!mounted) return;
       messenger.showSnackBar(SnackBar(content: Text('Export failed: $e')));
+    } finally {
+      _exporting = false;
     }
   }
 
