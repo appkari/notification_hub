@@ -35,6 +35,8 @@ class NotiHubKeepaliveService : Service() {
         private const val NOTIFICATION_ID = 9998
         private const val PREFS_NAME = "notihub_prefs"
         private const val PREF_LISTENING_ENABLED = "pref_listening_enabled"
+        private const val PREF_SAVED_COUNT = "pref_saved_count"
+        private const val PREF_SAVED_PACKAGES = "pref_saved_packages"
 
         private const val MAX_ICONS = 8
         private const val ICON_PX = 72
@@ -42,11 +44,34 @@ class NotiHubKeepaliveService : Service() {
         @Volatile private var savedCount = 0
         @Volatile private var savedPackages: List<String> = emptyList()
         @Volatile private var running = false
+        @Volatile private var summaryLoaded = false
+
+        /**
+         * The count and icons are kept in memory and in preferences. After the app
+         * process is killed or the device reboots this service can start before
+         * Flutter runs, so it reads the last values instead of showing 0 and no icons.
+         */
+        private fun loadSummaryIfNeeded(context: Context) {
+            if (summaryLoaded) return
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            savedCount = prefs.getInt(PREF_SAVED_COUNT, 0)
+            savedPackages = prefs.getString(PREF_SAVED_PACKAGES, "")
+                .orEmpty()
+                .split(",")
+                .filter { it.isNotBlank() }
+            summaryLoaded = true
+        }
 
         /** Updates the saved-count summary shown in the persistent notification. */
         fun updateSummary(context: Context, count: Int, packages: List<String>) {
             savedCount = count
             savedPackages = packages
+            summaryLoaded = true
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_SAVED_COUNT, count)
+                .putString(PREF_SAVED_PACKAGES, packages.take(MAX_ICONS).joinToString(","))
+                .apply()
             if (!running) return
             try {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -80,6 +105,7 @@ class NotiHubKeepaliveService : Service() {
             }
             val pendingIntent = PendingIntent.getActivity(context, 0, tapIntent, pendingFlags)
 
+            loadSummaryIfNeeded(context)
             val count = savedCount
             val text = when (count) {
                 0 -> "Listening for notifications"
