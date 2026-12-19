@@ -21,6 +21,17 @@ async function overLimit(env, token) {
 
 export async function handle(request, env, fetchFn = fetch) {
   const url = new URL(request.url);
+  // Testing helper: lists the model ids the OpenAI key can use. Only while the
+  // subscription check is off.
+  if (request.method === "GET" && url.pathname === "/v1/models" && env.REQUIRE_SUBSCRIPTION === "false") {
+    const res = await fetchFn("https://api.openai.com/v1/models", {
+      headers: { authorization: `Bearer ${env.OPENAI_API_KEY}` },
+    });
+    if (!res.ok) return json({ error: `openai_${res.status}` }, 502);
+    const q = (url.searchParams.get("q") || "").toLowerCase();
+    const ids = ((await res.json()).data || []).map((m) => m.id).filter((id) => id.toLowerCase().includes(q));
+    return json({ models: ids.sort().slice(0, 300) });
+  }
   if (request.method !== "POST" || url.pathname !== "/v1/rules") return json({ error: "not_found" }, 404);
 
   let body;
