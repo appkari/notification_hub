@@ -2,4 +2,5 @@
 <full-backup-content>
     <exclude domain="file" path="notihub_pending_events.jsonl" />
     <exclude domain="file" path="notihub_pending_events.jsonl.tmp" />
+    <exclude domain="sharedpref" path="notihub_widget.xml" />
 </full-backup-content>

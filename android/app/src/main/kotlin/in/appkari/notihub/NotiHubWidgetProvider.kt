@@ -10,6 +10,7 @@ import android.os.Build
 import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -40,10 +41,20 @@ class NotiHubWidgetProvider : AppWidgetProvider() {
 
         /** Stores [json] from Dart and redraws every widget. */
         fun store(context: Context, json: String) {
+            // Items are kept only if the summary says the user opted in, so the
+            // opt-in does not rest on Dart alone. A bad string is stored as 0.
+            val safe = try {
+                val o = JSONObject(json)
+                if (!o.optBoolean("showItems", false)) o.put("items", JSONArray())
+                o.toString()
+            } catch (e: Exception) {
+                Log.w(TAG, "Ignoring a malformed widget summary", e)
+                "{\"count\":0,\"showItems\":false,\"items\":[]}"
+            }
             context.applicationContext
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_SUMMARY, json)
+                .putString(KEY_SUMMARY, safe)
                 .apply()
             refresh(context)
         }
@@ -69,7 +80,8 @@ class NotiHubWidgetProvider : AppWidgetProvider() {
                 if (raw != null) {
                     val json = JSONObject(raw)
                     count = json.optInt("count", 0)
-                    val items = json.optJSONArray("items")
+                    val items =
+                        if (json.optBoolean("showItems", false)) json.optJSONArray("items") else null
                     if (items != null) {
                         for (i in 0 until minOf(items.length(), MAX_ITEMS)) {
                             val item = items.optJSONObject(i) ?: continue

@@ -1,6 +1,11 @@
 import 'dart:convert' show jsonDecode;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:notihub/providers/notification_provider.dart'
+    show NotificationProvider;
+import 'package:notihub/services/notification_store.dart'
+    show NotificationStore;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:notihub/models/notification_model.dart' show AppNotification;
 import 'package:notihub/services/home_widget_sync.dart' show HomeWidgetSync;
 import 'package:notihub/utils/widget_summary.dart' show WidgetSummary;
@@ -29,6 +34,7 @@ void main() {
       expect(s.items, isEmpty);
       expect(s.encode(), isNot(contains('OTP')));
       expect(s.encode(), isNot(contains('Bank')));
+      expect(jsonDecode(s.encode())['showItems'], false);
     });
 
     test('opt-in lists latest items, newest first, capped at 3', () {
@@ -70,6 +76,7 @@ void main() {
       final s = WidgetSummary.from([n('1', 1)], showItems: true);
       final j = jsonDecode(s.encode()) as Map<String, dynamic>;
       expect(j['count'], 1);
+      expect(j['showItems'], true);
       expect(j['items'], [
         {'app': 'Bank', 'title': 'Your OTP is 1234'},
       ]);
@@ -120,4 +127,33 @@ void main() {
       sync.dispose();
     });
   });
+
+  group('NotificationProvider widget opt-in', () {
+    test('turning it off sends a count-only summary without waiting', () async {
+      SharedPreferences.setMockInitialValues({});
+      final sent = <String>[];
+      final sync = HomeWidgetSync(
+        send: (j) async => sent.add(j),
+        delay: const Duration(hours: 1),
+      );
+      final p = NotificationProvider(
+        store: _Store(),
+        autoInitialize: false,
+        enableSummaryNotificationUpdates: false,
+        widgetSync: sync,
+      );
+      addTearDown(p.dispose);
+
+      await p.setWidgetShowItems(true);
+      expect(sent, isEmpty, reason: 'turning on may wait for the debounce');
+
+      await p.setWidgetShowItems(false);
+      expect(sent, hasLength(1));
+      final j = jsonDecode(sent.single) as Map<String, dynamic>;
+      expect(j['showItems'], false);
+      expect(j['items'], isEmpty);
+    });
+  });
 }
+
+class _Store extends Fake implements NotificationStore {}
