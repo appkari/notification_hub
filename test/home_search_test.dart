@@ -5,6 +5,7 @@ import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/providers/subscription_provider.dart';
 import 'package:notihub/screens/home_screen.dart';
 import 'package:notihub/utils/notification_search.dart';
+import 'package:notihub/widgets/home/app_notification_card.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -103,6 +104,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('No matches'), findsNothing);
       expect(find.text('Invoice'), findsOneWidget);
+    });
+
+    testWidgets('app cards cannot be swiped away while a search is active', (
+      tester,
+    ) async {
+      // Swiping a card clears the whole app, including notifications the
+      // search is hiding, so the gesture is off while filtering.
+      Dismissible cardSwipe() => tester.widget<Dismissible>(
+        find
+            .descendant(
+              of: find.byType(AppNotificationCard).first,
+              matching: find.byType(Dismissible),
+            )
+            .first,
+      );
+
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      expect(cardSwipe().direction, DismissDirection.horizontal);
+
+      await tester.enterText(find.byType(TextField), 'invoice');
+      await tester.pumpAndSettle();
+      expect(cardSwipe().direction, DismissDirection.none);
+
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+      expect(cardSwipe().direction, DismissDirection.horizontal);
     });
   });
 }
