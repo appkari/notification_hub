@@ -497,6 +497,7 @@ class NotificationProvider with ChangeNotifier {
       return;
     }
 
+    final wasSaved = isUpdate && _notifications[existingIdx].saved;
     if (isUpdate) {
       final existing = _notifications[existingIdx];
       // A replayed post older than the stored one must not overwrite it.
@@ -506,10 +507,11 @@ class NotificationProvider with ChangeNotifier {
       }
       // Ongoing notification updated in place (e.g. download/install progress).
       // A replayed post has no icon; keep the one already known.
-      _notifications[existingIdx] =
-          notification.iconData == null
-              ? notification.copyWith(iconData: existing.iconData)
-              : notification;
+      // The incoming post never carries the user's bookmark, so keep it.
+      _notifications[existingIdx] = notification.copyWith(
+        iconData: notification.iconData ?? existing.iconData,
+        saved: existing.saved,
+      );
       if (shouldLog) {
         debugPrint(
           'NotificationProvider: Updated existing notification \\${notification.id} in place.',
@@ -543,7 +545,11 @@ class NotificationProvider with ChangeNotifier {
         _expireSnoozed();
       }
     }
-    await _store.insertNotification(_toDbNotification(notification));
+    await _store.insertNotification(
+      _toDbNotification(
+        wasSaved ? notification.copyWith(saved: true) : notification,
+      ),
+    );
     if (shouldLog) {
       debugPrint(
         'NotificationProvider: Notification \\${notification.id} saved to database.',
