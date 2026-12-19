@@ -1,11 +1,12 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart' show Consumer;
+import 'package:provider/provider.dart' show Consumer, Provider;
 import 'package:notification_listener_service/notification_listener_service.dart'
     show NotificationListenerService;
 import 'package:installed_apps/installed_apps.dart' show InstalledApps;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/notification_provider.dart' show NotificationProvider;
+import '../services/ai_rule_client.dart' show kAiRulesRequirePremium;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
@@ -19,19 +20,56 @@ class SettingsScreen extends StatefulWidget {
   SettingsScreenState createState() => SettingsScreenState();
 }
 
-class SettingsScreenState extends State<SettingsScreen> {
+class SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
+  // Unknown until the first read, so the switch does not flash "off".
+  bool? _hasAccess;
   bool _removeSystemTrayNotification = true; // Default to no removal
   static const _removeSystemTrayKey = 'removeSystemTrayNotification';
+
+  // Cached so a provider rebuild does not restart the reads; refreshed
+  // explicitly after the user changes the underlying data.
+  int _historyDays = 7;
+  // Null until the first read completes.
+  Set<String>? _excludedApps;
+  Set<String> _excludedChannels = {};
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshHistoryDays();
+    _refreshExcludedApps();
+    _refreshExcludedChannels();
+    _refreshAccess();
     _loadSetting();
     _showLockTipIfFirstLaunch();
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// The user changes this in system settings, so look again on return.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshAccess();
+  }
+
+  Future<void> _refreshAccess() async {
+    final granted =
+        await Provider.of<NotificationProvider>(
+          context,
+          listen: false,
+        ).hasNotificationAccess();
+    if (mounted && granted != _hasAccess) setState(() => _hasAccess = granted);
+  }
+
   Future<void> _loadSetting() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       _removeSystemTrayNotification =
           prefs.getBool(_removeSystemTrayKey) ?? true; // Default to false
@@ -52,6 +90,76 @@ class SettingsScreenState extends State<SettingsScreen> {
   Future<int> _loadHistoryDays() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getInt('historyDays') ?? 7;
+  }
+
+  NotificationProvider get _provider =>
+      Provider.of<NotificationProvider>(context, listen: false);
+
+  Future<void> _refreshHistoryDays() async {
+    final days = await _loadHistoryDays();
+    if (mounted) setState(() => _historyDays = days);
+  }
+
+  /// Reads the excluded apps and removes the ones no longer installed.
+  Future<void> _refreshExcludedApps() async {
+    final provider = _provider;
+    final excluded = await provider.getExcludedApps();
+    Set<String> apps;
+    try {
+      apps = await pruneUninstalledApps(
+        excluded,
+        InstalledApps.isAppInstalled,
+        provider.includeApp,
+      );
+    } catch (_) {
+      // A failed install check must not hide the list.
+      apps = excluded;
+    }
+    if (mounted) setState(() => _excludedApps = apps);
+  }
+
+  Future<void> _refreshExcludedChannels() async {
+    final keys = await _provider.getExcludedChannelKeys();
+    if (mounted) setState(() => _excludedChannels = keys);
+  }
+
+  /// Updates the switch at once and puts it back if saving fails.
+  Future<void> _setChannelEnabled(
+    NotificationChannelInfo channel,
+    bool enabled,
+  ) async {
+    final key = channel.storageKey;
+    final provider = _provider;
+    setState(() {
+      _excludedChannels = {..._excludedChannels};
+      enabled ? _excludedChannels.remove(key) : _excludedChannels.add(key);
+    });
+    try {
+      await provider.setChannelEnabled(
+        packageName: channel.packageName,
+        channelId: channel.channelId,
+        enabled: enabled,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _excludedChannels = {..._excludedChannels};
+        enabled ? _excludedChannels.add(key) : _excludedChannels.remove(key);
+      });
+    }
+  }
+
+  Future<void> _changeHistoryDays(int days) async {
+    final previous = _historyDays;
+    setState(() => _historyDays = days);
+    try {
+      await _saveHistoryDays(days);
+      await _provider.loadHistory();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _historyDays = previous);
+      await _saveHistoryDays(previous);
+    }
   }
 
   Future<void> _showLockTipIfFirstLaunch() async {
@@ -171,32 +279,20 @@ class SettingsScreenState extends State<SettingsScreen> {
               ),
 
               _sectionHeading(context, 'Capture'),
-              FutureBuilder<bool>(
-                future: NotificationListenerService.isPermissionGranted(),
-                builder: (context, snapshot) {
-                  final hasPermission = snapshot.data ?? false;
-                  return ListTile(
-                    title: const Text('Notification Access Permission'),
-                    subtitle: Text(
-                      hasPermission
-                          ? 'Granted - App can read notifications'
-                          : 'Required - Tap to enable notification access',
-                    ),
-                    trailing:
-                        hasPermission
-                            ? const Icon(Icons.check_circle_outline)
-                            : Icon(
-                              Icons.error_outline,
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                    onTap: () async {
-                      if (!hasPermission) {
-                        // Open system settings for notification access
-                        await NotificationService().openNotificationSettings();
-                      }
-                    },
-                  );
-                },
+              SwitchListTile(
+                title: const Text('Notification access'),
+                subtitle: Text(
+                  (_hasAccess ?? false)
+                      ? 'On - Notification Hub can read notifications. Switch '
+                          'off in system settings to stop.'
+                      : 'Off - switch on, then allow Notification Hub in the '
+                          'system list.',
+                ),
+                value: _hasAccess ?? false,
+                // Android grants and removes this only in its own settings
+                // screen, so either direction opens it and the switch follows
+                // the real state when the user comes back.
+                onChanged: (_) => provider.openNotificationSettings(),
               ),
               Consumer<NotificationProvider>(
                 builder: (context, provider, _) {
@@ -283,11 +379,9 @@ class SettingsScreenState extends State<SettingsScreen> {
                   'This prevents the system from killing the app in the background.',
                 ),
               ),
-              FutureBuilder<int>(
-                future: _loadHistoryDays(),
-                builder: (context, snapshot) {
-                  int currentDays =
-                      snapshot.data ?? 7; // Default to 7 if no data
+              Builder(
+                builder: (context) {
+                  final currentDays = _historyDays;
                   return ListTile(
                     // Wrap in ListTile for consistent padding/style
                     title: const Text('Keep History For'),
@@ -301,13 +395,8 @@ class SettingsScreenState extends State<SettingsScreen> {
                         DropdownMenuItem(value: 30, child: Text('30 Days')),
                         DropdownMenuItem(value: 0, child: Text('Forever')),
                       ],
-                      onChanged: (int? newValue) async {
-                        if (newValue != null) {
-                          await _saveHistoryDays(newValue);
-                          // Optionally notify provider to reload history with new setting
-                          provider
-                              .loadHistory(); // Assuming loadHistory handles the setting
-                        }
+                      onChanged: (int? newValue) {
+                        if (newValue != null) _changeHistoryDays(newValue);
                       },
                     ),
                   );
@@ -356,12 +445,25 @@ class SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
 
+              _sectionHeading(context, 'Insights'),
+              ListTile(
+                leading: const Icon(Icons.bar_chart),
+                title: const Text('Dashboard'),
+                subtitle: const Text('See when notifications arrive'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pushNamed(context, '/dashboard'),
+              ),
+
               _sectionHeading(context, 'Apps and channels'),
               ListTile(
                 title: const Text('Manage Apps'),
                 subtitle: const Text('Select which apps to track'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.pushNamed(context, '/apps'),
+                onTap:
+                    () => Navigator.pushNamed(
+                      context,
+                      '/apps',
+                    ).then((_) => _refreshExcludedApps()),
               ),
               ListTile(
                 title: const Text('Rules'),
@@ -369,18 +471,19 @@ class SettingsScreenState extends State<SettingsScreen> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/rules'),
               ),
-              FutureBuilder<Set<String>>(
-                future: provider.getExcludedApps().then(
-                  (excluded) => pruneUninstalledApps(
-                    excluded,
-                    InstalledApps.isAppInstalled,
-                    provider.includeApp,
-                  ),
+              // Hidden while the premium gate is off, so no purchase is offered
+              // for a feature that is free.
+              if (kAiRulesRequirePremium)
+                ListTile(
+                  title: const Text('Premium'),
+                  subtitle: const Text('Subscription and AI rules'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.pushNamed(context, '/subscription'),
                 ),
-                builder: (context, snapshot) {
-                  if (!snapshot.hasData) return const SizedBox.shrink();
-
-                  final excludedApps = snapshot.data!;
+              Builder(
+                builder: (context) {
+                  final excludedApps = _excludedApps;
+                  if (excludedApps == null) return const SizedBox.shrink();
 
                   if (excludedApps.isEmpty) {
                     return ListTile(
@@ -415,7 +518,25 @@ class SettingsScreenState extends State<SettingsScreen> {
                               ),
                             ),
                             onDismissed: (direction) async {
-                              await provider.includeApp(packageName);
+                              // Remove synchronously: a dismissed row must
+                              // leave the tree in the same frame.
+                              setState(() {
+                                _excludedApps = {...?_excludedApps}
+                                  ..remove(packageName);
+                              });
+                              try {
+                                await provider.includeApp(packageName);
+                              } catch (_) {
+                                if (mounted) {
+                                  setState(() {
+                                    _excludedApps = {
+                                      ...?_excludedApps,
+                                      packageName,
+                                    };
+                                  });
+                                }
+                                return;
+                              }
                               if (!context.mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
@@ -431,6 +552,7 @@ class SettingsScreenState extends State<SettingsScreen> {
                               trailing: TextButton(
                                 onPressed: () async {
                                   await provider.includeApp(packageName);
+                                  _refreshExcludedApps();
                                   if (!context.mounted) return;
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
@@ -449,10 +571,9 @@ class SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
 
-              FutureBuilder<Set<String>>(
-                future: provider.getExcludedChannelKeys(),
-                builder: (context, excludedSnapshot) {
-                  final excludedChannels = excludedSnapshot.data ?? <String>{};
+              Builder(
+                builder: (context) {
+                  final excludedChannels = _excludedChannels;
                   final channels = provider.getKnownNotificationChannels();
 
                   if (channels.isEmpty) {
@@ -552,17 +673,11 @@ class SettingsScreenState extends State<SettingsScreen> {
                                                   ),
                                                   onTap: () async {
                                                     Navigator.pop(sheetContext);
-                                                    await provider
-                                                        .setChannelEnabled(
-                                                          packageName:
-                                                              channel
-                                                                  .packageName,
-                                                          channelId:
-                                                              channel.channelId,
-                                                          enabled: false,
-                                                        );
+                                                    await _setChannelEnabled(
+                                                      channel,
+                                                      false,
+                                                    );
                                                     if (!mounted) return;
-                                                    setState(() {});
                                                     messenger.showSnackBar(
                                                       SnackBar(
                                                         content: Text(
@@ -617,15 +732,11 @@ class SettingsScreenState extends State<SettingsScreen> {
                                     },
                                     trailing: Switch(
                                       value: isEnabled,
-                                      onChanged: (value) async {
-                                        await provider.setChannelEnabled(
-                                          packageName: channel.packageName,
-                                          channelId: channel.channelId,
-                                          enabled: value,
-                                        );
-                                        if (!mounted) return;
-                                        setState(() {});
-                                      },
+                                      onChanged:
+                                          (value) => _setChannelEnabled(
+                                            channel,
+                                            value,
+                                          ),
                                     ),
                                   );
                                 }).toList(),

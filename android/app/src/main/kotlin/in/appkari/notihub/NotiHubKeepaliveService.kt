@@ -153,10 +153,16 @@ class NotiHubKeepaliveService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, NotiHubKeepaliveService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            // Android 12+ refuses to start a foreground service from the background
+            // in some cases. That must not crash the app.
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not start the keepalive service: ${e.message}")
             }
         }
 
@@ -281,9 +287,15 @@ class NotiHubKeepaliveService : Service() {
 
     private fun startForegroundWithNotification() {
         ensureChannel()
-        running = true
-        startForeground(NOTIFICATION_ID, buildNotification(this))
-        Log.d(TAG, "Foreground notification posted")
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification(this))
+            running = true
+            Log.d(TAG, "Foreground notification posted")
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not go to the foreground: ${e.message}")
+            running = false
+            stopSelf()
+        }
     }
 
     private fun ensureChannel() {

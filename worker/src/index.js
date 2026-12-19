@@ -9,14 +9,30 @@ async function sha256(s) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// Counts requests per purchase token per day. Skipped when no KV is bound.
-async function overLimit(env, token) {
+// Daily use per caller, kept in KV when it is bound. A use is reserved before
+// the AI call and given back if it fails. KV is eventually consistent, so the
+// limit is still approximate under many parallel requests.
+async function limitKey(env, who) {
+  return `u:${await sha256(who)}:${new Date().toISOString().slice(0, 10)}`;
+}
+
+async function overLimit(env, who) {
   if (!env.RATE) return false;
-  const key = `u:${await sha256(token)}:${new Date().toISOString().slice(0, 10)}`;
-  const used = parseInt((await env.RATE.get(key)) || "0", 10);
-  if (used >= parseInt(env.DAILY_LIMIT || "30", 10)) return true;
-  await env.RATE.put(key, String(used + 1), { expirationTtl: 172800 });
-  return false;
+  const used = parseInt((await env.RATE.get(await limitKey(env, who))) || "0", 10);
+  return used >= parseInt(env.DAILY_LIMIT || "30", 10);
+}
+
+// Adds delta (1 to reserve, -1 to give back). Never throws: a KV problem must
+// not turn a good answer into an error.
+async function countUse(env, who, delta = 1) {
+  if (!env.RATE) return;
+  try {
+    const key = await limitKey(env, who);
+    const used = parseInt((await env.RATE.get(key)) || "0", 10);
+    await env.RATE.put(key, String(Math.max(0, used + delta)), { expirationTtl: 172800 });
+  } catch {
+    // ignore
+  }
 }
 
 export async function handle(request, env, fetchFn = fetch) {
@@ -54,11 +70,22 @@ export async function handle(request, env, fetchFn = fetch) {
     }
     if (!ok) return json({ error: "subscription_required" }, 402);
   }
-  if (await overLimit(env, purchaseToken || "dev")) return json({ error: "daily_limit" }, 429);
+  // With the subscription check on, the verified token identifies the caller.
+  // With it off, a client-chosen token means nothing, so use the address.
+  const who =
+    env.REQUIRE_SUBSCRIPTION !== "false"
+      ? `t:${purchaseToken}`
+      : `ip:${request.headers.get("cf-connecting-ip") || "unknown"}`;
+  if (await overLimit(env, who)) return json({ error: "daily_limit" }, 429);
 
+  // Reserve the use before the slow AI call, so parallel requests cannot all
+  // slip under the limit, and give it back if the call fails.
+  await countUse(env, who, 1);
   try {
-    return json({ rule: await askOpenAI(env, text, cleanApps(body?.apps), fetchFn) });
+    const rule = await askOpenAI(env, text, cleanApps(body?.apps), fetchFn);
+    return json({ rule });
   } catch (e) {
+    await countUse(env, who, -1);
     // Details only while the subscription check is off (testing).
     const detail = env.REQUIRE_SUBSCRIPTION === "false" ? String(e?.message || e).slice(0, 400) : undefined;
     return json({ error: "ai_failed", detail }, 502);

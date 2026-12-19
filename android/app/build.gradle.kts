@@ -55,11 +55,15 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String
-            keyPassword = keystoreProperties["keyPassword"] as String
-            storeFile = keystoreProperties["storeFile"]?.let { file(it) }
-            storePassword = keystoreProperties["storePassword"] as String
+        // Only defined when key.properties exists, so debug builds and CI work on a
+        // fresh checkout. A release build without it fails with a clear message below.
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = keystoreProperties["storeFile"]?.let { file(it) }
+                storePassword = keystoreProperties["storePassword"] as String
+            }
         }
     }
 
@@ -67,7 +71,8 @@ android {
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
+
 
             // Enables code-related app optimization.
             isMinifyEnabled = true
@@ -84,6 +89,9 @@ android {
 
     dependencies{
         coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+        testImplementation("junit:junit:4.13.2")
+        // The real org.json, because the Android stub in unit tests does nothing.
+        testImplementation("org.json:json:20231013")
     }
 }
 
@@ -95,4 +103,18 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+// A release build without key.properties must stop here instead of producing an
+// unsigned file. Debug and development builds do not need it.
+gradle.taskGraph.whenReady {
+    val wantsRelease =
+        allTasks.any {
+            it.project == project && it.name.matches(Regex("(assemble|bundle|package)\\w*Release"))
+        }
+    if (wantsRelease && android.signingConfigs.findByName("release") == null) {
+        throw GradleException(
+            "android/key.properties is missing, so a release build cannot be signed. See RELEASE_GUIDE.md.",
+        )
+    }
 }

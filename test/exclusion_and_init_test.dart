@@ -255,6 +255,9 @@ Widget _buildTestApp({required NotificationProvider provider, Widget? child}) {
 
 /// Minimal provider with controlled exclusion list, bypasses all native calls.
 class _FakeExclusionProvider extends NotificationProvider {
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+
   _FakeExclusionProvider({
     List<AppNotification>? notifications,
     NotificationStore? store,
@@ -325,6 +328,9 @@ class _FakeExclusionProvider extends NotificationProvider {
 
 /// Provider that never completes initialization — simulates slow startup.
 class _SlowInitProvider extends NotificationProvider {
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+
   _SlowInitProvider()
     : super(autoInitialize: false, store: _NoOpNotificationStore());
 
@@ -337,6 +343,9 @@ class _SlowInitProvider extends NotificationProvider {
 
 /// Provider that is "initialized" but has an error set.
 class _ErroredProvider extends NotificationProvider {
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+
   _ErroredProvider()
     : super(autoInitialize: false, store: _NoOpNotificationStore());
 
@@ -358,11 +367,11 @@ class _ThrowingNotificationStore implements NotificationStore {
   @override
   Future<void> clearNotifications() async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -377,7 +386,6 @@ class _ThrowingNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }
 
@@ -391,11 +399,11 @@ class _CountingNotificationStore implements NotificationStore {
   @override
   Future<void> clearNotifications() async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async {
     getAllHistoryCalls++;
@@ -416,7 +424,6 @@ class _CountingNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }
 
@@ -444,11 +451,11 @@ class _NoOpNotificationStore implements NotificationStore {
   @override
   Future<void> clearNotifications() async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -465,6 +472,5 @@ class _NoOpNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }

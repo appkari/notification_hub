@@ -142,3 +142,11 @@ The script bumps `pubspec.yaml` version, commits, creates a tag (`prod@X.Y.Z` or
 ## Project TODO
 
 See [TODO.md](TODO.md) for the feature roadmap, bug tracker, and tech debt backlog.
+
+## Review guidelines
+
+- Use `.agents/skills/pr-review/SKILL.md` for pull request reviews, together with
+  `.agents/skills/review-notification-hub/SKILL.md` for this repository's checks.
+- Settings that change what is captured must reach both the Dart and the Android side.
+- Turn the AI premium gate on in the app and in the Worker together, never one.
+- Schema changes need a migration, a version bump and an upgrade test.

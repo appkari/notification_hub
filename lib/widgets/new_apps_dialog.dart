@@ -31,42 +31,47 @@ class _NewAppsDialogState extends State<_NewAppsDialog> {
   @override
   Widget build(BuildContext context) {
     final count = widget.apps.length;
-    return AlertDialog(
-      title: Text(count == 1 ? 'New app installed' : 'New apps installed'),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Text(
-              'Notification Hub tracks new apps by default. Switch one off to '
-              'stop saving its notifications.',
-            ),
-            const SizedBox(height: 8),
-            for (final app in widget.apps)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(app.name),
-                subtitle: Text(app.packageName),
-                value: !_excluded.contains(app.packageName),
-                onChanged:
-                    (track) => setState(() {
-                      if (track) {
-                        _excluded.remove(app.packageName);
-                      } else {
-                        _excluded.add(app.packageName);
-                      }
-                    }),
+    // Back must not close the dialog with nothing chosen: that would count the
+    // apps as handled and throw away any switches already turned off.
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: Text(count == 1 ? 'New app installed' : 'New apps installed'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const Text(
+                'Notification Hub tracks new apps by default. Switch one off to '
+                'stop saving its notifications.',
               ),
-          ],
+              const SizedBox(height: 8),
+              for (final app in widget.apps)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(app.name),
+                  subtitle: Text(app.packageName),
+                  value: !_excluded.contains(app.packageName),
+                  onChanged:
+                      (track) => setState(() {
+                        if (track) {
+                          _excluded.remove(app.packageName);
+                        } else {
+                          _excluded.add(app.packageName);
+                        }
+                      }),
+                ),
+            ],
+          ),
         ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context, _excluded),
+            child: const Text('Done'),
+          ),
+        ],
       ),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.pop(context, _excluded),
-          child: const Text('Done'),
-        ),
-      ],
     );
   }
 }

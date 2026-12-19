@@ -1,4 +1,4 @@
-import 'dart:async' show StreamSubscription, Timer;
+import 'dart:async' show Completer, StreamSubscription, Timer;
 import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:ui' show AppLifecycleState;
 import 'package:flutter/foundation.dart'
@@ -59,7 +59,26 @@ class NotificationProvider with ChangeNotifier {
   List<AppNotification> _notificationHistory = [];
   int _historyDays = 7;
   bool _isInitialized = false;
+  bool _disposed = false;
   StreamSubscription<AppNotification>? _subscription;
+
+  // Events from the listener run one after another, in arrival order, so a
+  // removal can never overtake the post it belongs to. They wait for the first
+  // load so the load does not overwrite them.
+  Future<void> _eventQueue = Future<void>.value();
+  final Completer<void> _startupGate = Completer<void>();
+
+  /// Wait before the single automatic retry of a failed database read.
+  @visibleForTesting
+  static Duration loadRetryDelay = const Duration(milliseconds: 300);
+
+  /// How long queued events wait for the first load. A seam for tests.
+  static Duration startupGateTimeout = const Duration(seconds: 20);
+
+  /// How long to wait for replayed events before giving up on acknowledging.
+  static Duration replayFlushTimeout = const Duration(seconds: 30);
+  String? _notificationsLoadError;
+  String? _historyLoadError;
 
   // Throttle rapid notifyListeners() calls triggered by frequent updates
   // (e.g. ongoing progress notifications that arrive many times per second).
@@ -89,6 +108,31 @@ class NotificationProvider with ChangeNotifier {
   bool get isLoadingMore => _isLoadingMore;
   bool get hasMoreData => _hasMoreData;
   String? get initError => _initError;
+
+  /// Why the last database read failed (after one automatic retry), or null.
+  String? get loadError => _notificationsLoadError ?? _historyLoadError;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  /// Forgets the snoozes of [items], saving once.
+  void _dropSnoozes(Iterable<AppNotification> items) {
+    var changed = false;
+    for (final n in items) {
+      changed = _snoozedUntil.remove(_snoozeKey(n)) != null || changed;
+    }
+    if (changed) _saveSnoozed();
+  }
+
+  /// Forgets the snooze of [n]. Returns true when there was one.
+  bool _removeSnooze(AppNotification n) {
+    final had = _snoozedUntil.remove(_snoozeKey(n)) != null;
+    if (had) _saveSnoozed();
+    return had;
+  }
 
   String _snoozeKey(AppNotification n) => '${n.packageName}|${n.id}';
 
@@ -144,6 +188,7 @@ class NotificationProvider with ChangeNotifier {
 
   /// Drops finished snoozes and arms a timer for the next one to end.
   void _expireSnoozed() {
+    if (_disposed) return;
     _snoozeTimer?.cancel();
     _snoozeTimer = null;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -162,11 +207,15 @@ class NotificationProvider with ChangeNotifier {
     );
   }
 
-  Future<void> addRule(Rule rule) async {
+  /// Adds a rule. Returns false when the limit is reached (extra rules would be
+  /// dropped from disk on the next start).
+  Future<bool> addRule(Rule rule) async {
+    if (_rules.length >= RuleStore.maxRules) return false;
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     _rules = [StoredRule(id: id, rule: rule), ..._rules];
     await _ruleStore.save(_rules);
     notifyListeners();
+    return true;
   }
 
   Future<void> removeRule(String id) async {
@@ -184,6 +233,7 @@ class NotificationProvider with ChangeNotifier {
   }
 
   void _scheduleNotifyListeners() {
+    if (_disposed) return;
     _hasPendingUiUpdate = true;
     if (_notifyThrottle != null) {
       return;
@@ -201,21 +251,37 @@ class NotificationProvider with ChangeNotifier {
   @visibleForTesting
   Future<void> testInitialize() => _initialize();
 
+  /// Starts again after a failed start. Safe to call more than once.
+  Future<void> retryInitialize() {
+    _initError = null;
+    notifyListeners();
+    return _initialize();
+  }
+
   // Initialize the provider
   Future<void> _initialize() async {
+    if (_disposed) return;
     debugPrint('NotificationProvider: Initializing...');
+    // Subscribe first, so nothing posted while the rest starts is missed.
+    // Events wait in the queue until the first load is done.
+    _startListeningToNotifications();
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_disposed) return;
       _historyDays = prefs.getInt('historyDays') ?? 7;
       await _loadRules();
+      if (_disposed) return;
       await _notificationService.initialize();
+      if (_disposed) return;
       final hasPermission = await _notificationService.isPermissionGranted();
+      if (_disposed) return;
       if (hasPermission) {
         await _notificationService.startListening();
+        if (_disposed) return;
       }
-      await loadNotifications();
+      await _loadNotifications(merge: true);
       await loadHistory();
-      _startListeningToNotifications();
+      if (_disposed) return;
       _setupLifecycleListener();
       _isInitialized = true;
       _initError = null;
@@ -224,50 +290,111 @@ class NotificationProvider with ChangeNotifier {
       );
     } catch (e, stack) {
       debugPrint('NotificationProvider: Initialization failed: $e\n$stack');
+      if (_disposed) return;
       _isInitialized = true; // Unblock the UI so it doesn't spin forever
       _initError = e.toString();
+    } finally {
+      // The first load is done (or failed): events may be processed now.
+      if (!_startupGate.isCompleted) _startupGate.complete();
     }
     notifyListeners();
+    // Replay what the Android side queued while the app was closed, even
+    // after a failed start, so the native side learns that Dart is ready.
+    // This runs after the gate opened, so the UI is not kept waiting.
+    if (!_disposed) await _drainNativeQueue();
+  }
+
+  bool _nativeQueueDrained = false;
+
+  /// Replays notifications queued natively. Needs the subscription made at the
+  /// start of [_initialize]; runs once per provider. Events are acknowledged
+  /// only after the serial queue has processed them, and the drain repeats
+  /// until the native side reports it has caught up.
+  Future<void> _drainNativeQueue() async {
+    if (_nativeQueueDrained || _disposed) return;
+    _nativeQueueDrained = true;
+    try {
+      const maxRounds = 10;
+      for (var round = 0; round < maxRounds && !_disposed; round++) {
+        // The last round makes the native side switch to live events.
+        final drain = await _notificationService.drainPendingEvents(
+          force: round == maxRounds - 1,
+        );
+        final upTo = drain.upToSeq;
+        if (upTo != null) {
+          // The stream delivers in a microtask: let every replayed event reach
+          // the serial queue, then wait until they are stored.
+          await Future<void>.delayed(Duration.zero);
+          var flushed = false;
+          await _serial(() async {
+            flushed = true;
+          }).timeout(replayFlushTimeout, onTimeout: () {});
+          // Without a finished flush the events may be unprocessed: keep them.
+          if (flushed) await _notificationService.ackPendingEvents(upTo);
+        }
+        if (drain.ready) break;
+      }
+    } catch (e, stack) {
+      debugPrint(
+        'NotificationProvider: Draining queued events failed: $e\n$stack',
+      );
+    }
   }
 
   // Make method public
-  Future<void> loadNotifications() async {
+  Future<void> loadNotifications() => _loadNotifications();
+
+  /// With [merge], items already in memory (for example new ones from the
+  /// listener) that are not in the database yet are kept.
+  Future<void> _loadNotifications({bool merge = false}) async {
     debugPrint('NotificationProvider: Loading notifications from database...');
-    try {
-      final dbNotifs = await _store.getAllNotifications();
-      final exclusionSets = await Future.wait<Set<String>>([
-        _notificationService.getExcludedApps(),
-        _notificationService.getExcludedChannelKeys(),
-      ]);
-      final excludedApps = exclusionSets[0];
-      final excludedChannels = exclusionSets[1];
-      _notifications =
-          dbNotifs
-              .map(_fromDbNotification)
-              .where(
-                (n) =>
-                    _isNotificationAllowed(n, excludedApps, excludedChannels),
-              )
-              .toList();
-      _paginationOffset = dbNotifs.length;
-      _notifications.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-      debugPrint(
-        'NotificationProvider: Loaded ${_notifications.length} notifications from database (${dbNotifs.length - _notifications.length} filtered by exclusion).',
-      );
-    } catch (e) {
-      debugPrint('NotificationProvider: Error loading notifications: $e');
-      // Clear and recreate database on error
+    for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        await _store.clearNotifications();
-        _notifications = [];
-        _paginationOffset = 0;
-        debugPrint('NotificationProvider: Database cleared due to error.');
-      } catch (clearError) {
+        final dbNotifs = await _store.getAllNotifications();
+        final exclusionSets = await Future.wait<Set<String>>([
+          _notificationService.getExcludedApps(),
+          _notificationService.getExcludedChannelKeys(),
+        ]);
+        if (_disposed) return;
+        final excludedApps = exclusionSets[0];
+        final excludedChannels = exclusionSets[1];
+        final loaded =
+            dbNotifs
+                .map(_fromDbNotification)
+                .where(
+                  (n) =>
+                      _isNotificationAllowed(n, excludedApps, excludedChannels),
+                )
+                .toList();
+        if (merge) {
+          final loadedKeys = {for (final n in loaded) _snoozeKey(n)};
+          // The in-memory copy of an item is at least as new as the stored one.
+          final inMemory = {for (final n in _notifications) _snoozeKey(n): n};
+          _notifications = [
+            for (final n in loaded) inMemory[_snoozeKey(n)] ?? n,
+            for (final n in _notifications)
+              if (!loadedKeys.contains(_snoozeKey(n))) n,
+          ];
+        } else {
+          _notifications = loaded;
+        }
+        _paginationOffset = dbNotifs.length;
+        _notifications.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+        _notificationsLoadError = null;
         debugPrint(
-          'NotificationProvider: Error clearing database: $clearError',
+          'NotificationProvider: Loaded ${_notifications.length} notifications from database (${dbNotifs.length - _notifications.length} filtered by exclusion).',
         );
-        _notifications = [];
-        _paginationOffset = 0;
+        break;
+      } catch (e) {
+        // A failed read (locked or busy database) must not delete saved data.
+        // Keep what is in memory, try once more, then report the error.
+        debugPrint('NotificationProvider: Error loading notifications: $e');
+        if (attempt == 0) {
+          await Future<void>.delayed(loadRetryDelay);
+          if (_disposed) return;
+        } else {
+          _notificationsLoadError = 'Could not load notifications: $e';
+        }
       }
     }
     _updatePersistentSummaryNotification();
@@ -286,34 +413,47 @@ class NotificationProvider with ChangeNotifier {
         'NotificationProvider: Failed to read historyDays preference, using existing value ($_historyDays): $e',
       );
     }
+    if (_disposed) return;
 
-    try {
-      if (_historyDays > 0) {
-        final cutoff = DateTime.now().subtract(Duration(days: _historyDays));
-        await _store.deleteHistoryOlderThan(cutoff);
-      }
-      // When _historyDays == 0 ("Forever"), skip deletion entirely.
-      _notificationHistory =
-          (await _store.getAllHistory())
-              .map(_fromDbNotificationHistory)
-              .toList()
-            ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
-      debugPrint(
-        'NotificationProvider: Loaded ${_notificationHistory.length} history entries from database.',
-      );
-    } catch (e) {
-      debugPrint('NotificationProvider: Error loading history: $e');
-      // Clear history on error
+    for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        await _store.clearHistory();
-        _notificationHistory = [];
-        debugPrint('NotificationProvider: History cleared due to error.');
-      } catch (clearError) {
-        debugPrint('NotificationProvider: Error clearing history: $clearError');
-        _notificationHistory = [];
+        if (_historyDays > 0) {
+          final cutoff = DateTime.now().subtract(Duration(days: _historyDays));
+          await _store.deleteHistoryOlderThan(cutoff);
+        }
+        // When _historyDays == 0 ("Forever"), skip deletion entirely.
+        final rows = await _store.getAllHistory();
+        if (_disposed) return;
+        // Newest archived first: the order they were deleted in.
+        rows.sort(
+          (a, b) => (b.archivedAt ?? b.timestamp).compareTo(
+            a.archivedAt ?? a.timestamp,
+          ),
+        );
+        _notificationHistory = rows.map(_fromDbNotificationHistory).toList();
+        _historyLoadError = null;
+        debugPrint(
+          'NotificationProvider: Loaded ${_notificationHistory.length} history entries from database.',
+        );
+        break;
+      } catch (e) {
+        // Keep the saved history; a failed read must not delete it.
+        debugPrint('NotificationProvider: Error loading history: $e');
+        if (attempt == 0) {
+          await Future<void>.delayed(loadRetryDelay);
+          if (_disposed) return;
+        } else {
+          _historyLoadError = 'Could not load history: $e';
+        }
       }
     }
     notifyListeners();
+  }
+
+  /// Retries both database reads, for the Retry button.
+  Future<void> reloadAll() async {
+    await loadNotifications();
+    await loadHistory();
   }
 
   /// Saves one new or updated notification, after the rules had their say.
@@ -326,10 +466,14 @@ class NotificationProvider with ChangeNotifier {
       (n) =>
           n.id == notification.id && n.packageName == notification.packageName,
     );
+    final isUpdate = existingIdx != -1;
+    // Updates are checked too: the new text may match a rule the old one did
+    // not. With no rules there is nothing to check, which keeps rapid progress
+    // updates cheap.
     final outcome =
-        existingIdx == -1
-            ? evaluateRules(_rules, notification, DateTime.now())
-            : RuleOutcome.none;
+        _rules.isEmpty
+            ? RuleOutcome.none
+            : evaluateRules(_rules, notification, DateTime.now());
     if (outcome.ignore) {
       // A rule says not to keep this one.
       if (shouldLog) {
@@ -337,119 +481,204 @@ class NotificationProvider with ChangeNotifier {
           'NotificationProvider: Notification \\${notification.id} ignored by a rule.',
         );
       }
-    } else if (existingIdx == -1) {
-      // New notification — insert at top
+      if (isUpdate) {
+        // The stored version must not stay once the new text is ignored.
+        _notifications.removeWhere(
+          (n) =>
+              n.id == notification.id &&
+              n.packageName == notification.packageName,
+        );
+        _removeSnooze(notification);
+        await _store.deleteNotification(
+          notification.packageName,
+          notification.id,
+        );
+      }
+      return;
+    }
+
+    if (isUpdate) {
+      final existing = _notifications[existingIdx];
+      // A replayed post older than the stored one must not overwrite it.
+      if (notification.fromQueue &&
+          notification.timestamp.isBefore(existing.timestamp)) {
+        return;
+      }
+      // Ongoing notification updated in place (e.g. download/install progress).
+      // A replayed post has no icon; keep the one already known.
+      _notifications[existingIdx] =
+          notification.iconData == null
+              ? notification.copyWith(iconData: existing.iconData)
+              : notification;
+      if (shouldLog) {
+        debugPrint(
+          'NotificationProvider: Updated existing notification \\${notification.id} in place.',
+        );
+      }
+    } else {
+      // New notification - insert at top
       _notifications.insert(0, notification);
-      final snooze = outcome.snoozeMinutes;
-      if (snooze != null) {
-        _snoozedUntil[_snoozeKey(notification)] =
+      if (shouldLog) {
+        debugPrint(
+          'NotificationProvider: Inserting new notification \\${notification.id} into database...',
+        );
+      }
+    }
+
+    final snooze = outcome.snoozeMinutes;
+    if (snooze == null) {
+      // An older snooze for the same app and id must not hide this one.
+      _removeSnooze(notification);
+    } else {
+      final key = _snoozeKey(notification);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final running = _snoozedUntil[key];
+      // A running snooze is not pushed back by each update of the same item.
+      if (!isUpdate || running == null || running <= now) {
+        _snoozedUntil[key] =
             DateTime.now()
                 .add(Duration(minutes: snooze))
                 .millisecondsSinceEpoch;
         _saveSnoozed();
         _expireSnoozed();
       }
-      if (shouldLog) {
-        debugPrint(
-          'NotificationProvider: Inserting new notification \\${notification.id} into database...',
-        );
-      }
-      await _store.insertNotification(_toDbNotification(notification));
-      if (shouldLog) {
-        debugPrint(
-          'NotificationProvider: Notification \\${notification.id} inserted into database.',
-        );
-      }
-    } else {
-      // Ongoing notification updated in place (e.g. download/install progress)
-      _notifications[existingIdx] = notification;
-      if (shouldLog) {
-        debugPrint(
-          'NotificationProvider: Updated existing notification \\${notification.id} in place.',
-        );
-      }
-      await _store.insertNotification(_toDbNotification(notification));
+    }
+    await _store.insertNotification(_toDbNotification(notification));
+    if (shouldLog) {
+      debugPrint(
+        'NotificationProvider: Notification \\${notification.id} saved to database.',
+      );
     }
   }
 
   /// Runs the same path as a notification arriving from the listener.
   @visibleForTesting
   Future<void> debugIngest(AppNotification notification) =>
-      _ingestSaved(notification, false);
+      _serial(() => _ingestSaved(notification, false));
 
-  // Start listening to notification stream
+  // Start listening to notification stream. Does nothing when already
+  // subscribed or disposed, so a retry can call it again.
   void _startListeningToNotifications() {
+    if (_disposed || _subscription != null) return;
     debugPrint(
       'NotificationProvider: Starting to listen to notification stream...',
     );
-    _subscription?.cancel();
-    _subscription = _notificationService.notificationsStream.listen((
-      notification,
-    ) async {
-      // Rate limiting for debug logs - only log once per second for the same notification
-      final now = DateTime.now();
-      final shouldLog =
-          _lastLogTime == null ||
-          _lastLoggedNotificationId != notification.id ||
-          now.difference(_lastLogTime!).inSeconds >= 1;
+    _subscription = _notificationService.notificationsStream.listen(
+      _enqueueEvent,
+    );
+  }
 
-      if (shouldLog && notification.title.isNotEmpty) {
-        debugPrint(
-          'Provider received notification: \\${notification.title} from \\${notification.packageName}',
-        );
-        _lastLogTime = now;
-        _lastLoggedNotificationId = notification.id;
-      }
-
-      if (notification.iconData != null) {
-        await _iconCacheService.cacheIcon(
-          notification.packageName,
-          notification.iconData!,
-        );
-      }
-
-      if (notification.isRemoved) {
-        // Match by both id and packageName to avoid cross-app collisions
-        // (sbn.id is an integer that is not unique across apps).
-        final idx = _notifications.indexWhere(
-          (n) =>
-              n.id == notification.id &&
-              n.packageName == notification.packageName,
-        );
-        if (idx != -1) {
-          if (_notificationService.removeIfSourceAppRemoves) {
-            final removedNotif = _notifications[idx].copyWith(isRemoved: true);
-            await addToHistory(removedNotif);
-            await _store.deleteNotification(removedNotif.id);
-            _notifications.removeAt(idx);
-            if (shouldLog) {
-              debugPrint(
-                'NotificationProvider: Notification \\${removedNotif.id} deleted from active database due to source app removal.',
-              );
-            }
-            notifyListeners();
-          } else {
-            if (shouldLog) {
-              debugPrint(
-                'NotificationProvider: Source app removed notification, but setting is off. Keeping in app.',
-              );
-            }
-          }
-        }
-      } else {
-        await _ingestSaved(notification, shouldLog);
-      }
-      if (shouldLog) {
-        debugPrint(
-          'Provider notifications list now has \\${_notifications.length} items',
-        );
-      }
-      _updatePersistentSummaryNotification();
-      // Debounce UI rebuilds so rapid-fire updates (e.g. progress bars) are
-      // coalesced into a single frame instead of causing continuous redraws.
-      _scheduleNotifyListeners();
+  void _enqueueEvent(AppNotification notification) {
+    _serial(() => _handleEvent(notification)).catchError((
+      Object e,
+      StackTrace stack,
+    ) {
+      debugPrint('NotificationProvider: Error handling event: $e\n$stack');
     });
   }
+
+  /// Runs [task] after everything queued before it. The result or error goes to
+  /// the caller; the queue itself never breaks. Tasks must not wait on another
+  /// queued task.
+  Future<T> _serial<T>(Future<T> Function() task) {
+    final done = Completer<T>();
+    _eventQueue = _eventQueue.then((_) async {
+      try {
+        done.complete(await task());
+      } catch (e, stack) {
+        done.completeError(e, stack);
+      }
+    });
+    return done.future;
+  }
+
+  Future<void> _handleEvent(AppNotification notification) async {
+    // A hung start must not stall the queue for ever.
+    await _startupGate.future.timeout(startupGateTimeout, onTimeout: () {});
+    if (_disposed) return;
+    // Rate limiting for debug logs - only log once per second for the same notification
+    final now = DateTime.now();
+    final shouldLog =
+        _lastLogTime == null ||
+        _lastLoggedNotificationId != notification.id ||
+        now.difference(_lastLogTime!).inSeconds >= 1;
+
+    if (shouldLog && notification.title.isNotEmpty) {
+      debugPrint(
+        'Provider received notification: \\${notification.title} from \\${notification.packageName}',
+      );
+      _lastLogTime = now;
+      _lastLoggedNotificationId = notification.id;
+    }
+
+    if (notification.isRemoved) {
+      await _handleRemovalEvent(notification, shouldLog);
+    } else {
+      if (notification.iconData != null) {
+        try {
+          await _iconCacheService.cacheIcon(
+            notification.packageName,
+            notification.iconData!,
+          );
+        } catch (e) {
+          debugPrint('NotificationProvider: Could not cache icon: $e');
+        }
+        if (_disposed) return;
+      }
+      await _ingestSaved(notification, shouldLog);
+    }
+    if (_disposed) return;
+    if (shouldLog) {
+      debugPrint(
+        'Provider notifications list now has \\${_notifications.length} items',
+      );
+    }
+    _updatePersistentSummaryNotification();
+    // Debounce UI rebuilds so rapid-fire updates (e.g. progress bars) are
+    // coalesced into a single frame instead of causing continuous redraws.
+    _scheduleNotifyListeners();
+  }
+
+  Future<void> _handleRemovalEvent(
+    AppNotification notification,
+    bool shouldLog,
+  ) async {
+    // Match by both id and packageName to avoid cross-app collisions
+    // (sbn.id is an integer that is not unique across apps).
+    final idx = _notifications.indexWhere(
+      (n) =>
+          n.id == notification.id && n.packageName == notification.packageName,
+    );
+    if (idx == -1) return;
+    if (!_notificationService.removeIfSourceAppRemoves) {
+      if (shouldLog) {
+        debugPrint(
+          'NotificationProvider: Source app removed notification, but setting is off. Keeping in app.',
+        );
+      }
+      return;
+    }
+    final removedNotif = _notifications[idx].copyWith(isRemoved: true);
+    await addToHistory(removedNotif);
+    await _store.deleteNotification(removedNotif.packageName, removedNotif.id);
+    // Other calls may have changed the list during the awaits above, so
+    // remove by identity, not by the index found earlier.
+    _notifications.removeWhere(
+      (n) =>
+          n.id == removedNotif.id && n.packageName == removedNotif.packageName,
+    );
+    _removeSnooze(removedNotif);
+    if (shouldLog) {
+      debugPrint(
+        'NotificationProvider: Notification \\${removedNotif.id} deleted from active database due to source app removal.',
+      );
+    }
+    notifyListeners();
+  }
+
+  /// Whether Android currently lets this app read notifications.
+  Future<bool> hasNotificationAccess() =>
+      _notificationService.isPermissionGranted();
 
   // Open notification listener settings directly
   Future<void> openNotificationSettings() async {
@@ -483,28 +712,30 @@ class NotificationProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  // Clear all notifications, returns the cleared list for undo
-  Future<List<AppNotification>> clearAllNotifications() async {
-    debugPrint('NotificationProvider: Clearing all notifications...');
-    final cleared = List<AppNotification>.from(_notifications);
+  // Clear all visible notifications, returns the cleared list for undo.
+  // Snoozed (hidden) ones and ones that arrive during the awaits are kept.
+  Future<List<AppNotification>> clearAllNotifications() =>
+      _serial(_clearAllNow);
 
-    // Add all current notifications to history in the database
+  Future<List<AppNotification>> _clearAllNow() async {
+    debugPrint('NotificationProvider: Clearing all notifications...');
+    final cleared = List<AppNotification>.from(_visible);
+    final clearedKeys = {for (final n in cleared) _snoozeKey(n)};
+
+    // Add the snapshot to history in the database
     await _archiveNotifications(cleared);
 
-    // Clear all notifications from the database
-    debugPrint(
-      'NotificationProvider: Clearing all notifications from database...',
-    );
-    await _store.clearNotifications();
-    debugPrint(
-      'NotificationProvider: All notifications cleared from database.',
-    );
+    // Delete only the snapshot rows, never the whole table
+    for (final n in cleared) {
+      await _store.deleteNotification(n.packageName, n.id);
+    }
 
     // Clear all notifications from the system tray
     await _notificationService.clearAllNotifications();
+    if (_disposed) return cleared;
 
-    // Clear all notifications from the in-memory list
-    _notifications = [];
+    // Remove only the snapshot items from the in-memory list
+    _notifications.removeWhere((n) => clearedKeys.contains(_snoozeKey(n)));
     _updatePersistentSummaryNotification();
     notifyListeners();
     return cleared;
@@ -540,8 +771,12 @@ class NotificationProvider with ChangeNotifier {
       await _notificationService.removeNotificationFromSystemTray(
         notification.key,
       );
-      await _store.deleteNotification(notification.id);
+      await _store.deleteNotification(
+        notification.packageName,
+        notification.id,
+      );
     }
+    _dropSnoozes(removed);
 
     _updatePersistentSummaryNotification();
     notifyListeners();
@@ -622,8 +857,12 @@ class NotificationProvider with ChangeNotifier {
       await _notificationService.removeNotificationFromSystemTray(
         notification.key,
       );
-      await _store.deleteNotification(notification.id);
+      await _store.deleteNotification(
+        notification.packageName,
+        notification.id,
+      );
     }
+    _dropSnoozes(appNotifications);
 
     return appNotifications;
   }
@@ -644,18 +883,25 @@ class NotificationProvider with ChangeNotifier {
       await _notificationService.removeNotificationFromSystemTray(
         notification.key,
       );
-      await _store.deleteNotification(notification.id);
+      await _store.deleteNotification(
+        notification.packageName,
+        notification.id,
+      );
     }
 
     _notifications.removeWhere(
       (n) => n.packageName == packageName && n.channelId == channelId,
     );
+    _dropSnoozes(channelNotifications);
     _updatePersistentSummaryNotification();
     notifyListeners();
   }
 
   // Add method to remove a single notification
-  Future<void> removeNotification(String id, {String? packageName}) async {
+  Future<void> removeNotification(String id, {String? packageName}) =>
+      _serial(() => _removeNow(id, packageName));
+
+  Future<void> _removeNow(String id, String? packageName) async {
     debugPrint('NotificationProvider: Removing notification with id: $id...');
     try {
       final index = _notifications.indexWhere(
@@ -679,12 +925,21 @@ class NotificationProvider with ChangeNotifier {
         notification.key,
       );
 
-      // Remove from active notifications
-      _notifications.removeAt(index);
+      // Remove from active notifications (by identity: the list may have changed
+      // during the awaits above, so the earlier index can point at another item).
+      _notifications.removeWhere(
+        (n) =>
+            n.id == notification.id &&
+            n.packageName == notification.packageName,
+      );
+      _removeSnooze(notification);
       debugPrint(
         'NotificationProvider: Deleting notification $id from active database...',
       );
-      await _store.deleteNotification(id);
+      await _store.deleteNotification(
+        notification.packageName,
+        notification.id,
+      );
       debugPrint(
         'NotificationProvider: Notification $id deleted from active database.',
       );
@@ -698,7 +953,8 @@ class NotificationProvider with ChangeNotifier {
   // Get notifications grouped by app with pagination
   Map<String, List<AppNotification>> getNotificationsByApp({
     int page = 0,
-    int pageSize = 20,
+    // The home screens show every saved notification, so the default is all of them.
+    int pageSize = 1 << 30,
   }) {
     final groupedNotifications = <String, List<AppNotification>>{};
     final startIndex = page * pageSize;
@@ -914,7 +1170,10 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Restore a notification from history (undo)
-  Future<void> restoreNotification(AppNotification notification) async {
+  Future<void> restoreNotification(AppNotification notification) =>
+      _serial(() => _restoreOneNow(notification));
+
+  Future<void> _restoreOneNow(AppNotification notification) async {
     debugPrint(
       'NotificationProvider: Restoring notification ${notification.id} from history...',
     );
@@ -934,7 +1193,7 @@ class NotificationProvider with ChangeNotifier {
         channelName: Value(notification.channelName),
       ),
     );
-    await _store.deleteHistory(notification.id);
+    await _store.deleteHistory(notification.packageName, notification.id);
     debugPrint(
       'NotificationProvider: Notification ${notification.id} deleted from history database.',
     );
@@ -946,13 +1205,15 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Restore multiple notifications from history (bulk undo)
-  Future<void> restoreNotifications(List<AppNotification> notifications) async {
+  Future<void> restoreNotifications(List<AppNotification> notifications) =>
+      _serial(() => _restoreManyNow(notifications));
+
+  Future<void> _restoreManyNow(List<AppNotification> notifications) async {
     debugPrint(
       'NotificationProvider: Restoring ${notifications.length} notifications from history...',
     );
     await _store.restoreFromHistory(
       notifications.map(_toDbNotification).toList(),
-      notifications.map((n) => n.id).toList(),
     );
     await loadNotifications();
     await loadHistory();
@@ -1025,6 +1286,7 @@ class NotificationProvider with ChangeNotifier {
       hasContentIntent: Value(notification.hasContentIntent),
       channelId: Value(notification.channelId),
       channelName: Value(notification.channelName),
+      archivedAt: Value(DateTime.now()),
     );
   }
 
@@ -1071,7 +1333,7 @@ class NotificationProvider with ChangeNotifier {
   }
 
   void _updatePersistentSummaryNotification() {
-    if (!_enableSummaryNotificationUpdates) return;
+    if (_disposed || !_enableSummaryNotificationUpdates) return;
     final saved =
         _visible.where((n) => !n.isRemoved).toList()
           ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
@@ -1086,6 +1348,7 @@ class NotificationProvider with ChangeNotifier {
   }
 
   void _setupLifecycleListener() {
+    if (_disposed || _lifecycleListener != null) return;
     _lifecycleListener = AppLifecycleListener(
       onStateChange: _onAppLifecycleStateChange,
     );
@@ -1099,6 +1362,7 @@ class NotificationProvider with ChangeNotifier {
 
   Future<void> _recheckPermissionOnResume() async {
     final hasPermission = await _notificationService.isPermissionGranted();
+    if (_disposed) return;
     if (hasPermission && !_notificationService.isListening) {
       debugPrint(
         'NotificationProvider: Permission granted on resume, starting listener.',
@@ -1116,6 +1380,8 @@ class NotificationProvider with ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    if (!_startupGate.isCompleted) _startupGate.complete();
     _lifecycleListener?.dispose();
     _notifyThrottle?.cancel();
     _snoozeTimer?.cancel();

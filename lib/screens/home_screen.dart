@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart'
         BuildContext,
         Center,
         CircularProgressIndicator,
+        Column,
+        Expanded,
+        MaterialBanner,
         Colors,
         AnimationController,
         SingleTickerProviderStateMixin,
@@ -31,6 +34,8 @@ import 'package:provider/provider.dart' show Consumer, Provider;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/new_apps_service.dart' show NewAppsService;
 import '../widgets/new_apps_dialog.dart' show showNewAppsDialog;
+import '../widgets/notification_access_sheet.dart'
+    show showNotificationAccessSheet;
 import '../theme/gradients.dart' show AuroraBackground, GradientText;
 import '../widgets/empty_state.dart' show EmptyState;
 import 'notification_history_screen.dart' show NotificationHistoryScreen;
@@ -61,7 +66,26 @@ class _HomeScreenState extends State<HomeScreen>
       vsync: this,
       duration: const Duration(milliseconds: 620),
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) => _askAboutNewApps());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _askOnOpen());
+  }
+
+  Future<void> _askOnOpen() async {
+    final openedSystemScreen = await _askForNotificationAccess();
+    // The system screen is in front now, so the new-app question waits for the
+    // next open instead of appearing behind it.
+    if (!mounted || openedSystemScreen) return;
+    await _askAboutNewApps();
+  }
+
+  /// A new install or a reinstall starts without notification access, so ask
+  /// for it once each time the app opens until it is granted.
+  /// Returns true when the system settings screen was opened.
+  Future<bool> _askForNotificationAccess() async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    if (await provider.hasNotificationAccess() || !mounted) return false;
+    final allow = await showNotificationAccessSheet(context);
+    if (allow) await provider.openNotificationSettings();
+    return allow;
   }
 
   /// Offers to exclude apps installed since the last visit. Tracking is the
@@ -85,7 +109,23 @@ class _HomeScreenState extends State<HomeScreen>
     super.dispose();
   }
 
+  /// True while a clear-all is running, so a second tap cannot start another.
+  bool _clearing = false;
+
   Future<void> _confirmClearAllNotifications(
+    BuildContext context,
+    NotificationProvider provider,
+  ) async {
+    if (_clearing) return;
+    _clearing = true;
+    try {
+      await _confirmAndClear(context, provider);
+    } finally {
+      _clearing = false;
+    }
+  }
+
+  Future<void> _confirmAndClear(
     BuildContext context,
     NotificationProvider provider,
   ) async {
@@ -183,6 +223,10 @@ class _HomeScreenState extends State<HomeScreen>
                     icon: Icons.error_outline,
                     title: 'Could not start',
                     message: provider.initError!,
+                    action: TextButton(
+                      onPressed: provider.retryInitialize,
+                      child: const Text('Retry'),
+                    ),
                   ),
                 );
               }
@@ -191,7 +235,7 @@ class _HomeScreenState extends State<HomeScreen>
                 return const PermissionRequestWidget();
               }
 
-              return Stack(
+              final list = Stack(
                 children: [
                   NotificationListView(sweep: _sweep),
                   if (showClearAllButton)
@@ -200,6 +244,23 @@ class _HomeScreenState extends State<HomeScreen>
                           () =>
                               _confirmClearAllNotifications(context, provider),
                     ),
+                ],
+              );
+              final loadError = provider.loadError;
+              if (loadError == null) return list;
+              return Column(
+                children: [
+                  MaterialBanner(
+                    content: Text(loadError),
+                    leading: const Icon(Icons.error_outline),
+                    actions: [
+                      TextButton(
+                        onPressed: provider.reloadAll,
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                  Expanded(child: list),
                 ],
               );
             }(),
