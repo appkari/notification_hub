@@ -27,6 +27,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         NotiHubNotificationService.channel = channel
+        // Dart is not listening yet; events queue until it calls drainPendingEvents.
+        NotiHubNotificationService.dartReady = false
 
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -103,8 +105,23 @@ class MainActivity : FlutterActivity() {
                     NotiHubKeepaliveService.updateSummary(this, count, packages)
                     result.success(true)
                 }
+                "drainPendingEvents" -> {
+                    // Read, clear and mark ready in one step on the main thread, so
+                    // no event can be queued or sent in between.
+                    try {
+                        val queue = NotiHubNotificationService.pendingQueue(this)
+                        val events = queue.readAll()
+                        queue.clear()
+                        NotiHubNotificationService.dartReady = true
+                        result.success(events)
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Could not read queued events: ${e.message}")
+                        result.error("DRAIN_ERROR", e.message, null)
+                    }
+                }
                 "stopListening" -> {
                     NotiHubNotificationService.isListening = false
+                    NotiHubNotificationService.pendingQueue(this).clear()
                     NotiHubKeepaliveService.setListeningEnabled(this, false)
                     NotiHubKeepaliveService.stop(this)
                     result.success(true)
@@ -219,6 +236,13 @@ class MainActivity : FlutterActivity() {
 
     private fun isNotificationServiceEnabled(): Boolean {
         return ListenerAccess.isEnabled(this)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        NotiHubNotificationService.channel?.setMethodCallHandler(null)
+        NotiHubNotificationService.channel = null
+        NotiHubNotificationService.dartReady = false
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
