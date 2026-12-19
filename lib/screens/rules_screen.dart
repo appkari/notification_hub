@@ -231,9 +231,15 @@ class _RulesScreenState extends State<RulesScreen> {
                       title: Text(stored.rule.name),
                       subtitle: Text(describeRule(stored.rule)),
                       onTap: () => _openEditor(existing: stored),
-                      trailing: Switch(
-                        value: stored.enabled,
-                        onChanged: (v) => provider.setRuleEnabled(stored.id, v),
+                      trailing: Semantics(
+                        label:
+                            '${stored.rule.name}, '
+                            '${stored.enabled ? 'on' : 'off'}',
+                        child: Switch(
+                          value: stored.enabled,
+                          onChanged:
+                              (v) => provider.setRuleEnabled(stored.id, v),
+                        ),
                       ),
                     ),
                   ),

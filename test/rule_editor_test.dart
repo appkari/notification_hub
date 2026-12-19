@@ -263,6 +263,62 @@ void main() {
     });
   });
 
+  group('provider rule queue', () {
+    test('addRule then immediate removeRule keeps the removal', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await p.addRule(simple('a'));
+      final id = p.rules.single.id;
+      final add = p.addRule(simple('b'));
+      final remove = p.removeRule(id);
+      await Future.wait([add, remove]);
+      expect(p.rules.map((r) => r.rule.name), ['b']);
+      final reloaded = await RuleStore().load();
+      expect(reloaded.map((r) => r.rule.name), ['b']);
+    });
+
+    test('two concurrent addRule at 49 rules end at 50', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      for (var i = 0; i < RuleStore.maxRules - 1; i++) {
+        await p.addRule(simple('r$i'));
+      }
+      final results = await Future.wait([
+        p.addRule(simple('x')),
+        p.addRule(simple('y')),
+      ]);
+      expect(results.where((r) => r), hasLength(1));
+      expect(p.rules, hasLength(RuleStore.maxRules));
+      expect(await RuleStore().load(), hasLength(RuleStore.maxRules));
+    });
+
+    test('a toggle during updateRule is preserved', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await p.addRule(simple('a'));
+      final id = p.rules.single.id;
+      final update = p.updateRule(id, simple('renamed'));
+      final toggle = p.setRuleEnabled(id, false);
+      await Future.wait([update, toggle]);
+      expect(p.rules.single.rule.name, 'renamed');
+      expect(p.rules.single.enabled, isFalse);
+    });
+
+    test('a failed save leaves memory unchanged and the queue works', () async {
+      final store = _FlakyRuleStore();
+      final p = newProvider(ruleStore: store);
+      addTearDown(p.dispose);
+      await p.addRule(simple('a'));
+      store.failing = true;
+      await expectLater(p.addRule(simple('b')), throwsStateError);
+      await expectLater(p.removeRule(p.rules.single.id), throwsStateError);
+      expect(p.rules.map((r) => r.rule.name), ['a']);
+      store.failing = false;
+      expect(await p.addRule(simple('c')), isTrue);
+      expect(p.rules.map((r) => r.rule.name), ['c', 'a']);
+    });
+  });
+
   group('RuleEditorScreen', () {
     // The form is a lazy list, so use a tall screen to build every field.
     void tall(WidgetTester tester) {
@@ -492,6 +548,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(RuleEditorScreen), findsNothing);
     expect(p.rules.single.enabled, isFalse);
+    expect(find.bySemanticsLabel('Existing, off'), findsOneWidget);
 
     await tester.tap(find.text('Existing'));
     await tester.pumpAndSettle();
