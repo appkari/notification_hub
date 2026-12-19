@@ -63,7 +63,7 @@ export async function askOpenAI(env, text, apps, fetchFn = fetch) {
       response_format: { type: "json_schema", json_schema: { name: "rule", strict: true, schema: RULE_SCHEMA } },
     }),
   });
-  if (!res.ok) throw new Error(`openai_${res.status}`);
+  if (!res.ok) throw new Error(`openai_${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = await res.json();
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== "string") throw new Error("openai_empty");

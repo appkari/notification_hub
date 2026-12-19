@@ -47,8 +47,10 @@ export async function handle(request, env, fetchFn = fetch) {
 
   try {
     return json({ rule: await askOpenAI(env, text, cleanApps(body?.apps), fetchFn) });
-  } catch {
-    return json({ error: "ai_failed" }, 502);
+  } catch (e) {
+    // Details only while the subscription check is off (testing).
+    const detail = env.REQUIRE_SUBSCRIPTION === "false" ? String(e?.message || e).slice(0, 400) : undefined;
+    return json({ error: "ai_failed", detail }, 502);
   }
 }
 
