@@ -907,7 +907,11 @@ class NotificationProvider with ChangeNotifier {
   Future<void> removeNotification(String id, {String? packageName}) =>
       _serial(() => _removeNow(id, packageName));
 
-  Future<void> _removeNow(String id, String? packageName) async {
+  Future<void> _removeNow(
+    String id,
+    String? packageName, {
+    bool batch = false,
+  }) async {
     debugPrint('NotificationProvider: Removing notification with id: $id...');
     try {
       final index = _notifications.indexWhere(
@@ -949,12 +953,39 @@ class NotificationProvider with ChangeNotifier {
       debugPrint(
         'NotificationProvider: Notification $id deleted from active database.',
       );
-      _updatePersistentSummaryNotification();
-      notifyListeners();
+      if (!batch) {
+        _updatePersistentSummaryNotification();
+        notifyListeners();
+      }
     } catch (e) {
       debugPrint('NotificationProvider: Error removing notification $id: $e');
     }
   }
+
+  /// Dismisses the notifications with these package + id pairs, the same way
+  /// as swiping one away (history, tray, database, snooze). Returns those that
+  /// were removed, for undo; unknown or already removed ones are skipped.
+  Future<List<AppNotification>> dismissMany(List<(String, String)> refs) =>
+      _serial(() async {
+        final wanted = refs.toSet();
+        final targets = _notifications.where(
+          (n) => wanted.contains((n.packageName, n.id)),
+        );
+        final removed = <AppNotification>[];
+        for (final n in targets.toList()) {
+          await _removeNow(n.id, n.packageName, batch: true);
+          final gone =
+              !_notifications.any(
+                (m) => m.id == n.id && m.packageName == n.packageName,
+              );
+          if (gone) removed.add(n);
+        }
+        if (removed.isNotEmpty && !_disposed) {
+          _updatePersistentSummaryNotification();
+          notifyListeners();
+        }
+        return removed;
+      });
 
   // Get notifications grouped by app with pagination
   Map<String, List<AppNotification>> getNotificationsByApp({
@@ -1266,6 +1297,33 @@ class NotificationProvider with ChangeNotifier {
     _notificationHistory = _notificationHistory.map(mark).toList();
     notifyListeners();
   }
+
+  /// Saves or unsaves all notifications with these package + id pairs, wherever
+  /// they live (active list or history). Returns how many were changed.
+  Future<int> setSavedMany(List<(String, String)> refs, bool saved) => _serial(
+    () async {
+      final wanted = refs.toSet();
+      bool matches(AppNotification n) => wanted.contains((n.packageName, n.id));
+      final done = <(String, String)>{};
+      for (final n in [..._notifications, ..._notificationHistory]) {
+        final ref = (n.packageName, n.id);
+        if (!matches(n) || n.saved == saved || done.contains(ref)) continue;
+        try {
+          await _store.setSaved(n.packageName, n.id, saved);
+          done.add(ref);
+        } catch (e) {
+          debugPrint('NotificationProvider: Failed to save ${n.id}: $e');
+        }
+      }
+      if (done.isEmpty) return 0;
+      AppNotification mark(AppNotification n) =>
+          done.contains((n.packageName, n.id)) ? n.copyWith(saved: saved) : n;
+      _notifications = _notifications.map(mark).toList();
+      _notificationHistory = _notificationHistory.map(mark).toList();
+      notifyListeners();
+      return done.length;
+    },
+  );
 
   // Helper to convert DB row to AppNotification
   AppNotification _fromDbNotification(Notification n) => AppNotification(

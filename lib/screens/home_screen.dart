@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart'
         AppBar,
         BuildContext,
         Center,
+        GlobalKey,
         CircularProgressIndicator,
         Column,
         Expanded,
@@ -13,6 +14,8 @@ import 'package:material_ui/material_ui.dart'
         SingleTickerProviderStateMixin,
         Icon,
         IconButton,
+        ListenableBuilder,
+        PopScope,
         Icons,
         MaterialPageRoute,
         Navigator,
@@ -31,7 +34,11 @@ import 'package:material_ui/material_ui.dart'
         showDialog;
 import 'package:provider/provider.dart' show Consumer, Provider;
 
+import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
+import '../services/share_service.dart' show ShareService;
+import 'notification_detail_screen.dart' show NotificationDetailScreen;
+import '../utils/notification_selection.dart' show NotificationSelection;
 import '../services/new_apps_service.dart' show NewAppsService;
 import '../widgets/new_apps_dialog.dart' show showNewAppsDialog;
 import '../widgets/notification_access_sheet.dart'
@@ -105,8 +112,132 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _selection.dispose();
     _sweep.dispose();
     super.dispose();
+  }
+
+  final _selection = NotificationSelection();
+  final _list = GlobalKey<NotificationListViewState>();
+
+  /// Notifications currently selected, looked up in the live list.
+  List<AppNotification> _selectedNow(NotificationProvider provider) =>
+      _selection.resolve(
+        provider.getNotificationsByApp().values.expand((e) => e),
+      );
+
+  void _selectAll() {
+    final items = _list.currentState?.visibleNotifications();
+    if (items != null) _selection.selectAll(items);
+  }
+
+  Future<void> _saveSelected(NotificationProvider provider) async {
+    final items = _selectedNow(provider);
+    if (items.isEmpty) return;
+    final save = !NotificationSelection.allSaved(items);
+    final refs = [for (final n in items) (n.packageName, n.id)];
+    final messenger = ScaffoldMessenger.of(context);
+    _selection.clear();
+    final count = await provider.setSavedMany(refs, save);
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            '$count notification${count == 1 ? '' : 's'} '
+            '${save ? 'saved' : 'unsaved'}',
+          ),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+  }
+
+  Future<void> _shareSelected(NotificationProvider provider) async {
+    final items = _selectedNow(provider);
+    if (items.isEmpty) return;
+    _selection.clear();
+    await ShareService.shareMany(items);
+  }
+
+  Future<void> _dismissSelected(NotificationProvider provider) async {
+    final items = _selectedNow(provider);
+    if (items.isEmpty) return;
+    final refs = [for (final n in items) (n.packageName, n.id)];
+    final messenger = ScaffoldMessenger.of(context);
+    _selection.clear();
+    final removed = await provider.dismissMany(refs);
+    if (removed.isEmpty) return;
+    // The snackbar must show even if this screen is gone, or there is no undo.
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            '${removed.length} notification${removed.length == 1 ? '' : 's'} '
+            'dismissed',
+          ),
+          action: SnackBarAction(
+            label: 'UNDO',
+            onPressed: () async {
+              await provider.restoreNotifications(removed);
+            },
+          ),
+          duration: const Duration(seconds: 5),
+        ),
+      );
+  }
+
+  void _openDetails(AppNotification notification) {
+    _selection.clear();
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => NotificationDetailScreen(notification: notification),
+      ),
+    );
+  }
+
+  AppBar _selectionAppBar(NotificationProvider provider) {
+    final items = _selectedNow(provider);
+    final allSaved = NotificationSelection.allSaved(items);
+    return AppBar(
+      leading: IconButton(
+        icon: const Icon(Icons.close),
+        tooltip: 'Close selection',
+        onPressed: _selection.clear,
+      ),
+      title: Text('${_selection.length} selected'),
+      actions: [
+        // Long press no longer opens the detail screen (it starts selecting),
+        // so a single selected row offers it here.
+        if (items.length == 1)
+          IconButton(
+            icon: const Icon(Icons.info_outline),
+            tooltip: 'Details',
+            onPressed: () => _openDetails(items.single),
+          ),
+        IconButton(
+          icon: const Icon(Icons.select_all),
+          tooltip: 'Select all',
+          onPressed: _selectAll,
+        ),
+        IconButton(
+          icon: Icon(allSaved ? Icons.bookmark_remove : Icons.bookmark_add),
+          tooltip: allSaved ? 'Unsave' : 'Save',
+          onPressed: () => _saveSelected(provider),
+        ),
+        IconButton(
+          icon: const Icon(Icons.share),
+          tooltip: 'Share',
+          onPressed: () => _shareSelected(provider),
+        ),
+        IconButton(
+          icon: const Icon(Icons.delete_outline),
+          tooltip: 'Dismiss',
+          onPressed: () => _dismissSelected(provider),
+        ),
+      ],
+    );
   }
 
   /// True while a clear-all is running, so a second tap cannot start another.
@@ -181,90 +312,122 @@ class _HomeScreenState extends State<HomeScreen>
         final showClearAllButton =
             provider.isListening && groupedNotifications.isNotEmpty;
 
-        return AuroraBackground(
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            appBar: AppBar(
-              backgroundColor: Colors.transparent,
-              title: GradientText(
-                'Notification Hub',
-                style: Theme.of(context).appBarTheme.titleTextStyle,
+        // Drop selected rows that disappeared (e.g. removed by their app).
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_selection.isActive) return;
+          _selection.retainOnly(
+            provider.getNotificationsByApp().values.expand((e) => e),
+          );
+        });
+
+        return ListenableBuilder(
+          listenable: _selection,
+          builder:
+              (context, _) => PopScope(
+                canPop: !_selection.isActive,
+                onPopInvokedWithResult: (didPop, _) {
+                  if (!didPop) _selection.clear();
+                },
+                child: AuroraBackground(
+                  child: Scaffold(
+                    backgroundColor: Colors.transparent,
+                    appBar:
+                        _selection.isActive
+                            ? _selectionAppBar(provider)
+                            : AppBar(
+                              backgroundColor: Colors.transparent,
+                              title: GradientText(
+                                'Notification Hub',
+                                style:
+                                    Theme.of(
+                                      context,
+                                    ).appBarTheme.titleTextStyle,
+                              ),
+                              actions: [
+                                IconButton(
+                                  icon: const Icon(Icons.settings_outlined),
+                                  tooltip: 'Settings',
+                                  onPressed: () {
+                                    Navigator.pushNamed(context, '/settings');
+                                  },
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.history),
+                                  tooltip: 'Notification History',
+                                  onPressed: () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder:
+                                            (context) =>
+                                                const NotificationHistoryScreen(),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                    body: () {
+                      if (!provider.isInitialized) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+
+                      if (provider.initError != null) {
+                        return Center(
+                          child: EmptyState(
+                            icon: Icons.error_outline,
+                            title: 'Could not start',
+                            message: provider.initError!,
+                            action: TextButton(
+                              onPressed: provider.retryInitialize,
+                              child: const Text('Retry'),
+                            ),
+                          ),
+                        );
+                      }
+
+                      if (!provider.isListening) {
+                        return const PermissionRequestWidget();
+                      }
+
+                      final list = Stack(
+                        children: [
+                          NotificationListView(
+                            key: _list,
+                            sweep: _sweep,
+                            selection: _selection,
+                          ),
+                          if (showClearAllButton && !_selection.isActive)
+                            DraggableClearButton(
+                              onPressed:
+                                  () => _confirmClearAllNotifications(
+                                    context,
+                                    provider,
+                                  ),
+                            ),
+                        ],
+                      );
+                      final loadError = provider.loadError;
+                      if (loadError == null) return list;
+                      return Column(
+                        children: [
+                          MaterialBanner(
+                            content: Text(loadError),
+                            leading: const Icon(Icons.error_outline),
+                            actions: [
+                              TextButton(
+                                onPressed: provider.reloadAll,
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                          Expanded(child: list),
+                        ],
+                      );
+                    }(),
+                  ),
+                ),
               ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.settings_outlined),
-                  tooltip: 'Settings',
-                  onPressed: () {
-                    Navigator.pushNamed(context, '/settings');
-                  },
-                ),
-                IconButton(
-                  icon: const Icon(Icons.history),
-                  tooltip: 'Notification History',
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const NotificationHistoryScreen(),
-                      ),
-                    );
-                  },
-                ),
-              ],
-            ),
-            body: () {
-              if (!provider.isInitialized) {
-                return const Center(child: CircularProgressIndicator());
-              }
-
-              if (provider.initError != null) {
-                return Center(
-                  child: EmptyState(
-                    icon: Icons.error_outline,
-                    title: 'Could not start',
-                    message: provider.initError!,
-                    action: TextButton(
-                      onPressed: provider.retryInitialize,
-                      child: const Text('Retry'),
-                    ),
-                  ),
-                );
-              }
-
-              if (!provider.isListening) {
-                return const PermissionRequestWidget();
-              }
-
-              final list = Stack(
-                children: [
-                  NotificationListView(sweep: _sweep),
-                  if (showClearAllButton)
-                    DraggableClearButton(
-                      onPressed:
-                          () =>
-                              _confirmClearAllNotifications(context, provider),
-                    ),
-                ],
-              );
-              final loadError = provider.loadError;
-              if (loadError == null) return list;
-              return Column(
-                children: [
-                  MaterialBanner(
-                    content: Text(loadError),
-                    leading: const Icon(Icons.error_outline),
-                    actions: [
-                      TextButton(
-                        onPressed: provider.reloadAll,
-                        child: const Text('Retry'),
-                      ),
-                    ],
-                  ),
-                  Expanded(child: list),
-                ],
-              );
-            }(),
-          ),
         );
       },
     );
