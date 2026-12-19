@@ -863,8 +863,10 @@ class SettingsScreenState extends State<SettingsScreen>
                           content: const SingleChildScrollView(
                             child: Text(
                               'Notification Hub captures your notifications to display them within the app. '
-                              'No notification data is sent outside of your device. All data is stored locally '
-                              'and is automatically cleared after a certain period to save space. '
+                              'They are kept on your device and cleared after the period you choose. '
+                              'Nothing leaves your device unless you export or back up, share a notification, '
+                              'or use the AI rule helper, which sends only the sentence you type and your app '
+                              'names, never notification text. Android cloud backup is turned off for this app.'
                               '\n\nWe do not collect analytics or telemetry data.',
                             ),
                           ),

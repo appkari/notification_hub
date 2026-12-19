@@ -2,5 +2,5 @@
   "name": "notihub-rules-worker",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test test/worker.test.js" }
+  "scripts": { "test": "node --test test/*.test.js" }
 }

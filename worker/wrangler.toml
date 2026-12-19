@@ -7,15 +7,17 @@ OPENAI_MODEL = "gpt-6-luna"
 PLAY_PACKAGE = "in.appkari.notihub"
 PLAY_PRODUCT_ID = "notihub_monthly_premium"
 DAILY_LIMIT = "30"
-# TEMPORARY: off while testing. Set back to "true" before production so only
-# premium subscribers can use the AI.
-REQUIRE_SUBSCRIPTION = "false"
+# On: only premium subscribers can use the AI, /v1/models is closed and error
+# details are not returned. Keep it in step with kAiRulesRequirePremium in
+# lib/services/ai_rule_client.dart. Use "false" only on a test deployment.
+REQUIRE_SUBSCRIPTION = "true"
 
 # Secrets (set in the Cloudflare dashboard or with `wrangler secret put`):
 #   OPENAI_API_KEY
 #   GOOGLE_SERVICE_ACCOUNT_JSON   (service account with Play subscriptions read access)
 #
-# Optional daily-limit counter: create a KV namespace and bind it as RATE.
+# Daily-limit counter. Without the RATE binding there is NO limit, so create a
+# KV namespace and bind it before deploying (wrangler kv namespace create RATE).
 # [[kv_namespaces]]
 # binding = "RATE"
 # id = "<namespace id>"

@@ -8,9 +8,9 @@ const String kRulesApiUrl =
     'https://notihub-rules.sudhansh-42c.workers.dev/v1/rules';
 
 /// While true the app asks only premium subscribers. Keep it in step with
-/// REQUIRE_SUBSCRIPTION on the Worker: both are off while testing and both must
-/// be turned on before production.
-const bool kAiRulesRequirePremium = false;
+/// REQUIRE_SUBSCRIPTION on the Worker: both on for release, both off only on a
+/// test deployment.
+const bool kAiRulesRequirePremium = true;
 
 class AiRuleException implements Exception {
   final String code;

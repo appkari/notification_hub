@@ -9,6 +9,6 @@ returns `{ "rule": { ... } }` in the format of `lib/models/rule_model.dart`.
 - Only the sentence and app names are sent. Notification contents never leave the phone.
 - Model name, product id and daily limit are variables in `wrangler.toml`.
 - Secrets: `OPENAI_API_KEY` and `GOOGLE_SERVICE_ACCOUNT_JSON`. Never commit them.
-- Optional daily limit per subscriber: bind a KV namespace as `RATE`.
+- Daily limit per subscriber: bind a KV namespace as `RATE`. Without it there is no limit, so bind it before deploying.
 
 Test: `npm test` (Node 20 or later). Deploy: `npx wrangler deploy` from this folder.
