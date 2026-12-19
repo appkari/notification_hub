@@ -962,7 +962,7 @@ class NotificationProvider with ChangeNotifier {
   /// queue) is judged at the time it was posted, never in the future; a live
   /// one at now.
   DateTime _ruleTime(AppNotification n) {
-    final now = DateTime.now();
+    final now = _clock();
     if (!n.fromQueue) return now;
     return n.timestamp.isAfter(now) ? now : n.timestamp;
   }
@@ -1269,6 +1269,8 @@ class NotificationProvider with ChangeNotifier {
   Future<bool> requestPermission() async {
     final permissionGranted = await _notificationService.requestPermission();
     if (permissionGranted) {
+      // Granting access starts capture, so the user's earlier pause is over.
+      await _setUserPaused(false);
       await _notificationService.startListening();
       notifyListeners();
     }
@@ -1705,6 +1707,7 @@ class NotificationProvider with ChangeNotifier {
   }) async {
     debugPrint('NotificationProvider: Sending test notification...');
     try {
+      await _setUserPaused(false);
       await _notificationService.startListening();
       await _notificationService.sendTestNotification(title: title, body: body);
       debugPrint('NotificationProvider: Test notification sent successfully.');
@@ -1851,8 +1854,9 @@ class NotificationProvider with ChangeNotifier {
 
   /// Adds what [contents] holds to this phone, in one queued step so it cannot
   /// interleave with captures. Nothing existing is deleted or overwritten:
-  /// notifications go to history, skipped when the package + id is already
-  /// stored (active or history); a bookmark in the file is kept by switching
+  /// notifications go to history, skipped when the same message (package, id,
+  /// title, body and time) is already stored, active or history; a different
+  /// message under the same package + id is kept under a derived id; a bookmark in the file is kept by switching
   /// `saved` on for the stored copy. Rules are added unless an identical rule
   /// exists or the rule limit is full. Per-app history settings in the file are
   /// added for apps without one here, before anything else is written; local
@@ -1867,17 +1871,19 @@ class NotificationProvider with ChangeNotifier {
     String fingerprint(AppNotification n) =>
         '${n.title}\u0000${n.body}\u0000'
         '${n.timestamp.millisecondsSinceEpoch ~/ 1000}';
+    // An app that reuses an id can leave different rows under one key (one
+    // active, one in history), so every stored content is kept per key.
     final saved = <String, bool>{};
-    final prints = <String, String>{};
+    final prints = <String, Set<String>>{};
     for (final n in await _store.getAllNotifications()) {
       final key = '${n.packageName}|${n.id}';
       saved[key] = n.saved;
-      prints[key] = fingerprint(_fromDbNotification(n));
+      (prints[key] ??= {}).add(fingerprint(_fromDbNotification(n)));
     }
     for (final n in await _store.getAllHistory()) {
       final key = '${n.packageName}|${n.id}';
       saved[key] = (saved[key] ?? false) || n.saved;
-      prints.putIfAbsent(key, () => fingerprint(_fromDbNotificationHistory(n)));
+      (prints[key] ??= {}).add(fingerprint(_fromDbNotificationHistory(n)));
     }
 
     final fresh = <AppNotification>[];
@@ -1895,11 +1901,11 @@ class NotificationProvider with ChangeNotifier {
         final stored = saved[key];
         if (stored == null) {
           saved[key] = n.saved;
-          prints[key] = fingerprint(n);
+          prints[key] = {fingerprint(n)};
           fresh.add(candidate);
           break;
         }
-        if (prints[key] == fingerprint(n)) {
+        if (prints[key]!.contains(fingerprint(n))) {
           alreadyPresent++;
           if (n.saved && !stored) toBookmark.add(candidate);
           break;
