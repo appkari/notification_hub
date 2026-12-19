@@ -65,6 +65,7 @@ class FakeService implements NotificationService {
   Future<void> Function()? onStartListening;
   final queued = <AppNotification>[];
   bool listenerAtDrain = false;
+  void Function()? onAck;
 
   @override
   Stream<AppNotification> get notificationsStream => controller.stream;
@@ -92,7 +93,10 @@ class FakeService implements NotificationService {
   }
 
   @override
-  Future<PendingDrain> drainPendingEvents({DateTime? now}) async {
+  Future<PendingDrain> drainPendingEvents({
+    DateTime? now,
+    bool force = false,
+  }) async {
     calls.add('drainPendingEvents');
     listenerAtDrain = controller.hasListener;
     final count = queued.length;
@@ -106,6 +110,7 @@ class FakeService implements NotificationService {
   @override
   Future<void> ackPendingEvents(int upToSeq) async {
     calls.add('ack $upToSeq');
+    onAck?.call();
   }
 
   @override
@@ -510,7 +515,15 @@ void main() {
   });
 
   group('native queue', () {
-    test('queued events are replayed after the first load and saved', () async {
+    test('replay does not wait for the startup gate timeout and acks '
+        'only after the events are stored', () async {
+      NotificationProvider.startupGateTimeout = const Duration(seconds: 2);
+      addTearDown(
+        () =>
+            NotificationProvider.startupGateTimeout = const Duration(
+              seconds: 20,
+            ),
+      );
       final h = Harness();
       addTearDown(h.provider.dispose);
       h.service.queued.addAll([
@@ -518,17 +531,25 @@ void main() {
         note('2', title: 'second'),
         note('1', isRemoved: true),
       ]);
+      Set<String>? storedAtAck;
+      Set<String>? historyAtAck;
+      h.service.onAck = () {
+        storedAtAck = h.store.active.keys.toSet();
+        historyAtAck = h.store.history.keys.toSet();
+      };
+      final watch = Stopwatch()..start();
       await h.provider.testInitialize();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      watch.stop();
+      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
       expect(h.service.listenerAtDrain, isTrue);
       expect(h.service.queued, isEmpty);
       expect(
         h.service.calls,
         containsAllInOrder(['drainPendingEvents', 'ack 7']),
       );
+      expect(storedAtAck, {'com.a|2'});
+      expect(historyAtAck, {'com.a|1'});
       expect(h.provider.notifications.map((n) => n.title), ['second']);
-      expect(h.store.active.keys, ['com.a|2']);
-      expect(h.store.history.keys, ['com.a|1']);
     });
   });
 
@@ -548,8 +569,19 @@ void main() {
         '1',
         title: 'older',
       ).copyWith(timestamp: DateTime(2025, 12, 31));
+      // A live event with an old clock still wins; only replays are skipped.
       await h.provider.debugIngest(older);
-      expect(h.provider.notifications.single.title, 'replayed');
+      expect(h.provider.notifications.single.title, 'older');
+      await h.provider.debugIngest(
+        AppNotification.fromMap({
+          'id': '1',
+          'packageName': 'com.a',
+          'title': 'stale replay',
+          'timestamp': DateTime(2025, 1, 1).millisecondsSinceEpoch,
+          'fromQueue': true,
+        }),
+      );
+      expect(h.provider.notifications.single.title, 'older');
     });
   });
 

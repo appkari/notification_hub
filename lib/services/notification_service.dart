@@ -164,13 +164,18 @@ class NotificationService {
   /// call [ackPendingEvents] once the replayed events have been processed.
   /// When [PendingDrain.ready] is false, more events were queued meanwhile and
   /// the caller should drain again.
-  Future<PendingDrain> drainPendingEvents({DateTime? now}) async {
+  Future<PendingDrain> drainPendingEvents({
+    DateTime? now,
+    bool force = false,
+  }) async {
     // The native side starts sending live events once it has answered, so the
     // handler must exist by then, even when startListening was not called.
     _notificationChannel.setMethodCallHandler(_handleMethodCall);
     try {
       final Map<dynamic, dynamic>? reply = await _notificationChannel
-          .invokeMethod<Map<dynamic, dynamic>>('drainPendingEvents');
+          .invokeMethod<Map<dynamic, dynamic>>('drainPendingEvents', {
+            'force': force,
+          });
       if (reply == null) return const PendingDrain(ready: true);
       final events = reply['events'];
       final ready = reply['ready'] != false;
@@ -190,8 +195,15 @@ class NotificationService {
             DateTime.fromMillisecondsSinceEpoch(timestamp).isBefore(cutoff)) {
           continue;
         }
+        // Order events by when they were posted, not when they were queued.
+        final postTime = data.remove('postTime');
+        if (postTime is int) data['timestamp'] = postTime;
         count++;
-        await _handleMethodCall(MethodCall(method, data));
+        try {
+          await _handleMethodCall(MethodCall(method, data));
+        } catch (e) {
+          debugPrint('NotificationService: Replayed event failed: $e');
+        }
       }
       return PendingDrain(count: count, upToSeq: upToSeq, ready: ready);
     } on PlatformException catch (e) {

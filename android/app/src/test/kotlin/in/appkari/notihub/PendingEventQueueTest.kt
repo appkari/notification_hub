@@ -82,4 +82,61 @@ class PendingEventQueueTest {
         assertNotNull(q.drainBlocking())
         assertEquals(mark + 1, q.appendCount)
     }
+
+    private fun seqs(events: List<Map<String, Any?>>) = events.map { (it["seq"] as Number).toLong() }
+
+    @Test fun seqContinuesAcrossInstancesOnTheSameFile() {
+        val f = file()
+        val q1 = PendingEventQueue(f)
+        q1.append(event(1), "m"); q1.append(event(2), "m")
+        q1.flush()
+        val q2 = PendingEventQueue(f)
+        q2.append(event(3), "m")
+        val all = seqs(q2.drainBlocking()!!)
+        assertEquals(3, all.size)
+        assertEquals(all.sorted(), all)
+        assertEquals(3, all.toSet().size)
+    }
+
+    @Test fun ackAfterTrimKeepsNewerEvents() {
+        val f = file()
+        val q = PendingEventQueue(f, maxEvents = 4, trimTo = 2)
+        for (i in 1..3) q.append(event(i), "m")
+        val drained = q.drainBlocking()!!
+        for (i in 4..5) q.append(event(i), "m")
+        q.flush()
+        q.acknowledge(seqs(drained).max())
+        q.flush()
+        val text = f.readText()
+        assertTrue(text.contains("t4") && text.contains("t5"))
+        assertFalse(text.contains("t3"))
+    }
+
+    @Test fun unreadableFileIsLeftUntouched() {
+        val f = file()
+        f.mkdirs() // a directory cannot be read as a file
+        val q = PendingEventQueue(f)
+        q.append(event(1), "m")
+        q.acknowledge(Long.MAX_VALUE)
+        q.flush()
+        assertTrue(f.isDirectory)
+        assertEquals(null, q.drainBlocking())
+    }
+
+    @Test fun linesWithoutSeqAreIgnored() {
+        val f = file()
+        f.writeText("{\"title\":\"old\",\"timestamp\":${System.currentTimeMillis()}}\n")
+        val q = PendingEventQueue(f)
+        q.append(event(1), "m")
+        assertEquals(listOf("t1"), titles(q))
+    }
+
+    @Test fun resetDeliveredSendsUnackedEventsAgain() {
+        val q = PendingEventQueue(file())
+        q.append(event(1), "m")
+        assertEquals(1, q.drainBlocking()!!.size)
+        assertEquals(0, q.drainBlocking()!!.size)
+        q.resetDelivered()
+        assertEquals(1, q.drainBlocking()!!.size)
+    }
 }

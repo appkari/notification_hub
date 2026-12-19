@@ -14,6 +14,9 @@ class AppNotification {
   final String? channelId;
   final String? channelName;
 
+  /// True for an event replayed from the Android queue. Not stored.
+  final bool fromQueue;
+
   AppNotification({
     required this.id,
     required this.packageName,
@@ -27,6 +30,7 @@ class AppNotification {
     this.hasContentIntent = false,
     this.channelId,
     this.channelName,
+    this.fromQueue = false,
   });
 
   factory AppNotification.fromMap(Map<String, dynamic> map) {
@@ -45,6 +49,7 @@ class AppNotification {
       hasContentIntent: map['hasContentIntent'] ?? false,
       channelId: map['channelId']?.toString(),
       channelName: map['channelName']?.toString(),
+      fromQueue: map['fromQueue'] == true,
     );
   }
 
@@ -92,6 +97,7 @@ class AppNotification {
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
+      fromQueue: fromQueue,
     );
   }
 }
