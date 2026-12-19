@@ -326,6 +326,12 @@ class NotificationProvider with ChangeNotifier {
       _quiet = QuietHoursConfig.disabled;
       _quietUnreadable = true;
     }
+    // Holds only mean something while a window can exist. With unreadable,
+    // invalid or switched-off settings nothing may stay hidden.
+    if (!_quiet.hasWindow && _heldUntil.isNotEmpty) {
+      _heldUntil.clear();
+      _saveHeld();
+    }
     _expireHeld(notify: false);
   }
 
@@ -2097,10 +2103,10 @@ class NotificationProvider with ChangeNotifier {
   void _updatePersistentSummaryNotification() {
     if (_disposed || !_enableSummaryNotificationUpdates) return;
     _updateHomeWidget();
-    // Held items count here too: the persistent notification must not hide
-    // that something is waiting in the digest.
+    // Held items are left out, like in the home widget: the digest card in
+    // the app is where they show until the window ends.
     final saved =
-        [..._visible, ...heldNotifications].where((n) => !n.isRemoved).toList()
+        _visible.where((n) => !n.isRemoved).toList()
           ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
     final packages = <String>[];
     for (final n in saved) {
