@@ -235,10 +235,14 @@ class NotificationProvider with ChangeNotifier {
   /// Forgets the snoozes of [items], saving once.
   void _dropSnoozes(Iterable<AppNotification> items) {
     var changed = false;
+    var heldChanged = false;
     for (final n in items) {
       changed = _snoozedUntil.remove(_snoozeKey(n)) != null || changed;
+      // A quiet-hours hold on a removed row would only be left behind.
+      heldChanged = _heldUntil.remove(_snoozeKey(n)) != null || heldChanged;
     }
     if (changed) _saveSnoozed();
+    if (heldChanged) _saveHeld();
   }
 
   /// Forgets the snooze of [n]. Returns true when there was one.
@@ -1598,10 +1602,14 @@ class NotificationProvider with ChangeNotifier {
     return appNotifications;
   }
 
+  /// Queued with the other changes, so a post that arrives meanwhile is
+  /// handled before or after it, never in between.
   Future<void> clearChannelNotifications({
     required String packageName,
     required String channelId,
-  }) async {
+  }) => _serial(() => _clearChannelNow(packageName, channelId));
+
+  Future<void> _clearChannelNow(String packageName, String channelId) async {
     final channelNotifications =
         _notifications
             .where(
@@ -2043,7 +2051,12 @@ class NotificationProvider with ChangeNotifier {
       // Same app and id but other content is a different message (e.g. from
       // another phone): keep it under a derived id. The derived id depends
       // only on the row, so importing the same file again finds it.
-      final baseId = '${n.id}~r${n.timestamp.millisecondsSinceEpoch}';
+      final suffix = '~r${n.timestamp.millisecondsSinceEpoch}';
+      // Room for the suffix and a retry counter, so the derived id still
+      // passes the limit a backup file is read with.
+      final room = BackupService.maxIdLength - suffix.length - 8;
+      final baseId =
+          '${n.id.length > room ? n.id.substring(0, room) : n.id}$suffix';
       var candidate = n;
       var attempt = 0;
       while (true) {

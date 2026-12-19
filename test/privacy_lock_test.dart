@@ -4,6 +4,8 @@ import 'package:notihub/models/notification_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/services/privacy_lock_service.dart';
 import 'package:notihub/utils/message_masking.dart';
+import 'package:notihub/utils/notification_selection.dart'
+    show NotificationSelection;
 import 'package:notihub/widgets/home/notification_item_widget.dart';
 import 'package:notihub/widgets/privacy/privacy_lock_gate.dart';
 import 'package:notihub/widgets/privacy/privacy_settings_section.dart';
@@ -11,6 +13,18 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'notification_provider_test.dart' show FakeNotificationProvider;
+
+/// Preferences whose writes all fail.
+class _FailingPrefs implements SharedPreferences {
+  @override
+  Future<bool> setBool(String key, bool value) async => false;
+  @override
+  bool? getBool(String key) => null;
+  @override
+  int? getInt(String key) => null;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class FakeAuth implements LockAuthenticator {
   bool supported = true;
@@ -363,5 +377,51 @@ void main() {
       await t.pump();
       expect(c.hideText, isTrue);
     });
+
+    testWidgets('tap on a masked body while selecting selects, not reveals', (
+      t,
+    ) async {
+      final c = await make(
+        FakeAuth(),
+        Clock(),
+        prefs: {PrivacyController.hideTextKey: true},
+      );
+      final selection = NotificationSelection();
+      final n = note();
+      selection.toggle(
+        AppNotification(
+          id: '9',
+          packageName: 'other.app',
+          appName: 'Other',
+          title: 'Other',
+          body: 'x',
+          timestamp: DateTime(2026, 1, 1, 12),
+        ),
+      );
+      await t.pumpWidget(
+        host(c, NotificationItemWidget(notification: n, selection: selection)),
+      );
+      await t.pump();
+      await t.tap(find.text(kHiddenBodyPlaceholder));
+      await t.pump();
+      expect(find.text('Your OTP is 123456'), findsNothing);
+      expect(selection.contains(n.packageName, n.id), isTrue);
+    });
+
+    test(
+      'turning the lock on fails cleanly when the setting cannot be saved',
+      () async {
+        final c = PrivacyController(
+          authenticator: FakeAuth(),
+          uptime: Clock().call,
+          setSecureWindow: (_) async {},
+          preferences: () async => _FailingPrefs(),
+        );
+        await c.load();
+        final r = await c.setLockEnabled(true);
+        expect(r, LockToggleResult.saveFailed);
+        expect(c.lockEnabled, isFalse);
+      },
+    );
   });
 }

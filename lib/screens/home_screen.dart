@@ -266,7 +266,9 @@ class _HomeScreenState extends State<HomeScreen>
           (dialogContext) => AlertDialog(
             title: const Text('Clear All Notifications'),
             content: const Text(
-              'Are you sure you want to clear all notifications? This action cannot be undone.',
+              'Are you sure you want to clear all notifications? This action '
+              'cannot be undone. Snoozed notifications and those held for '
+              'quiet hours are not cleared.',
             ),
             actions: [
               TextButton(

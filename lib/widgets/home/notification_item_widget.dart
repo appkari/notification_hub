@@ -259,7 +259,8 @@ class NotificationItemWidget extends StatelessWidget {
                           padding: const EdgeInsets.only(top: 2),
                           child: GestureDetector(
                             behavior: HitTestBehavior.opaque,
-                            onTap: masked ? reveal : null,
+                            // Selecting a row must select it, not unmask it.
+                            onTap: masked && !selecting ? reveal : null,
                             child: Text(
                               masked
                                   ? maskMessageBody(notification.body)
