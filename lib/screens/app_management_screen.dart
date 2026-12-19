@@ -10,8 +10,40 @@ import '../services/icon_cache_service.dart' show IconCacheService;
 import '../theme/app_theme.dart';
 import 'dart:convert' show base64Encode;
 
+/// Loads installed apps. [packageNames] limits the result to those packages.
+typedef InstalledAppsLoader =
+    Future<List<AppInfo>> Function({
+      required bool excludeSystemApps,
+      List<String>? packageNames,
+    });
+
+/// Loads the icon of one app, or null when it has none.
+typedef AppIconLoader = Future<Uint8List?> Function(String packageName);
+
+Future<List<AppInfo>> _loadInstalledApps({
+  required bool excludeSystemApps,
+  List<String>? packageNames,
+}) => InstalledApps.getInstalledApps(
+  excludeSystemApps: excludeSystemApps,
+  excludeNonLaunchableApps: false,
+  withIcon: false,
+  detectPlatformType: false,
+  packageNames: packageNames,
+);
+
+Future<Uint8List?> _loadAppIcon(String packageName) async =>
+    (await InstalledApps.getAppInfo(packageName))?.icon;
+
 class AppManagementScreen extends StatefulWidget {
-  const AppManagementScreen({super.key});
+  const AppManagementScreen({
+    super.key,
+    this.appsLoader = _loadInstalledApps,
+    this.iconLoader = _loadAppIcon,
+  });
+
+  /// Replaceable so tests do not need the platform plugin.
+  final InstalledAppsLoader appsLoader;
+  final AppIconLoader iconLoader;
 
   @override
   State<AppManagementScreen> createState() => _AppManagementScreenState();
@@ -26,6 +58,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
   final IconCacheService _iconCacheService = IconCacheService();
   bool _showSystemApps = false;
   Set<String> _excludedApps = {};
+  final Map<String, Future<Uint8List?>> _iconFutures = {};
 
   @override
   void initState() {
@@ -41,15 +74,8 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
     });
 
     try {
-      // Load all installed apps (without icons for speed)
-      // Same arguments as installed_apps 1.x took positionally: the first
-      // (excludeSystemApps) was false and the second (withIcon) was the switch.
-      final apps = await InstalledApps.getInstalledApps(
-        excludeSystemApps: false,
-        excludeNonLaunchableApps: false,
-        withIcon: _showSystemApps,
-        detectPlatformType: false,
-      );
+      // No icons here: they load lazily per visible row.
+      final apps = await widget.appsLoader(excludeSystemApps: !_showSystemApps);
       if (!mounted) return;
 
       final provider = Provider.of<NotificationProvider>(
@@ -58,17 +84,22 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
       );
       final excludedApps = await provider.getExcludedApps();
       if (!mounted) return;
+      // Keep apps the user excluded visible even when they are system apps
+      // hidden by the switch, so they can be included again.
+      final shown = apps.map((a) => a.packageName).toSet();
+      final missing = excludedApps.where((p) => !shown.contains(p)).toList();
+      final extra =
+          missing.isEmpty
+              ? <AppInfo>[]
+              : await widget.appsLoader(
+                excludeSystemApps: false,
+                packageNames: missing,
+              );
+      if (!mounted) return;
       _excludedApps = excludedApps;
       setState(() {
-        _apps = apps;
-        _apps.sort((a, b) {
-          final isAExcluded = excludedApps.contains(a.packageName);
-          final isBExcluded = excludedApps.contains(b.packageName);
-          if (isAExcluded != isBExcluded) {
-            return isAExcluded ? -1 : 1;
-          }
-          return a.name.compareTo(b.name);
-        });
+        _apps = [...apps, ...extra];
+        _sortApps();
         _filterApps();
         _isLoading = false;
       });
@@ -78,6 +109,17 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
         _isLoading = false;
       });
     }
+  }
+
+  void _sortApps() {
+    _apps.sort((a, b) {
+      final isAExcluded = _excludedApps.contains(a.packageName);
+      final isBExcluded = _excludedApps.contains(b.packageName);
+      if (isAExcluded != isBExcluded) {
+        return isAExcluded ? -1 : 1;
+      }
+      return a.name.compareTo(b.name);
+    });
   }
 
   void _filterApps() {
@@ -101,8 +143,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
     final cached = await _iconCacheService.getIcon(packageName);
     if (cached != null) return cached;
     try {
-      final appInfo = await InstalledApps.getAppInfo(packageName);
-      final icon = appInfo?.icon;
+      final icon = await widget.iconLoader(packageName);
       if (icon != null) {
         await _iconCacheService.cacheIcon(packageName, base64Encode(icon));
       }
@@ -185,7 +226,10 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                             !_excludedApps.contains(app.packageName);
                         return ListTile(
                           leading: FutureBuilder<Uint8List?>(
-                            future: _getAppIcon(app.packageName),
+                            future: _iconFutures.putIfAbsent(
+                              app.packageName,
+                              () => _getAppIcon(app.packageName),
+                            ),
                             builder: (context, snapshot) {
                               if (snapshot.connectionState ==
                                       ConnectionState.done &&
@@ -264,8 +308,12 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                                     ),
                                   );
                               }
-                              // Refresh the list to reflect changes
-                              await _loadApps();
+                              if (!mounted) return;
+                              // Re-sort in place: no spinner, scroll kept.
+                              setState(() {
+                                _sortApps();
+                                _filterApps();
+                              });
                             },
                           ),
                         );

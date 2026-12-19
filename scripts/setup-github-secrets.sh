@@ -1,71 +1,77 @@
 #!/bin/bash
-# Setup GitHub Secrets for CI/CD
+# Upload the GitHub Actions secrets the workflows in .github/workflows use.
+#
+# Values are piped to `gh secret set` and never printed.
+#
+# Usage:
+#   PLAY_STORE_SERVICE_ACCOUNT_FILE=/path/to/service-account.json \
+#     scripts/setup-github-secrets.sh [owner/repo]
+#
+# Android signing is not a GitHub secret: Codemagic holds the keystore and
+# key.properties values (see codemagic.yaml).
 
-set -e
+set -euo pipefail
 
-echo "📦 GitHub Secrets Setup for Notification Hub"
-echo "=============================================="
-echo ""
+cd "$(dirname "$0")/.."
 
-# Colors
-GREEN='\033[0;32m'
-BLUE='\033[0;34m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-echo -e "${BLUE}Step 1: Keystore Setup${NC}"
-echo ""
-
-if [ ! -f "android/app/key.jks" ]; then
-    echo -e "${YELLOW}⚠️  Signing keystore not found${NC}"
-    echo "You need to create or provide your signing keystore."
-    echo ""
-    echo "Option A: Create a new keystore (development/testing only)"
-    echo "  keytool -genkey -v -keystore android/app/key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias notification-hub"
-    echo ""
-    echo "Option B: Use existing keystore"
-    echo "  cp /path/to/your/key.jks android/app/key.jks"
-    echo ""
-    read -p "Press enter after placing keystore in android/app/key.jks"
+REPO="${1:-}"
+REPO_ARGS=()
+if [ -n "$REPO" ]; then
+  REPO_ARGS=(--repo "$REPO")
 fi
 
-if [ ! -f "android/key.properties" ]; then
-    echo -e "${YELLOW}⚠️  key.properties not found${NC}"
-    echo "Please create android/key.properties with:"
-    echo ""
-    cat << 'EOF'
-storeFile=app/key.jks
-storePassword=YOUR_PASSWORD
-keyAlias=notification-hub
-keyPassword=YOUR_PASSWORD
-EOF
-    echo ""
-    read -p "Press enter after creating key.properties"
+if ! command -v gh >/dev/null 2>&1; then
+  echo "Error: the GitHub CLI (gh) is required." >&2
+  exit 1
 fi
 
-echo ""
-echo -e "${BLUE}Step 2: Encode Secrets${NC}"
+# Secret names the workflows really reference.
+USED=()
+while IFS= read -r name; do
+  [ -n "$name" ] && [ "$name" != "GITHUB_TOKEN" ] && USED+=("$name")
+done < <(
+  grep -rhoE 'secrets\.[A-Za-z_][A-Za-z0-9_]*' .github/workflows \
+    | sed 's/^secrets\.//' | sort -u || true
+)
+
+if [ "${#USED[@]}" -eq 0 ]; then
+  echo "No secrets referenced in .github/workflows." >&2
+  exit 1
+fi
+
+echo "Secrets used by .github/workflows:"
+printf '  %s\n' "${USED[@]}"
 echo ""
 
-KEYSTORE_B64=$(cat android/app/key.jks | base64 | tr -d '\n')
-PROPERTIES_B64=$(cat android/key.properties | base64 | tr -d '\n')
+# Returns the file that holds the value for a secret name.
+source_file_for() {
+  case "$1" in
+    PLAY_STORE_SERVICE_ACCOUNT) echo "${PLAY_STORE_SERVICE_ACCOUNT_FILE:-}" ;;
+    *) echo "" ;;
+  esac
+}
 
-echo -e "${GREEN}✓ KEYSTORE_PROPERTIES:${NC}"
-echo "$PROPERTIES_B64"
-echo ""
-echo -e "${GREEN}✓ SIGNING_KEYSTORE:${NC}"
-echo "$KEYSTORE_B64"
-echo ""
+# Check every value first so nothing is uploaded when one is missing.
+FAILED=0
+for name in "${USED[@]}"; do
+  file="$(source_file_for "$name")"
+  if [ -z "$file" ]; then
+    echo "Error: no source known for $name. Set it by hand with: gh secret set $name" >&2
+    FAILED=1
+  elif [ ! -s "$file" ]; then
+    echo "Error: value for $name is missing or empty ($file)." >&2
+    FAILED=1
+  fi
+done
+if [ "$FAILED" -ne 0 ]; then
+  exit 1
+fi
 
-echo -e "${BLUE}Step 3: Add to GitHub${NC}"
+for name in "${USED[@]}"; do
+  file="$(source_file_for "$name")"
+  gh secret set "$name" ${REPO_ARGS[@]+"${REPO_ARGS[@]}"} < "$file"
+  echo "Set $name"
+done
+
 echo ""
-echo "Go to: https://github.com/sudhanshu/notification-hub/settings/secrets/actions"
-echo ""
-echo "Add these secrets:"
-echo "  1. KEYSTORE_PROPERTIES = $(echo "$PROPERTIES_B64" | cut -c1-50)..."
-echo "  2. SIGNING_KEYSTORE = $(echo "$KEYSTORE_B64" | cut -c1-50)..."
-echo ""
-echo "For Shorebird releases:"
-echo "  3. FIREBASE_TOKEN = <token from 'shorebird auth:github'>"
-echo ""
-echo -e "${GREEN}✓ Setup complete!${NC}"
+echo "Done."

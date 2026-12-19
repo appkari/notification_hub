@@ -47,6 +47,11 @@ if [ "$ENV" == "prod" ]; then
     echo -e "${BLUE}Merging $SOURCE_BRANCH → main...${NC}"
     git fetch origin
     git checkout main
+    # Bring local main up to origin/main first so the release builds on it.
+    if ! git merge --ff-only origin/main; then
+      echo -e "${RED}Error: local main cannot fast-forward to origin/main. Fix it and retry.${NC}"
+      exit 1
+    fi
     if git merge --ff-only "$SOURCE_BRANCH"; then
       echo -e "${GREEN}✅ Fast-forwarded $SOURCE_BRANCH → main${NC}"
     else
@@ -78,6 +83,13 @@ fi
 
 NEW_BUILD=$((CURRENT_BUILD + 1))
 TAG="$ENV@$VERSION"
+
+# Fail before touching anything if the tag is already taken.
+git fetch -q origin --tags 2>/dev/null || true
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+  echo -e "${RED}Error: tag $TAG already exists. Enter a new version number.${NC}"
+  exit 1
+fi
 
 echo ""
 echo -e "New version : ${GREEN}$VERSION+$NEW_BUILD${NC}"
