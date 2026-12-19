@@ -52,3 +52,12 @@ test("isActive needs an active state and the right product", () => {
   assert.equal(isActive(sub, "q"), false);
   assert.equal(isActive({ ...sub, subscriptionState: "SUBSCRIPTION_STATE_EXPIRED" }, "p"), false);
 });
+
+test("model list is only available in test mode", async () => {
+  const get = () => new Request("https://x.test/v1/models");
+  const list = async () => new Response(JSON.stringify({ data: [{ id: "b" }, { id: "a-luna" }] }));
+  const on = await handle(get(), env, list);
+  assert.deepEqual((await on.json()).models, ["a-luna", "b"]);
+  const off = await handle(get(), { ...env, REQUIRE_SUBSCRIPTION: "true" }, list);
+  assert.equal(off.status, 404);
+});
