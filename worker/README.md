@@ -1,11 +1,11 @@
 # notihub-rules Worker
 
-Turns a sentence into a notification rule for the "AI rules" subscription ($3 per month).
+Turns a sentence into a notification rule for premium subscribers (product `notihub_monthly_premium`).
 
 `POST /v1/rules` with `{ "text": "hide swiggy promos at night", "purchaseToken": "...", "apps": ["Swiggy"] }`
 returns `{ "rule": { ... } }` in the format of `lib/models/rule_model.dart`.
 
-- The Play purchase token is checked with the Play Developer API for product `notihub_ai_monthly`. Without an active subscription the answer is 402.
+- The Play purchase token is checked with the Play Developer API for product `notihub_monthly_premium`. Without an active subscription the answer is 402.
 - Only the sentence and app names are sent. Notification contents never leave the phone.
 - Model name, product id and daily limit are variables in `wrangler.toml`.
 - Secrets: `OPENAI_API_KEY` and `GOOGLE_SERVICE_ACCOUNT_JSON`. Never commit them.

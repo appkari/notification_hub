@@ -5,7 +5,7 @@ compatibility_date = "2026-12-01"
 [vars]
 OPENAI_MODEL = "gpt-6.2-luna-wm"
 PLAY_PACKAGE = "in.appkari.notihub"
-PLAY_PRODUCT_ID = "notihub_ai_monthly"
+PLAY_PRODUCT_ID = "notihub_monthly_premium"
 DAILY_LIMIT = "30"
 # Set to "false" only for local testing. Production must verify the purchase.
 REQUIRE_SUBSCRIPTION = "true"
