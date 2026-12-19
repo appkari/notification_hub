@@ -9,7 +9,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:notihub/database/app_database.dart' as db;
 import 'package:notihub/models/notification_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
+import 'package:notihub/services/privacy_lock_service.dart';
+import 'package:notihub/utils/message_masking.dart';
 import 'package:notihub/widgets/home/notification_bar_view.dart';
+import 'package:notihub/widgets/privacy/privacy_lock_gate.dart';
 import 'package:notihub/services/notification_service.dart';
 import 'package:notihub/services/notification_store.dart';
 
@@ -95,6 +98,7 @@ void main() {
                           'com.quiet',
                           'Quiet title',
                           silent: true,
+                          body: 'Secret code 4242',
                         ),
                         _tray(
                           'loud-key',
@@ -174,6 +178,42 @@ void main() {
       expect(top('Ongoing title'), greaterThan(top('Quiet title')));
       expect(find.text('Quiet title'), findsOneWidget);
       expect(find.textContaining('Importance: Low'), findsWidgets);
+    });
+
+    testWidgets('hides the body when hide message text is on', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        PrivacyController.hideTextKey: true,
+      });
+      final privacy = PrivacyController(
+        authenticator: _NoAuth(),
+        uptime: () => Duration.zero,
+        setSecureWindow: (_) async {},
+      );
+      await privacy.load();
+      mockNative(tester);
+      final provider = _ListeningProvider();
+      addTearDown(provider.dispose);
+      tester.view.physicalSize = const Size(800, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: provider,
+          child: MaterialApp(
+            home: PrivacyScope(
+              controller: privacy,
+              child: const Scaffold(body: NotificationBarView()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Secret code 4242'), findsNothing);
+      expect(find.text(kHiddenBodyPlaceholder), findsOneWidget);
+      await tester.tap(find.text(kHiddenBodyPlaceholder));
+      await tester.pumpAndSettle();
+      expect(find.text('Secret code 4242'), findsOneWidget);
     });
 
     testWidgets('says so when the listener is not connected', (tester) async {
@@ -276,12 +316,13 @@ Map<String, Object?> _tray(
   String title, {
   required bool silent,
   bool canRemove = true,
+  String body = '',
 }) => {
   'key': key,
   'packageName': package,
   'appName': package,
   'title': title,
-  'body': '',
+  'body': body,
   'isSilent': silent,
   'canRemove': canRemove,
   'importance': silent ? 2 : 3,
@@ -338,4 +379,12 @@ class _EmptyStore implements NotificationStore {
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
   ) async {}
+}
+
+class _NoAuth implements LockAuthenticator {
+  @override
+  Future<bool> isSupported() async => true;
+
+  @override
+  Future<bool> authenticate(String reason) async => false;
 }

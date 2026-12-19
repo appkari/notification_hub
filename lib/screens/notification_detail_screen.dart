@@ -8,6 +8,8 @@ import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/share_service.dart' show ShareService;
 import '../theme/app_theme.dart';
+import '../utils/message_masking.dart' show maskMessageBody;
+import '../widgets/privacy/privacy_reveal.dart' show PrivacyReveal;
 import '../widgets/home/otp_copy_chip.dart' show OtpCopyChip;
 import '../widgets/home/smart_chips.dart' show SmartChips;
 
@@ -118,12 +120,39 @@ class NotificationDetailScreen extends StatelessWidget {
             const SizedBox(height: AppSpace.l),
             if (notification.title.isNotEmpty)
               Text(notification.title, style: theme.textTheme.headlineSmall),
-            if (notification.body.isNotEmpty) ...[
-              const SizedBox(height: AppSpace.s),
-              Text(notification.body, style: theme.textTheme.bodyLarge),
-            ],
-            OtpCopyChip(title: notification.title, body: notification.body),
-            SmartChips(title: notification.title, body: notification.body),
+            PrivacyReveal(
+              packageName: notification.packageName,
+              id: notification.id,
+              builder:
+                  (context, masked, reveal) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (notification.body.isNotEmpty) ...[
+                        const SizedBox(height: AppSpace.s),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: masked ? reveal : null,
+                          child: Text(
+                            masked
+                                ? maskMessageBody(notification.body)
+                                : notification.body,
+                            style: theme.textTheme.bodyLarge,
+                          ),
+                        ),
+                      ],
+                      if (!masked) ...[
+                        OtpCopyChip(
+                          title: notification.title,
+                          body: notification.body,
+                        ),
+                        SmartChips(
+                          title: notification.title,
+                          body: notification.body,
+                        ),
+                      ],
+                    ],
+                  ),
+            ),
             if (notification.channelId?.isNotEmpty == true) ...[
               const SizedBox(height: AppSpace.l),
               const Divider(),

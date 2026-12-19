@@ -27,6 +27,9 @@ import 'package:material_ui/material_ui.dart'
         Positioned,
         Stack,
         ColoredBox,
+        GestureDetector,
+        HitTestBehavior,
+        FontStyle,
         debugPrint;
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart' show Provider;
@@ -37,6 +40,8 @@ import '../../screens/notification_detail_screen.dart'
 import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../theme/app_theme.dart' show AppSpace;
 import '../../utils/notification_selection.dart' show NotificationSelection;
+import '../../utils/message_masking.dart' show maskMessageBody;
+import '../privacy/privacy_reveal.dart' show PrivacyReveal;
 import 'otp_copy_chip.dart' show OtpCopyChip;
 import 'smart_chips.dart' show CopyText, OpenUri, SmartChips;
 
@@ -242,28 +247,49 @@ class NotificationItemWidget extends StatelessWidget {
                 ),
               ],
             ),
-            if (notification.body.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  notification.body,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
+            PrivacyReveal(
+              packageName: notification.packageName,
+              id: notification.id,
+              builder:
+                  (context, masked, reveal) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (notification.body.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: masked ? reveal : null,
+                            child: Text(
+                              masked
+                                  ? maskMessageBody(notification.body)
+                                  : notification.body,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontStyle: masked ? FontStyle.italic : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                      // The chips would show the code or link, so they wait.
+                      if (enableInteractions && !masked)
+                        OtpCopyChip(
+                          title: notification.title,
+                          body: notification.body,
+                        ),
+                      if (enableInteractions && !masked)
+                        SmartChips(
+                          title: notification.title,
+                          body: notification.body,
+                          enabled: !selecting,
+                          open: smartChipOpen,
+                          copy: smartChipCopy,
+                        ),
+                    ],
                   ),
-                ),
-              ),
-            if (enableInteractions)
-              OtpCopyChip(title: notification.title, body: notification.body),
-            if (enableInteractions)
-              SmartChips(
-                title: notification.title,
-                body: notification.body,
-                enabled: !selecting,
-                open: smartChipOpen,
-                copy: smartChipCopy,
-              ),
+            ),
             if (!enableInteractions && channel != null && channel.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 2),
