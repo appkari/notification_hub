@@ -1,0 +1,360 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:installed_apps/app_category.dart' show AppCategory;
+import 'package:installed_apps/app_info.dart' show AppInfo;
+import 'package:installed_apps/platform_type.dart' show PlatformType;
+import 'package:material_ui/material_ui.dart';
+import 'package:notihub/models/rule_model.dart';
+import 'package:notihub/providers/notification_provider.dart';
+import 'package:notihub/screens/rule_editor_screen.dart';
+import 'package:notihub/screens/rules_screen.dart';
+import 'package:notihub/services/notification_store.dart';
+import 'package:notihub/services/rule_draft.dart';
+import 'package:notihub/services/rule_engine.dart';
+import 'package:notihub/services/rule_store.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Store implements NotificationStore {
+  @override
+  dynamic noSuchMethod(Invocation invocation) async => null;
+}
+
+NotificationProvider newProvider() => NotificationProvider(
+  autoInitialize: false,
+  enableSummaryNotificationUpdates: false,
+  store: _Store(),
+);
+
+Rule simple(String name) =>
+    Rule(name: name, action: RuleAction.ignore, anyWords: const ['sale']);
+
+AppInfo app(String name, String pkg) => AppInfo(
+  name: name,
+  icon: null,
+  packageName: pkg,
+  versionName: '1',
+  versionCode: 1,
+  platformType: PlatformType.flutter,
+  installedTimestamp: 0,
+  isSystemApp: false,
+  isLaunchableApp: true,
+  category: AppCategory.undefined,
+);
+
+Future<List<AppInfo>> fakeApps({
+  required bool excludeNonLaunchableApps,
+  List<String>? packageNames,
+}) async => [app('Swiggy', 'in.swiggy'), app('Gmail', 'com.google.gmail')];
+
+Widget host(NotificationProvider p, Widget home) =>
+    ChangeNotifierProvider<NotificationProvider>.value(
+      value: p,
+      child: MaterialApp(home: home),
+    );
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  group('RuleDraft validation', () {
+    test('needs a name', () {
+      final d = RuleDraft(anyWords: ['sale']);
+      expect(d.validate(), contains('name'));
+      expect(d.build(), isNull);
+    });
+
+    test('needs a condition', () {
+      final d = RuleDraft(name: 'x');
+      expect(d.validate(), contains('condition'));
+    });
+
+    test('each kind of condition is enough', () {
+      expect(RuleDraft(name: 'x', appNames: ['a']).validate(), isNull);
+      expect(RuleDraft(name: 'x', channels: ['a']).validate(), isNull);
+      expect(RuleDraft(name: 'x', anyWords: ['a']).validate(), isNull);
+      expect(RuleDraft(name: 'x', allWords: ['a']).validate(), isNull);
+      expect(RuleDraft(name: 'x', notWords: ['a']).validate(), isNull);
+      expect(RuleDraft(name: 'x', useWindow: true).validate(), isNull);
+    });
+
+    test('snooze needs minutes from 1 to 1440', () {
+      RuleDraft snooze(int? m) => RuleDraft(
+        name: 'x',
+        action: RuleAction.snooze,
+        snoozeMinutes: m,
+        appNames: ['a'],
+      );
+      expect(snooze(null).validate(), contains('minutes'));
+      expect(snooze(0).validate(), contains('minutes'));
+      expect(snooze(1441).validate(), contains('minutes'));
+      expect(snooze(1).validate(), isNull);
+      expect(snooze(1440).build()!.snoozeMinutes, 1440);
+    });
+
+    test('minutes are dropped for other actions', () {
+      final r =
+          RuleDraft(name: 'x', snoozeMinutes: 5, appNames: ['a']).build()!;
+      expect(r.snoozeMinutes, isNull);
+    });
+
+    test('rejects a name over 80 characters and lists over 20', () {
+      expect(
+        RuleDraft(name: 'a' * 81, appNames: ['a']).validate(),
+        contains('80'),
+      );
+      final many = [for (var i = 0; i < 21; i++) 'w$i'];
+      expect(RuleDraft(name: 'x', anyWords: many).validate(), contains('20'));
+    });
+
+    test('window can wrap midnight but needs different hours', () {
+      final wrap = RuleDraft(name: 'x', useWindow: true).build()!;
+      expect(wrap.fromHour, 22);
+      expect(wrap.toHour, 7);
+      expect(
+        RuleDraft(
+          name: 'x',
+          useWindow: true,
+          fromHour: 5,
+          toHour: 5,
+        ).validate(),
+        contains('different'),
+      );
+    });
+
+    test('built rule is normalised and loads back through tryParse', () {
+      final r =
+          RuleDraft(
+            name: '  Quiet  ',
+            appNames: [' Swiggy ', 'swiggy'],
+            anyWords: ['SALE'],
+          ).build()!;
+      expect(r.name, 'Quiet');
+      expect(r.appNames, ['swiggy']);
+      expect(r.anyWords, ['sale']);
+      expect(Rule.tryParse(r.toJson()), isNotNull);
+    });
+
+    test('splitTerms splits on commas and drops empties and duplicates', () {
+      expect(splitTerms(' A, b,,a , C'), ['a', 'b', 'c']);
+    });
+  });
+
+  group('RuleDraft preview', () {
+    test('describes the rule in one line', () {
+      final d = RuleDraft(
+        name: 'x',
+        appNames: ['swiggy'],
+        anyWords: ['off'],
+        useWindow: true,
+      );
+      expect(
+        d.preview,
+        'Hide from swiggy, mentioning "off", between 22:00 and 07:00',
+      );
+    });
+
+    test('says a condition is missing', () {
+      expect(RuleDraft(name: 'x').preview, 'Hide (add a condition)');
+    });
+
+    test('snooze shows minutes, or none yet', () {
+      expect(
+        RuleDraft(
+          action: RuleAction.snooze,
+          snoozeMinutes: 15,
+          appNames: ['a'],
+        ).preview,
+        'Snooze for 15 min from a',
+      );
+      expect(
+        RuleDraft(action: RuleAction.snooze, appNames: ['a']).preview,
+        'Snooze from a',
+      );
+    });
+  });
+
+  group('provider updateRule', () {
+    test('keeps id, place and enabled switch', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await p.addRule(simple('one'));
+      await p.addRule(simple('two'));
+      final target = p.rules[1];
+      await p.setRuleEnabled(target.id, false);
+
+      final ok = await p.updateRule(target.id, simple('renamed'));
+      expect(ok, isTrue);
+      expect(p.rules, hasLength(2));
+      expect(p.rules[1].id, target.id);
+      expect(p.rules[1].rule.name, 'renamed');
+      expect(p.rules[1].enabled, isFalse);
+      expect(p.rules[0].rule.name, 'two');
+      final saved = await RuleStore().load();
+      expect(saved[1].rule.name, 'renamed');
+    });
+
+    test('returns false for an unknown id', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      expect(await p.updateRule('nope', simple('a')), isFalse);
+      expect(p.rules, isEmpty);
+    });
+
+    test('editing at the limit works, adding does not', () async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      for (var i = 0; i < RuleStore.maxRules; i++) {
+        expect(await p.addRule(simple('r$i')), isTrue);
+      }
+      expect(await p.addRule(simple('extra')), isFalse);
+      expect(await p.updateRule(p.rules.first.id, simple('edited')), isTrue);
+      expect(p.rules, hasLength(RuleStore.maxRules));
+      expect(p.rules.first.rule.name, 'edited');
+    });
+  });
+
+  group('RuleEditorScreen', () {
+    // The form is a lazy list, so use a tall screen to build every field.
+    void tall(WidgetTester tester) {
+      tester.view.physicalSize = const Size(800, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+    }
+
+    testWidgets('saves a new rule', (tester) async {
+      tall(tester);
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await tester.pumpWidget(host(p, const RuleEditorScreen()));
+
+      await tester.tap(find.text('Save rule'));
+      await tester.pump();
+      expect(find.byKey(const Key('rule-error')), findsOneWidget);
+      expect(p.rules, isEmpty);
+
+      await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Promos');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Any of these words'),
+        'sale, off',
+      );
+      await tester.pump();
+      expect(find.byType(InputChip), findsNWidgets(2));
+      await tester.enterText(find.widgetWithText(TextField, 'Apps'), 'Swiggy');
+      await tester.tap(find.text('Save rule'));
+      await tester.pumpAndSettle();
+
+      expect(p.rules, hasLength(1));
+      final r = p.rules.single.rule;
+      expect(r.name, 'Promos');
+      expect(r.anyWords, ['sale', 'off']);
+      expect(r.appNames, ['swiggy']);
+    });
+
+    testWidgets('edit keeps the id and shows the preview', (tester) async {
+      tall(tester);
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await p.addRule(simple('old'));
+      final existing = p.rules.single;
+      await tester.pumpWidget(host(p, RuleEditorScreen(existing: existing)));
+      expect(find.text('Edit rule'), findsOneWidget);
+      expect(find.text('Hide mentioning "sale"'), findsOneWidget);
+
+      await tester.enterText(find.widgetWithText(TextField, 'Name'), 'new');
+      await tester.tap(find.text('Save rule'));
+      await tester.pumpAndSettle();
+
+      expect(p.rules, hasLength(1));
+      expect(p.rules.single.id, existing.id);
+      expect(p.rules.single.rule.name, 'new');
+    });
+
+    testWidgets('shows the limit error when 50 rules exist', (tester) async {
+      tall(tester);
+      final p = newProvider();
+      addTearDown(p.dispose);
+      for (var i = 0; i < RuleStore.maxRules; i++) {
+        await p.addRule(simple('r$i'));
+      }
+      await tester.pumpWidget(host(p, const RuleEditorScreen()));
+      await tester.enterText(find.widgetWithText(TextField, 'Name'), 'more');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Any of these words'),
+        'x',
+      );
+      await tester.tap(find.text('Save rule'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Rule limit reached'), findsOneWidget);
+      expect(p.rules, hasLength(RuleStore.maxRules));
+    });
+
+    testWidgets('picks installed apps', (tester) async {
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await tester.pumpWidget(
+        host(p, const RuleEditorScreen(appsLoader: fakeApps)),
+      );
+      await tester.tap(find.byTooltip('Pick installed apps'));
+      await tester.pumpAndSettle();
+      expect(find.text('Gmail'), findsOneWidget);
+      await tester.tap(find.text('Swiggy'));
+      await tester.pump();
+      await tester.tap(find.text('Done (1)'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(InputChip, 'swiggy'), findsOneWidget);
+    });
+
+    testWidgets('snooze needs minutes', (tester) async {
+      tall(tester);
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await tester.pumpWidget(host(p, const RuleEditorScreen()));
+      await tester.tap(find.text('Snooze'));
+      await tester.pump();
+      await tester.enterText(find.widgetWithText(TextField, 'Name'), 'n');
+      await tester.enterText(find.widgetWithText(TextField, 'Apps'), 'a');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Snooze minutes'),
+        '0',
+      );
+      await tester.tap(find.text('Save rule'));
+      await tester.pump();
+      expect(find.textContaining('1 to 1440'), findsWidgets);
+      expect(p.rules, isEmpty);
+    });
+  });
+
+  testWidgets('Rules screen offers New rule with no network or premium', (
+    tester,
+  ) async {
+    final p = newProvider();
+    addTearDown(p.dispose);
+    await p.addRule(simple('Existing'));
+    await tester.pumpWidget(
+      ChangeNotifierProvider<NotificationProvider>.value(
+        value: p,
+        child: MaterialApp(
+          routes: {
+            '/rules/edit':
+                (context) => RuleEditorScreen(
+                  existing:
+                      ModalRoute.of(context)?.settings.arguments as StoredRule?,
+                ),
+          },
+          home: const RulesScreen(requirePremium: true),
+        ),
+      ),
+    );
+    expect(find.text('New rule'), findsOneWidget);
+
+    await tester.tap(find.text('New rule'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RuleEditorScreen), findsOneWidget);
+    expect(find.text('New rule'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Existing'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit rule'), findsOneWidget);
+  });
+}
