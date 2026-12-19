@@ -82,6 +82,14 @@ class PendingEventQueue(
         return if (failed) null else got
     }
 
+    /** Forgets what was handed out, so unacknowledged events go to a new engine. */
+    fun resetDelivered() {
+        try {
+            executor.execute { deliveredSeq = 0 }
+        } catch (e: Exception) {
+        }
+    }
+
     /** Removes the events with seq up to [upToSeq]. Later events stay. */
     fun acknowledge(upToSeq: Long) {
         try {
@@ -232,7 +240,7 @@ class PendingEventQueue(
         /** The only fields Dart reads. Notification extras are never stored. */
         val FIELDS = listOf(
             "packageName", "appName", "title", "body", "id", "tag", "key",
-            "hasContentIntent", "channelId", "channelName", "programmatic",
+            "hasContentIntent", "channelId", "channelName", "programmatic", "postTime",
         )
     }
 }

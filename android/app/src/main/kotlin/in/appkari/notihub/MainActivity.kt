@@ -33,6 +33,8 @@ class MainActivity : FlutterActivity() {
         NotiHubNotificationService.channel = channel
         // Dart is not listening yet; events queue until it calls drainPendingEvents.
         NotiHubNotificationService.dartReady = false
+        // A new Dart side has seen nothing yet: resend what was not acknowledged.
+        NotiHubNotificationService.pendingQueue(this).resetDelivered()
 
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -121,16 +123,25 @@ class MainActivity : FlutterActivity() {
                     // later is skipped by the live path. Otherwise Dart drains again.
                     val queue = NotiHubNotificationService.pendingQueue(this)
                     val mark = queue.appendCount
+                    val callChannel = NotiHubNotificationService.channel
+                    val force = call.argument<Boolean>("force") == true
                     val mainHandler = Handler(Looper.getMainLooper())
                     queue.drain { events ->
                         mainHandler.post {
                             if (events == null) {
                                 // Do not leave live events queued for the whole session.
-                                NotiHubNotificationService.dartReady = true
+                                if (NotiHubNotificationService.channel === callChannel) {
+                                    NotiHubNotificationService.dartReady = true
+                                }
                                 result.error("DRAIN_ERROR", "Could not read queued events", null)
                             } else {
-                                val caughtUp = queue.appendCount == mark
-                                if (caughtUp) NotiHubNotificationService.dartReady = true
+                                val caughtUp = force || queue.appendCount == mark
+                                // Only the engine that asked may go live; a newer one has its own drain.
+                                if (caughtUp && callChannel != null &&
+                                    NotiHubNotificationService.channel === callChannel
+                                ) {
+                                    NotiHubNotificationService.dartReady = true
+                                }
                                 result.success(mapOf("events" to events, "ready" to caughtUp))
                             }
                         }

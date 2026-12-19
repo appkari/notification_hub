@@ -71,6 +71,12 @@ class NotificationProvider with ChangeNotifier {
   /// Wait before the single automatic retry of a failed database read.
   @visibleForTesting
   static Duration loadRetryDelay = const Duration(milliseconds: 300);
+
+  /// How long queued events wait for the first load. A seam for tests.
+  static Duration startupGateTimeout = const Duration(seconds: 20);
+
+  /// How long to wait for replayed events before giving up on acknowledging.
+  static Duration replayFlushTimeout = const Duration(seconds: 30);
   String? _notificationsLoadError;
   String? _historyLoadError;
 
@@ -276,8 +282,6 @@ class NotificationProvider with ChangeNotifier {
       await _loadNotifications(merge: true);
       await loadHistory();
       if (_disposed) return;
-      await _drainNativeQueue();
-      if (_disposed) return;
       _setupLifecycleListener();
       _isInitialized = true;
       _initError = null;
@@ -290,13 +294,14 @@ class NotificationProvider with ChangeNotifier {
       _isInitialized = true; // Unblock the UI so it doesn't spin forever
       _initError = e.toString();
     } finally {
-      // Replay what the Android side queued while the app was closed, even
-      // after a failed start, so the native side learns that Dart is ready.
-      // Events go through the serial queue, which waits on the startup gate.
-      if (!_disposed) await _drainNativeQueue();
+      // The first load is done (or failed): events may be processed now.
       if (!_startupGate.isCompleted) _startupGate.complete();
     }
     notifyListeners();
+    // Replay what the Android side queued while the app was closed, even
+    // after a failed start, so the native side learns that Dart is ready.
+    // This runs after the gate opened, so the UI is not kept waiting.
+    if (!_disposed) await _drainNativeQueue();
   }
 
   bool _nativeQueueDrained = false;
@@ -309,15 +314,23 @@ class NotificationProvider with ChangeNotifier {
     if (_nativeQueueDrained || _disposed) return;
     _nativeQueueDrained = true;
     try {
-      for (var round = 0; round < 10 && !_disposed; round++) {
-        final drain = await _notificationService.drainPendingEvents();
+      const maxRounds = 10;
+      for (var round = 0; round < maxRounds && !_disposed; round++) {
+        // The last round makes the native side switch to live events.
+        final drain = await _notificationService.drainPendingEvents(
+          force: round == maxRounds - 1,
+        );
         final upTo = drain.upToSeq;
         if (upTo != null) {
-          // The events entered the serial queue; wait for them to finish.
-          await _serial(
-            () async {},
-          ).timeout(const Duration(seconds: 30), onTimeout: () {});
-          await _notificationService.ackPendingEvents(upTo);
+          // The stream delivers in a microtask: let every replayed event reach
+          // the serial queue, then wait until they are stored.
+          await Future<void>.delayed(Duration.zero);
+          var flushed = false;
+          await _serial(() async {
+            flushed = true;
+          }).timeout(replayFlushTimeout, onTimeout: () {});
+          // Without a finished flush the events may be unprocessed: keep them.
+          if (flushed) await _notificationService.ackPendingEvents(upTo);
         }
         if (drain.ready) break;
       }
@@ -487,7 +500,10 @@ class NotificationProvider with ChangeNotifier {
     if (isUpdate) {
       final existing = _notifications[existingIdx];
       // A replayed post older than the stored one must not overwrite it.
-      if (notification.timestamp.isBefore(existing.timestamp)) return;
+      if (notification.fromQueue &&
+          notification.timestamp.isBefore(existing.timestamp)) {
+        return;
+      }
       // Ongoing notification updated in place (e.g. download/install progress).
       // A replayed post has no icon; keep the one already known.
       _notifications[existingIdx] =
@@ -578,10 +594,7 @@ class NotificationProvider with ChangeNotifier {
 
   Future<void> _handleEvent(AppNotification notification) async {
     // A hung start must not stall the queue for ever.
-    await _startupGate.future.timeout(
-      const Duration(seconds: 20),
-      onTimeout: () {},
-    );
+    await _startupGate.future.timeout(startupGateTimeout, onTimeout: () {});
     if (_disposed) return;
     // Rate limiting for debug logs - only log once per second for the same notification
     final now = DateTime.now();

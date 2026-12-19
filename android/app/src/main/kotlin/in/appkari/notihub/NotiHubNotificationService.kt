@@ -500,6 +500,7 @@ class NotiHubNotificationService : NotificationListenerService() {
             "id" to sbn.id,
             "tag" to sbn.tag,
             "key" to sbn.key,
+            "postTime" to sbn.postTime,
             "iconData" to iconData,
             "hasContentIntent" to (contentIntent != null),
             "channelId" to channelId,
