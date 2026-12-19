@@ -304,9 +304,20 @@ class _DashboardScreenState extends State<DashboardScreen>
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  hour.toString().padLeft(2, '0'),
-                  style: Theme.of(context).textTheme.labelSmall,
+                // Every third label only, in a fixed box, so 24 columns fit at
+                // any width or font scale.
+                SizedBox(
+                  height: 16,
+                  child:
+                      hour % 3 == 0
+                          ? FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              hour.toString().padLeft(2, '0'),
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
+                          )
+                          : null,
                 ),
               ],
             ),
@@ -326,7 +337,8 @@ class _DashboardScreenState extends State<DashboardScreen>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Text(label, style: textTheme.bodyMedium),
+              Flexible(child: Text(label, style: textTheme.bodyMedium)),
+              const SizedBox(width: AppSpace.s),
               Flexible(
                 child: Text(
                   value,
