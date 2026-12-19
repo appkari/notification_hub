@@ -8,6 +8,8 @@ import 'dart:async' show Timer;
 import 'dart:typed_data' show Uint8List;
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../theme/app_theme.dart';
+import '../utils/history_retention.dart'
+    show appRetentionChoices, isShorterRetention, retentionLabel;
 import 'dart:convert' show base64Encode;
 
 /// Loads installed apps. [packageNames] limits the result to those packages.
@@ -63,6 +65,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
   bool _showBackground = false;
   int _loadToken = 0;
   Set<String> _excludedApps = {};
+  Map<String, int> _retention = {};
   final Map<String, Future<Uint8List?>> _iconFutures = {};
 
   @override
@@ -106,6 +109,9 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
               );
       if (!mounted || token != _loadToken) return;
       _excludedApps = excludedApps;
+      final retention = await provider.getHistoryRetentionOverrides();
+      if (!mounted || token != _loadToken) return;
+      _retention = retention;
       setState(() {
         _apps = [...apps, ...extra];
         _sortApps();
@@ -139,6 +145,75 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                 _searchQuery.toLowerCase(),
               );
         }).toList();
+  }
+
+  /// Asks how long history of [app] is kept and saves the answer.
+  Future<void> _chooseRetention(AppInfo app) async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final current = _retention[app.packageName];
+    final globalDays = provider.historyDays;
+    // A result of null alone cannot tell "Default" from a dismissed dialog.
+    final choice = await showDialog<_RetentionChoice>(
+      context: context,
+      builder:
+          (context) => _RetentionDialog(
+            appName: app.name,
+            current: current,
+            globalDays: globalDays,
+          ),
+    );
+    if (choice == null || !mounted) return;
+    final newDays = choice.days;
+    if (newDays == current) return;
+
+    final before = current ?? globalDays;
+    final after = newDays ?? globalDays;
+    if (isShorterRetention(currentDays: before, newDays: after)) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder:
+            (context) => AlertDialog(
+              title: const Text('Keep less history?'),
+              content: Text(
+                'History of ${app.name} older than ${retentionLabel(after)} '
+                'will be deleted at the next cleanup. Saved notifications '
+                'are kept.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  key: const Key('retention_confirm'),
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('Keep less'),
+                ),
+              ],
+            ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    try {
+      await provider.setHistoryRetention(app.packageName, newDays);
+    } catch (_) {
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not save the history setting')),
+        );
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _retention = {..._retention};
+      if (newDays == null) {
+        _retention.remove(app.packageName);
+      } else {
+        _retention[app.packageName] = newDays;
+      }
+    });
   }
 
   @override
@@ -264,7 +339,19 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                             app.name,
                             style: Theme.of(context).textTheme.titleSmall,
                           ),
-                          subtitle: Text(app.packageName),
+                          onTap: () => _chooseRetention(app),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(app.packageName),
+                              if (_retention[app.packageName] != null)
+                                Text(
+                                  key: Key('retention_${app.packageName}'),
+                                  'Keep history: ${retentionLabel(_retention[app.packageName]!)}',
+                                  style: Theme.of(context).textTheme.labelSmall,
+                                ),
+                            ],
+                          ),
                           trailing: Checkbox(
                             value: isSelected,
                             onChanged: (checked) async {
@@ -333,6 +420,50 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// What the user picked in [_RetentionDialog]. [days] null means "Default".
+class _RetentionChoice {
+  const _RetentionChoice(this.days);
+  final int? days;
+}
+
+class _RetentionDialog extends StatelessWidget {
+  const _RetentionDialog({
+    required this.appName,
+    required this.current,
+    required this.globalDays,
+  });
+
+  final String appName;
+  final int? current;
+  final int globalDays;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget option(int? days, String label, {String? subtitle}) {
+      return ListTile(
+        key: Key('retention_option_${days ?? 'default'}'),
+        title: Text(label),
+        subtitle: subtitle == null ? null : Text(subtitle),
+        trailing: days == current ? const Icon(Icons.check) : null,
+        onTap: () => Navigator.of(context).pop(_RetentionChoice(days)),
+      );
+    }
+
+    return SimpleDialog(
+      title: Text('Keep history of $appName'),
+      children: [
+        option(
+          null,
+          'Default',
+          subtitle: 'Same as all apps: ${retentionLabel(globalDays)}',
+        ),
+        for (final days in appRetentionChoices)
+          option(days, days == 0 ? 'Forever' : retentionLabel(days)),
+      ],
     );
   }
 }

@@ -19,6 +19,14 @@ abstract class NotificationStore {
 
   Future<void> deleteHistoryOlderThan(DateTime cutoff);
 
+  /// Deletes older, unsaved history with per-app rules in one transaction.
+  /// Apps in [overrideCutoffs] use their own cutoff (null keeps everything);
+  /// all other apps use [defaultCutoff] (null keeps everything).
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs,
+  });
+
   Future<List<Notification>> getPaginatedNotifications(int offset, int limit);
 
   /// Sets the saved flag on the active and history rows for this package+id.
@@ -48,6 +56,15 @@ class DriftNotificationStore implements NotificationStore {
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) =>
       _database.deleteHistoryOlderThan(cutoff);
+
+  @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) => _database.pruneHistory(
+    defaultCutoff: defaultCutoff,
+    overrideCutoffs: overrideCutoffs,
+  );
 
   @override
   Future<void> deleteNotification(String packageName, String id) =>

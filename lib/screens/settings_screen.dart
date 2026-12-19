@@ -400,6 +400,9 @@ class SettingsScreenState extends State<SettingsScreen>
                   return ListTile(
                     // Wrap in ListTile for consistent padding/style
                     title: const Text('Keep History For'),
+                    subtitle: const Text(
+                      'Apps can use their own setting in Manage Apps',
+                    ),
                     trailing: DropdownButton<int>(
                       value: currentDays,
                       items: const [

@@ -254,6 +254,31 @@ class MemStore implements NotificationStore {
     log.add('prune');
   }
 
+  /// What the last [pruneHistory] was asked to do.
+  DateTime? lastDefaultCutoff;
+  Map<String, DateTime?> lastOverrideCutoffs = {};
+
+  @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {
+    log.add('prune');
+    lastDefaultCutoff = defaultCutoff;
+    lastOverrideCutoffs = overrideCutoffs;
+    history.removeWhere((_, e) {
+      if (e.saved.present && e.saved.value) return false;
+      final pkg = e.packageName.value;
+      final cutoff =
+          overrideCutoffs.containsKey(pkg)
+              ? overrideCutoffs[pkg]
+              : defaultCutoff;
+      if (cutoff == null) return false;
+      final at = e.archivedAt.present ? e.archivedAt.value : null;
+      return (at ?? e.timestamp.value).isBefore(cutoff);
+    });
+  }
+
   @override
   Future<List<db.Notification>> getPaginatedNotifications(
     int offset,
@@ -353,6 +378,8 @@ void main() {
     });
 
     test('history is listed newest archived first', () async {
+      // Fixed old dates: keep forever so the fake store's pruning ignores them.
+      SharedPreferences.setMockInitialValues({'historyDays': 0});
       final h = Harness();
       addTearDown(h.provider.dispose);
       h.store.history['com.a|1'] = db.NotificationHistoryCompanion.insert(
