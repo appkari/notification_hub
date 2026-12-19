@@ -2,12 +2,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Consumer;
 import 'package:notification_listener_service/notification_listener_service.dart'
     show NotificationListenerService;
+import 'package:installed_apps/installed_apps.dart' show InstalledApps;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
+import '../utils/excluded_apps.dart' show pruneUninstalledApps;
 import '../theme/app_theme.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -362,7 +364,13 @@ class SettingsScreenState extends State<SettingsScreen> {
                 onTap: () => Navigator.pushNamed(context, '/apps'),
               ),
               FutureBuilder<Set<String>>(
-                future: provider.getExcludedApps(),
+                future: provider.getExcludedApps().then(
+                  (excluded) => pruneUninstalledApps(
+                    excluded,
+                    InstalledApps.isAppInstalled,
+                    provider.includeApp,
+                  ),
+                ),
                 builder: (context, snapshot) {
                   if (!snapshot.hasData) return const SizedBox.shrink();
 
@@ -414,17 +422,19 @@ class SettingsScreenState extends State<SettingsScreen> {
                             child: ListTile(
                               title: Text(appName),
                               subtitle: Text(packageName),
-                              trailing: Switch(
-                                value:
-                                    false, // Always false since this is the excluded apps list
-                                onChanged: (value) async {
-                                  if (value) {
-                                    // Include the app (remove from excluded list)
-                                    await provider.includeApp(packageName);
-                                    // Force the UI to rebuild by triggering setState
-                                    setState(() {});
-                                  }
+                              trailing: TextButton(
+                                onPressed: () async {
+                                  await provider.includeApp(packageName);
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        '$appName will be tracked again',
+                                      ),
+                                    ),
+                                  );
                                 },
+                                child: const Text('Remove'),
                               ),
                             ),
                           );
