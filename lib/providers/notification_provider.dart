@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import '../models/notification_model.dart'
     show AppNotification, NotificationChannelInfo;
 import '../services/notification_service.dart' show NotificationService;
+import '../services/export_service.dart' show ExportService;
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../database/app_database.dart'
     show
@@ -1239,6 +1240,11 @@ class NotificationProvider with ChangeNotifier {
     result.sort((a, b) => b.timestamp.compareTo(a.timestamp));
     return result;
   }
+
+  /// Everything stored: active (including snoozed) and history, one entry per
+  /// package + id, newest first. Used for export.
+  List<AppNotification> get exportableNotifications =>
+      ExportService.merge(_notifications, _notificationHistory);
 
   bool isSaved(String packageName, String id) =>
       savedNotifications.any((n) => n.packageName == packageName && n.id == id);
