@@ -11,9 +11,13 @@ import '../theme/app_theme.dart';
 import 'dart:convert' show base64Encode;
 
 /// Loads installed apps. [packageNames] limits the result to those packages.
+///
+/// Preinstalled apps (Chrome, Gmail, Phone) carry the system flag, so the
+/// screen never hides system apps. It hides non-launchable background
+/// components instead.
 typedef InstalledAppsLoader =
     Future<List<AppInfo>> Function({
-      required bool excludeSystemApps,
+      required bool excludeNonLaunchableApps,
       List<String>? packageNames,
     });
 
@@ -21,11 +25,11 @@ typedef InstalledAppsLoader =
 typedef AppIconLoader = Future<Uint8List?> Function(String packageName);
 
 Future<List<AppInfo>> _loadInstalledApps({
-  required bool excludeSystemApps,
+  required bool excludeNonLaunchableApps,
   List<String>? packageNames,
 }) => InstalledApps.getInstalledApps(
-  excludeSystemApps: excludeSystemApps,
-  excludeNonLaunchableApps: false,
+  excludeSystemApps: false,
+  excludeNonLaunchableApps: excludeNonLaunchableApps,
   withIcon: false,
   detectPlatformType: false,
   packageNames: packageNames,
@@ -56,7 +60,8 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
   String _searchQuery = '';
   Timer? _debounce;
   final IconCacheService _iconCacheService = IconCacheService();
-  bool _showSystemApps = false;
+  bool _showBackground = false;
+  int _loadToken = 0;
   Set<String> _excludedApps = {};
   final Map<String, Future<Uint8List?>> _iconFutures = {};
 
@@ -68,6 +73,8 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
 
   Future<void> _loadApps() async {
     if (!mounted) return;
+    // A slower, older response must not overwrite a newer one.
+    final token = ++_loadToken;
 
     setState(() {
       _isLoading = true;
@@ -75,15 +82,17 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
 
     try {
       // No icons here: they load lazily per visible row.
-      final apps = await widget.appsLoader(excludeSystemApps: !_showSystemApps);
-      if (!mounted) return;
+      final apps = await widget.appsLoader(
+        excludeNonLaunchableApps: !_showBackground,
+      );
+      if (!mounted || token != _loadToken) return;
 
       final provider = Provider.of<NotificationProvider>(
         context,
         listen: false,
       );
       final excludedApps = await provider.getExcludedApps();
-      if (!mounted) return;
+      if (!mounted || token != _loadToken) return;
       // Keep apps the user excluded visible even when they are system apps
       // hidden by the switch, so they can be included again.
       final shown = apps.map((a) => a.packageName).toSet();
@@ -92,10 +101,10 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
           missing.isEmpty
               ? <AppInfo>[]
               : await widget.appsLoader(
-                excludeSystemApps: false,
+                excludeNonLaunchableApps: false,
                 packageNames: missing,
               );
-      if (!mounted) return;
+      if (!mounted || token != _loadToken) return;
       _excludedApps = excludedApps;
       setState(() {
         _apps = [...apps, ...extra];
@@ -104,7 +113,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
         _isLoading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || token != _loadToken) return;
       setState(() {
         _isLoading = false;
       });
@@ -189,16 +198,16 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                 Column(
                   children: [
                     Switch(
-                      value: _showSystemApps,
+                      value: _showBackground,
                       onChanged: (value) async {
                         setState(() {
-                          _showSystemApps = value;
+                          _showBackground = value;
                         });
                         await _loadApps();
                       },
                     ),
                     Text(
-                      'Show system apps',
+                      'Show background components',
                       style: Theme.of(context).textTheme.labelSmall,
                     ),
                   ],
@@ -300,6 +309,8 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                                               _excludedApps.remove(
                                                 app.packageName,
                                               );
+                                              _sortApps();
+                                              _filterApps();
                                             });
                                           }
                                         },

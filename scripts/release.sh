@@ -28,6 +28,34 @@ if [[ "$ENV" != "dev" && "$ENV" != "prod" ]]; then
   exit 1
 fi
 
+# Get the version and check the tag before anything is changed
+CURRENT_VERSION=$(grep "^version:" pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+CURRENT_BUILD=$(grep "^version:" pubspec.yaml | awk '{print $2}' | cut -d'+' -f2)
+echo ""
+echo -e "Current version : ${YELLOW}$CURRENT_VERSION+$CURRENT_BUILD${NC}"
+echo -e "Environment     : ${YELLOW}$ENV${NC}"
+echo ""
+
+read -p "Enter new version (e.g., 1.0.2) or press enter to keep $CURRENT_VERSION: " VERSION
+VERSION=${VERSION:-$CURRENT_VERSION}
+
+if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo -e "${RED}❌ Invalid version format. Use: major.minor.patch${NC}"
+  exit 1
+fi
+
+NEW_BUILD=$((CURRENT_BUILD + 1))
+TAG="$ENV@$VERSION"
+
+# Fail before touching anything if the tag is already taken.
+if ! git fetch -q origin --tags; then
+  echo -e "${YELLOW}Warning: could not fetch tags from origin; the tag check only sees local tags.${NC}"
+fi
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+  echo -e "${RED}Error: tag $TAG already exists. Enter a new version number.${NC}"
+  exit 1
+fi
+
 # Prod must run from main
 if [ "$ENV" == "prod" ]; then
   CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
@@ -50,6 +78,7 @@ if [ "$ENV" == "prod" ]; then
     # Bring local main up to origin/main first so the release builds on it.
     if ! git merge --ff-only origin/main; then
       echo -e "${RED}Error: local main cannot fast-forward to origin/main. Fix it and retry.${NC}"
+      git checkout "$SOURCE_BRANCH"
       exit 1
     fi
     if git merge --ff-only "$SOURCE_BRANCH"; then
@@ -58,6 +87,8 @@ if [ "$ENV" == "prod" ]; then
       echo -e "${YELLOW}⚠️  Fast-forward not possible — creating merge commit instead.${NC}"
       git merge --no-ff "$SOURCE_BRANCH" -m "chore: merge $SOURCE_BRANCH into main for prod release" || {
         echo -e "${RED}❌ Merge failed. Resolve conflicts and retry.${NC}"
+        git merge --abort 2>/dev/null || true
+        git checkout "$SOURCE_BRANCH"
         exit 1
       }
       echo -e "${GREEN}✅ Merged $SOURCE_BRANCH → main${NC}"
@@ -65,31 +96,9 @@ if [ "$ENV" == "prod" ]; then
   fi
 fi
 
-# Get current version
-CURRENT_VERSION=$(grep "^version:" pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+# The build number comes from the branch we release from.
 CURRENT_BUILD=$(grep "^version:" pubspec.yaml | awk '{print $2}' | cut -d'+' -f2)
-echo ""
-echo -e "Current version : ${YELLOW}$CURRENT_VERSION+$CURRENT_BUILD${NC}"
-echo -e "Environment     : ${YELLOW}$ENV${NC}"
-echo ""
-
-read -p "Enter new version (e.g., 1.0.2) or press enter to keep $CURRENT_VERSION: " VERSION
-VERSION=${VERSION:-$CURRENT_VERSION}
-
-if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo -e "${RED}❌ Invalid version format. Use: major.minor.patch${NC}"
-  exit 1
-fi
-
 NEW_BUILD=$((CURRENT_BUILD + 1))
-TAG="$ENV@$VERSION"
-
-# Fail before touching anything if the tag is already taken.
-git fetch -q origin --tags 2>/dev/null || true
-if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-  echo -e "${RED}Error: tag $TAG already exists. Enter a new version number.${NC}"
-  exit 1
-fi
 
 echo ""
 echo -e "New version : ${GREEN}$VERSION+$NEW_BUILD${NC}"
