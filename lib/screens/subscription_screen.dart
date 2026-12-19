@@ -70,20 +70,10 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   Widget _buildFeaturesList() {
     final features = [
       _FeatureItem(
-        title: 'Advanced Notifications',
-        description: 'Enhanced notification management and categorization',
-      ),
-      _FeatureItem(
-        title: 'Detailed Analytics',
-        description: 'Get insights into your notification patterns',
-      ),
-      _FeatureItem(
-        title: 'Custom Themes',
-        description: 'Multiple themes and customization options',
-      ),
-      _FeatureItem(
-        title: 'Priority Filtering',
-        description: 'Smart filtering and priority-based sorting',
+        title: 'AI rules',
+        description:
+            'Describe a rule in plain words, for example "hide Swiggy '
+            'promotions at night", and the app turns it into a rule.',
       ),
     ];
 
@@ -229,7 +219,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           style: Theme.of(context).textTheme.headlineSmall,
         ),
         const SizedBox(height: AppSpace.s),
-        _buildStatusRow('Status', _getStatusText(subscription.status)),
+        _buildStatusRow(
+          'Status',
+          subscriptionProvider.isPremium
+              ? 'Active'
+              : _getStatusText(subscription.status),
+        ),
         if (subscription.startDate != null)
           _buildStatusRow('Started', _formatDate(subscription.startDate!)),
         if (subscription.expiry != null)

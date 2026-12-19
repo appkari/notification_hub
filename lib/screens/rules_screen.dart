@@ -71,7 +71,9 @@ class _RulesScreenState extends State<RulesScreen> {
       });
       return;
     }
-    final purchaseToken = _subscription(context)?.purchaseToken;
+    // The token is only needed when the Worker checks subscriptions.
+    final purchaseToken =
+        widget.requirePremium ? _subscription(context)?.purchaseToken : null;
     setState(() {
       _busy = true;
       _error = null;
@@ -174,6 +176,7 @@ class _RulesScreenState extends State<RulesScreen> {
               if (_needsPremium)
                 const PremiumBanner(
                   message: 'Subscribe to create rules with AI.',
+                  forceShow: true,
                 ),
               const SizedBox(height: AppSpace.s),
               Text(

@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:notihub/models/subscription_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
@@ -10,6 +12,7 @@ import 'package:notihub/services/ai_rule_client.dart';
 import 'package:notihub/services/notification_store.dart';
 import 'package:notihub/services/subscription_service.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 SubscriptionModel sub({
   SubscriptionStatus status = SubscriptionStatus.active,
@@ -35,6 +38,20 @@ class _Store implements NotificationStore {
 }
 
 class FakeGateway extends ChangeNotifier implements SubscriptionGateway {
+  int listenerCount = 0;
+
+  @override
+  void addListener(VoidCallback listener) {
+    listenerCount++;
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    listenerCount--;
+    super.removeListener(listener);
+  }
+
   @override
   SubscriptionModel currentSubscription = SubscriptionModel.defaultFree;
   @override
@@ -101,6 +118,22 @@ void main() {
       expect(future.isPremium, isTrue);
     });
 
+    test('legacy stored JSON still loads and stays premium', () {
+      final end = DateTime.now().add(const Duration(days: 10));
+      final s = SubscriptionModel.fromJson({
+        'id': 'GPA.1',
+        'productId': 'notihub_monthly_premium',
+        'status': SubscriptionStatus.active.index,
+        'startDate': DateTime.now().millisecondsSinceEpoch,
+        'nextBillingDate': end.millisecondsSinceEpoch,
+        'price': 1.0,
+        'currency': 'INR',
+      });
+      expect(s.purchaseToken, isNull);
+      expect(s.endDate, isNull);
+      expect(s.isPremium, isTrue);
+    });
+
     test('purchase token survives JSON and copyWith', () {
       final s = sub(token: 'tok');
       final back = SubscriptionModel.fromJson(
@@ -151,7 +184,9 @@ void main() {
     test('dispose stops listening and does not touch the service', () {
       final gateway = FakeGateway();
       final p = SubscriptionProvider(service: gateway);
+      expect(gateway.listenerCount, 1);
       p.dispose();
+      expect(gateway.listenerCount, 0);
       expect(() => gateway.push(sub()), returnsNormally);
     });
   });
@@ -213,6 +248,43 @@ void main() {
       expect(jsonDecode(bodies.single)['purchaseToken'], 'play-token');
     });
 
+    testWidgets('sends no token and no banner when the gate is off', (
+      tester,
+    ) async {
+      final gateway =
+          FakeGateway()
+            ..currentSubscription = sub(
+              endDate: DateTime.now().add(const Duration(days: 3)),
+              token: 'play-token',
+            );
+      final bodies = await pumpAndCreate(
+        tester,
+        gateway: gateway,
+        requirePremium: false,
+      );
+      expect(bodies, hasLength(1));
+      expect(jsonDecode(bodies.single).containsKey('purchaseToken'), isFalse);
+      expect(find.text('Upgrade'), findsNothing);
+    });
+
+    testWidgets('shows the banner on subscription_required even if premium', (
+      tester,
+    ) async {
+      final gateway =
+          FakeGateway()
+            ..currentSubscription = sub(
+              endDate: DateTime.now().add(const Duration(days: 3)),
+              token: 'play-token',
+            );
+      await pumpAndCreate(
+        tester,
+        gateway: gateway,
+        requirePremium: true,
+        response: (402, jsonEncode({'error': 'subscription_required'})),
+      );
+      expect(find.text('Upgrade'), findsOneWidget);
+    });
+
     testWidgets('offers the subscription page when not premium', (
       tester,
     ) async {
@@ -229,4 +301,224 @@ void main() {
       expect(find.text('subscription page'), findsOneWidget);
     });
   });
+
+  group('SubscriptionService', () {
+    late FakeIap iap;
+    late List<String> writes;
+    late bool failWrites;
+    late SubscriptionService service;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      iap = FakeIap();
+      writes = [];
+      failWrites = false;
+      service = SubscriptionService.forTesting(
+        iap,
+        write: (json) async {
+          if (failWrites) throw StateError('disk full');
+          writes.add(json);
+        },
+      );
+    });
+
+    tearDown(() async {
+      service.detach();
+      await iap.close();
+    });
+
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    test('completes only after a successful save', () async {
+      await service.initialize();
+      final purchase = iap.purchase('GPA.1', PurchaseStatus.purchased);
+      iap.emit([purchase]);
+      await settle();
+      expect(writes, hasLength(1));
+      expect(iap.completed, [purchase]);
+      expect(service.currentSubscription.purchaseToken, 'token-GPA.1');
+      expect(service.currentSubscription.isPremium, isTrue);
+      expect(service.currentSubscription.price, 1.0);
+      expect(service.currentSubscription.currency, 'INR');
+    });
+
+    test(
+      'a failed save leaves the purchase open and it can be redelivered',
+      () async {
+        await service.initialize();
+        failWrites = true;
+        final purchase = iap.purchase('GPA.1', PurchaseStatus.purchased);
+        iap.emit([purchase]);
+        await settle();
+        expect(iap.completed, isEmpty);
+        expect(service.currentSubscription.isPremium, isFalse);
+
+        failWrites = false;
+        iap.emit([purchase]);
+        await settle();
+        expect(iap.completed, [purchase]);
+        expect(service.currentSubscription.isPremium, isTrue);
+      },
+    );
+
+    test('pending sets the flag, canceled and error clear it', () async {
+      await service.initialize();
+      iap.emit([iap.purchase('GPA.1', PurchaseStatus.pending)]);
+      await settle();
+      expect(service.purchasePending, isTrue);
+
+      final canceled = iap.purchase('GPA.1', PurchaseStatus.canceled);
+      iap.emit([canceled]);
+      await settle();
+      expect(service.purchasePending, isFalse);
+      expect(iap.completed, [canceled]);
+
+      iap.emit([iap.purchase('GPA.1', PurchaseStatus.pending)]);
+      await settle();
+      final errored = iap.purchase('GPA.1', PurchaseStatus.error);
+      iap.emit([errored]);
+      await settle();
+      expect(service.purchasePending, isFalse);
+      expect(service.currentSubscription.isPremium, isFalse);
+      expect(writes, isEmpty);
+    });
+
+    test('a restore of the same order does not extend the dates', () async {
+      await service.initialize();
+      iap.emit([iap.purchase('GPA.1', PurchaseStatus.purchased)]);
+      await settle();
+      final first = service.currentSubscription;
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      iap.emit([iap.purchase('GPA.1', PurchaseStatus.restored)]);
+      await settle();
+      final second = service.currentSubscription;
+      expect(second.startDate, first.startDate);
+      expect(second.endDate, first.endDate);
+    });
+
+    test('a new order id starts a new period', () async {
+      await service.initialize();
+      iap.emit([iap.purchase('GPA.1', PurchaseStatus.purchased)]);
+      await settle();
+      final first = service.currentSubscription;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      iap.emit([iap.purchase('GPA.2', PurchaseStatus.restored)]);
+      await settle();
+      expect(service.currentSubscription.id, 'GPA.2');
+      expect(
+        service.currentSubscription.endDate!.isAfter(first.endDate!),
+        isTrue,
+      );
+    });
+
+    test(
+      'same order, locally expired: reactivates with a short grace',
+      () async {
+        final oldEnd = DateTime.now().subtract(const Duration(days: 2));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(
+            sub(
+              status: SubscriptionStatus.active,
+              endDate: oldEnd,
+              nextBillingDate: oldEnd,
+              token: 'old',
+            ).toJson(),
+          ),
+        });
+        await service.initialize();
+        expect(service.currentSubscription.status, SubscriptionStatus.expired);
+        expect(service.currentSubscription.isPremium, isFalse);
+
+        iap.emit([iap.purchase('GPA.1', PurchaseStatus.restored)]);
+        await settle();
+        final s = service.currentSubscription;
+        expect(s.isPremium, isTrue);
+        expect(s.status, SubscriptionStatus.active);
+        final left = s.endDate!.difference(DateTime.now());
+        expect(left, lessThanOrEqualTo(SubscriptionService.graceAfterExpiry));
+        expect(left, greaterThan(const Duration(days: 2)));
+        expect(s.purchaseToken, 'token-GPA.1');
+      },
+    );
+
+    test('loads the stored record before the stream is attached', () async {
+      final end = DateTime.now().add(const Duration(days: 5));
+      SharedPreferences.setMockInitialValues({
+        'subscription_data': jsonEncode(
+          sub(endDate: end, nextBillingDate: end, token: 'old').toJson(),
+        ),
+      });
+      iap.onListen = () => expect(service.currentSubscription.id, 'GPA.1');
+      await service.initialize();
+      expect(iap.listened, isTrue);
+    });
+  });
+}
+
+class FakeIap implements InAppPurchase {
+  final StreamController<List<PurchaseDetails>> _controller =
+      StreamController<List<PurchaseDetails>>.broadcast();
+  final List<PurchaseDetails> completed = [];
+  void Function()? onListen;
+  bool listened = false;
+
+  PurchaseDetails purchase(String id, PurchaseStatus status) {
+    return PurchaseDetails(
+      purchaseID: id,
+      productID: 'notihub_monthly_premium',
+      verificationData: PurchaseVerificationData(
+        localVerificationData: 'local',
+        serverVerificationData: 'token-$id',
+        source: 'google_play',
+      ),
+      transactionDate: '0',
+      status: status,
+    )..pendingCompletePurchase = true;
+  }
+
+  void emit(List<PurchaseDetails> list) => _controller.add(list);
+  Future<void> close() => _controller.close();
+
+  @override
+  Stream<List<PurchaseDetails>> get purchaseStream {
+    listened = true;
+    onListen?.call();
+    return _controller.stream;
+  }
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<ProductDetailsResponse> queryProductDetails(
+    Set<String> identifiers,
+  ) async => ProductDetailsResponse(
+    productDetails: [
+      ProductDetails(
+        id: 'notihub_monthly_premium',
+        title: 'Premium',
+        description: 'Premium',
+        price: 'Rs 1.00',
+        rawPrice: 1.0,
+        currencyCode: 'INR',
+      ),
+    ],
+    notFoundIDs: const [],
+  );
+
+  @override
+  Future<void> restorePurchases({String? applicationUserName}) async {}
+
+  @override
+  Future<void> completePurchase(PurchaseDetails purchase) async {
+    completed.add(purchase);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
