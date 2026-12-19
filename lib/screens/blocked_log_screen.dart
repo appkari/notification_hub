@@ -2,18 +2,18 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Provider;
 
 import '../models/blocked_entry.dart' show BlockedEntry, BlockedReason;
-import '../providers/notification_provider.dart' show NotificationProvider;
+import '../providers/notification_provider.dart'
+    show NotificationProvider, RestoreResult;
 import '../theme/app_theme.dart' show AppSpace;
 import '../widgets/app_icon.dart' show AppIcon;
 import '../widgets/empty_state.dart' show EmptyState;
 
-/// Lists notifications that rules or exclusions kept out of the app, so the
-/// user can see what was hidden. Each one can be restored, or its cause
-/// (rule, app or channel exclusion) can be switched off.
+/// Lists notifications that your rules hid, so you can see what a rule hides.
+/// Each one can be restored, or its rule can be turned off.
 ///
-/// The log is local to the device and is pruned (see BlockedLogStore).
-/// Notifications that the Android side drops before they reach Dart are not
-/// listed.
+/// The log is local to the device and is pruned (see BlockedLogStore). Apps and
+/// channels you excluded are handled by Android before the app sees the
+/// notification, so they are not listed here.
 class BlockedLogScreen extends StatefulWidget {
   const BlockedLogScreen({super.key});
 
@@ -24,6 +24,9 @@ class BlockedLogScreen extends StatefulWidget {
 class _BlockedLogScreenState extends State<BlockedLogScreen> {
   List<BlockedEntry>? _entries;
   Object? _error;
+
+  // Entries with an action in progress, so a second tap does nothing.
+  final Set<String> _busy = {};
 
   NotificationProvider get _provider =>
       Provider.of<NotificationProvider>(context, listen: false);
@@ -54,29 +57,45 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _restore(BlockedEntry entry) async {
-    final restored = await _provider.restoreBlocked(entry);
-    if (!mounted) return;
-    _say(
-      restored
-          ? 'Restored to your notifications'
-          : 'This ${entry.reason == BlockedReason.excludedApp ? 'app' : 'channel'} '
-              'is still excluded. Tap Stop blocking first.',
-    );
-    await _reload();
+  /// Runs [action] once per entry at a time, and reports a failure.
+  Future<void> _run(
+    BlockedEntry entry,
+    Future<String> Function() action,
+  ) async {
+    if (!_busy.add(entry.identity)) return;
+    try {
+      final message = await action();
+      if (!mounted) return;
+      _say(message);
+    } catch (e) {
+      debugPrint('BlockedLogScreen: action failed: $e');
+      if (!mounted) return;
+      _say('Something went wrong. Try again.');
+    } finally {
+      _busy.remove(entry.identity);
+    }
+    if (mounted) await _reload();
   }
 
-  Future<void> _stopBlocking(BlockedEntry entry) async {
-    await _provider.stopBlocking(entry);
-    if (!mounted) return;
-    _say(switch (entry.reason) {
-      BlockedReason.rule => 'Rule deleted',
-      BlockedReason.excludedApp => '${entry.appName} is no longer excluded',
-      BlockedReason.excludedChannel =>
-        '${entry.channelName ?? entry.channelId} is no longer excluded',
-    });
-    await _reload();
-  }
+  Future<void> _restore(BlockedEntry entry) => _run(entry, () async {
+    final result = await _provider.restoreBlocked(entry);
+    return switch (result) {
+      RestoreResult.restored => 'Restored to your notifications',
+      RestoreResult.newerExists =>
+        'A newer notification from this app is already in your list.',
+    };
+  });
+
+  Future<void> _turnOffRule(BlockedEntry entry) => _run(entry, () async {
+    final r = await _provider.turnOffRuleFor(entry);
+    if (!r.ruleFound) return 'That rule no longer exists.';
+    final base =
+        r.wasEnabled ? 'Rule turned off.' : 'That rule was already off.';
+    return r.othersStillMatch
+        ? '$base Another rule still hides this. You can turn rules back on '
+            'in Rules.'
+        : '$base You can turn it back on in Rules.';
+  });
 
   Future<void> _confirmClear() async {
     final ok = await showDialog<bool>(
@@ -85,8 +104,8 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
           (context) => AlertDialog(
             title: const Text('Clear blocked log?'),
             content: const Text(
-              'This removes the list of hidden notifications. Your rules and '
-              'excluded apps stay as they are.',
+              'This removes the list of hidden notifications. Your rules '
+              'stay as they are.',
             ),
             actions: [
               TextButton(
@@ -141,8 +160,9 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
         icon: Icons.visibility_off_outlined,
         title: 'Nothing blocked',
         message:
-            'Notifications hidden by your rules or excluded apps show up '
-            'here for 7 days.',
+            'Notifications hidden by your rules show up here for 7 days. '
+            'Apps and channels you excluded are handled by Android and are '
+            'not listed.',
       );
     }
     return RefreshIndicator(
@@ -157,7 +177,7 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
             key: ValueKey(entry.identity),
             entry: entry,
             onRestore: () => _restore(entry),
-            onStopBlocking: () => _stopBlocking(entry),
+            onTurnOffRule: () => _turnOffRule(entry),
           );
         },
       ),
@@ -167,9 +187,6 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
 
 String _reasonLabel(BlockedEntry e) => switch (e.reason) {
   BlockedReason.rule => 'Rule: ${e.ruleName ?? 'deleted rule'}',
-  BlockedReason.excludedApp => 'App excluded',
-  BlockedReason.excludedChannel =>
-    'Channel excluded: ${e.channelName ?? e.channelId ?? 'unknown'}',
 };
 
 String _timeAgo(DateTime at, DateTime now) {
@@ -185,12 +202,12 @@ class _BlockedTile extends StatelessWidget {
     super.key,
     required this.entry,
     required this.onRestore,
-    required this.onStopBlocking,
+    required this.onTurnOffRule,
   });
 
   final BlockedEntry entry;
   final VoidCallback onRestore;
-  final VoidCallback onStopBlocking;
+  final VoidCallback onTurnOffRule;
 
   @override
   Widget build(BuildContext context) {
@@ -249,8 +266,8 @@ class _BlockedTile extends StatelessWidget {
               ),
               TextButton(onPressed: onRestore, child: const Text('Restore')),
               TextButton(
-                onPressed: onStopBlocking,
-                child: const Text('Stop blocking'),
+                onPressed: onTurnOffRule,
+                child: const Text('Turn off rule'),
               ),
             ],
           ),

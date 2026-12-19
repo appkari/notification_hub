@@ -1,6 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:notihub/models/blocked_entry.dart';
@@ -9,12 +9,10 @@ import 'package:notihub/models/rule_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/screens/blocked_log_screen.dart';
 import 'package:notihub/services/blocked_log_store.dart';
-import 'package:notihub/services/notification_service.dart';
 import 'package:notihub/services/notification_store.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-import 'notification_provider_test.dart' show FakeNotificationProvider;
+import 'package:flutter/services.dart';
 
 final DateTime _now = DateTime.now();
 
@@ -23,6 +21,7 @@ BlockedEntry entry(
   String pkg = 'com.shop',
   BlockedReason reason = BlockedReason.rule,
   DateTime? blockedAt,
+  DateTime? notificationTime,
   String? ruleId = 'r1',
   String? channelId,
   String body = 'body',
@@ -32,7 +31,7 @@ BlockedEntry entry(
   appName: 'Shop',
   title: 'title $id',
   body: body,
-  notificationTime: _now,
+  notificationTime: notificationTime ?? _now.subtract(const Duration(hours: 1)),
   blockedAt: blockedAt ?? _now,
   reason: reason,
   ruleId: reason == BlockedReason.rule ? ruleId : null,
@@ -72,142 +71,181 @@ class _Store implements NotificationStore {
   dynamic noSuchMethod(Invocation invocation) async => null;
 }
 
-const _channel = MethodChannel('notification_capture');
+/// A store whose writes fail, once synchronously and once with a failed future.
+class _FailingLog extends BlockedLogStore {
+  _FailingLog({required this.sync});
+  final bool sync;
+  int calls = 0;
 
-void _mockChannel() {
-  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(_channel, (call) async => null);
+  @override
+  Future<void> add(BlockedEntry entry, {DateTime? now}) {
+    calls++;
+    if (sync) throw StateError('disk full');
+    return Future<void>.error(StateError('disk full'));
+  }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  late Directory dir;
+  late BlockedLogStore log;
+
   setUp(() {
-    BlockedLogStore.debugResetQueue();
     SharedPreferences.setMockInitialValues({});
-    _mockChannel();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('notification_capture'),
+          (call) async => null,
+        );
+    dir = Directory.systemTemp.createTempSync('blocked_log_test');
+    log = BlockedLogStore(directory: () async => dir);
   });
-  tearDown(
-    () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_channel, null),
+  tearDown(() {
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
+  });
+
+  NotificationProvider newProvider({
+    _Store? store,
+    BlockedLogStore? blockedLog,
+  }) {
+    final provider = NotificationProvider(
+      autoInitialize: false,
+      enableSummaryNotificationUpdates: false,
+      store: store ?? _Store(),
+      blockedLog: blockedLog ?? log,
+    );
+    addTearDown(provider.dispose);
+    return provider;
+  }
+
+  Future<void> addIgnoreRule(NotificationProvider p) => p.addRule(
+    Rule.tryParse({
+      'name': 'No promos',
+      'action': 'ignore',
+      'anyWords': ['sale'],
+    })!,
   );
 
   group('BlockedLogStore', () {
     test('keeps newest first', () async {
-      final store = BlockedLogStore();
-      await store.add(
+      await log.add(
         entry('a', blockedAt: _now.subtract(const Duration(hours: 2))),
         now: _now,
       );
-      await store.add(
+      await log.add(
         entry('b', blockedAt: _now.subtract(const Duration(hours: 1))),
         now: _now,
       );
-      await store.add(entry('c'), now: _now);
-      final list = await store.load(now: _now);
+      await log.add(entry('c'), now: _now);
+      final list = await log.load(now: _now);
       expect(list.map((e) => e.id).toList(), ['c', 'b', 'a']);
     });
 
     test('keeps at most 200 entries and drops the oldest', () async {
-      final store = BlockedLogStore();
       for (var i = 0; i < 205; i++) {
-        await store.add(
+        await log.add(
           entry('n$i', blockedAt: _now.add(Duration(seconds: i))),
           now: _now.add(Duration(seconds: i)),
         );
       }
-      final list = await store.load(now: _now.add(const Duration(minutes: 1)));
+      final list = await log.load(now: _now.add(const Duration(minutes: 1)));
       expect(list, hasLength(BlockedLogStore.maxEntries));
       expect(list.first.id, 'n204');
       expect(list.last.id, 'n5');
     });
 
     test('prunes entries older than 7 days', () async {
-      final store = BlockedLogStore();
-      await store.add(
+      await log.add(
         entry('old', blockedAt: _now.subtract(const Duration(days: 8))),
         now: _now.subtract(const Duration(days: 8)),
       );
-      await store.add(
+      await log.add(
         entry('fresh', blockedAt: _now.subtract(const Duration(days: 6))),
         now: _now.subtract(const Duration(days: 6)),
       );
-      final list = await store.load(now: _now);
+      final list = await log.load(now: _now);
       expect(list.map((e) => e.id).toList(), ['fresh']);
     });
 
     test('replaces an older entry for the same item', () async {
-      final store = BlockedLogStore();
-      await store.add(entry('a', body: 'first'), now: _now);
-      await store.add(entry('a', body: 'second'), now: _now);
-      final list = await store.load(now: _now);
+      await log.add(entry('a', body: 'first'), now: _now);
+      await log.add(entry('a', body: 'second'), now: _now);
+      final list = await log.load(now: _now);
       expect(list, hasLength(1));
       expect(list.single.body, 'second');
     });
 
     test('ignores corrupt JSON and bad entries', () async {
-      SharedPreferences.setMockInitialValues({'blocked_log_v1': '{not json'});
-      expect(await BlockedLogStore().load(now: _now), isEmpty);
-      SharedPreferences.setMockInitialValues({'blocked_log_v1': '{"a":1}'});
-      expect(await BlockedLogStore().load(now: _now), isEmpty);
-      SharedPreferences.setMockInitialValues({
-        'blocked_log_v1': jsonEncode([
+      final file = File('${dir.path}/${BlockedLogStore.fileName}');
+      file.writeAsStringSync('{not json');
+      expect(await log.load(now: _now), isEmpty);
+      file.writeAsStringSync('{"a":1}');
+      expect(await log.load(now: _now), isEmpty);
+      file.writeAsStringSync(
+        jsonEncode([
           'junk',
           {'id': 'x'},
+          {...entry('future').toJson(), 'reason': 'excluded_app'},
           entry('good').toJson(),
         ]),
-      });
-      final list = await BlockedLogStore().load(now: _now);
+      );
+      final list = await log.load(now: _now);
       expect(list.map((e) => e.id).toList(), ['good']);
       // A write after corrupt data starts a clean list.
-      SharedPreferences.setMockInitialValues({'blocked_log_v1': 'oops'});
-      await BlockedLogStore().add(entry('n'), now: _now);
-      expect(await BlockedLogStore().load(now: _now), hasLength(1));
+      file.writeAsStringSync('oops');
+      await log.add(entry('n'), now: _now);
+      expect(await log.load(now: _now), hasLength(1));
     });
 
-    test('truncates long bodies to 200 characters', () {
+    test('writes atomically and leaves no temporary file', () async {
+      await log.add(entry('a'), now: _now);
+      final names = dir.listSync().map((f) => f.uri.pathSegments.last);
+      expect(names, [BlockedLogStore.fileName]);
+    });
+
+    test('truncates long text fields', () {
       final e = BlockedEntry.fromNotification(
-        note('1', body: 'x' * 500),
+        AppNotification(
+          id: '1',
+          packageName: 'com.shop',
+          appName: 'a' * 500,
+          title: 't' * 500,
+          body: 'x' * 500,
+          timestamp: _now,
+          key: 'k' * 500,
+          channelName: 'c' * 500,
+        ),
         reason: BlockedReason.rule,
         blockedAt: _now,
+        ruleName: 'r' * 500,
       );
       expect(e.body.length, BlockedEntry.maxBodyLength);
+      for (final v in [e.appName, e.title, e.key, e.channelName, e.ruleName]) {
+        expect(v!.length, BlockedEntry.maxFieldLength);
+      }
     });
 
     test('removeWhere and clear', () async {
-      final store = BlockedLogStore();
-      await store.add(entry('a'), now: _now);
-      await store.add(entry('b', pkg: 'com.other'), now: _now);
+      await log.add(entry('a'), now: _now);
+      await log.add(entry('b', pkg: 'com.other'), now: _now);
       expect(
-        await store.removeWhere((e) => e.packageName == 'com.other', now: _now),
+        await log.removeWhere((e) => e.packageName == 'com.other', now: _now),
         1,
       );
-      expect((await store.load(now: _now)).single.id, 'a');
-      await store.clear();
-      expect(await store.load(now: _now), isEmpty);
+      expect((await log.load(now: _now)).single.id, 'a');
+      await log.clear();
+      expect(await log.load(now: _now), isEmpty);
     });
   });
 
   group('logging', () {
-    NotificationProvider newProvider(_Store store) => NotificationProvider(
-      autoInitialize: false,
-      enableSummaryNotificationUpdates: false,
-      store: store,
-    );
-
     test('a notification hidden by an ignore rule is logged', () async {
-      final provider = newProvider(_Store());
-      addTearDown(provider.dispose);
-      await provider.addRule(
-        Rule.tryParse({
-          'name': 'No promos',
-          'action': 'ignore',
-          'anyWords': ['sale'],
-        })!,
-      );
+      final provider = newProvider();
+      await addIgnoreRule(provider);
       await provider.debugIngest(note('1'));
       await provider.debugIngest(note('2', body: 'your order shipped'));
-      final list = await provider.blockedLog.load();
+      final list = await log.load();
       expect(list, hasLength(1));
       expect(list.single.reason, BlockedReason.rule);
       expect(list.single.ruleName, 'No promos');
@@ -215,188 +253,134 @@ void main() {
       expect(provider.notifications.map((n) => n.id).toList(), ['2']);
     });
 
-    test('an excluded app and an excluded channel are logged', () async {
-      final service = NotificationService();
-      await service.excludeApp('com.blocked.app');
-      await service.excludeChannel('com.shop', 'promo');
-      addTearDown(() async {
-        await service.includeApp('com.blocked.app');
-        await service.includeChannel('com.shop', 'promo');
-      });
-      Map<String, dynamic> event(String id, String pkg, String? channel) => {
-        'method': 'onNotificationReceived',
-        'packageName': pkg,
-        'appName': 'App',
-        'title': 'title $id',
-        'body': 'body',
-        'id': id,
-        'channelId': channel,
-        'channelName': channel,
-        'key': 'key-$id',
-        'timestamp': DateTime.now().millisecondsSinceEpoch,
-        'seq': 1,
-      };
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(_channel, (call) async {
-            if (call.method != 'drainPendingEvents') return null;
-            return {
-              'ready': true,
-              'events': [
-                event('1', 'com.blocked.app', null),
-                event('2', 'com.shop', 'promo'),
-                event('3', 'com.shop', 'orders'),
-              ],
-            };
-          });
-      final received = <AppNotification>[];
-      final sub = service.notificationsStream.listen(received.add);
-      await service.drainPendingEvents();
-      await sub.cancel();
-
-      expect(received.map((n) => n.id).toList(), ['3']);
-      final list = await BlockedLogStore().load();
-      final byId = {for (final e in list) e.id: e};
-      expect(byId.keys.toSet(), {'1', '2'});
-      expect(byId['1']!.reason, BlockedReason.excludedApp);
-      expect(byId['2']!.reason, BlockedReason.excludedChannel);
-      expect(byId['2']!.channelId, 'promo');
-      expect(byId['2']!.key, 'key-2');
+    test('snooze and important rules are not logged', () async {
+      final provider = newProvider();
+      for (final action in ['snooze', 'important']) {
+        await provider.addRule(
+          Rule.tryParse({
+            'name': action,
+            'action': action,
+            if (action == 'snooze') 'snoozeMinutes': 30,
+            'anyWords': ['sale'],
+          })!,
+        );
+      }
+      await provider.debugIngest(note('1'));
+      expect(await log.load(), isEmpty);
     });
+
+    test('an update of the same notification takes one place', () async {
+      final provider = newProvider();
+      await addIgnoreRule(provider);
+      await provider.debugIngest(note('1', body: 'sale 10 percent'));
+      await provider.debugIngest(note('1', body: 'sale 20 percent'));
+      final list = await log.load();
+      expect(list, hasLength(1));
+      expect(list.single.body, 'sale 20 percent');
+    });
+
+    for (final sync in [true, false]) {
+      test('a failed log write does not stop capture (sync: $sync)', () async {
+        final failing = _FailingLog(sync: sync);
+        final store = _Store();
+        final provider = newProvider(store: store, blockedLog: failing);
+        await addIgnoreRule(provider);
+        await provider.debugIngest(note('1'));
+        await provider.debugIngest(note('2', body: 'your order shipped'));
+        expect(failing.calls, 1);
+        expect(store.saved, ['2']);
+        expect(provider.notifications.map((n) => n.id).toList(), ['2']);
+      });
+    }
   });
 
   group('actions', () {
     test('restore saves the notification and removes the log entry', () async {
       final store = _Store();
-      final provider = NotificationProvider(
-        autoInitialize: false,
-        enableSummaryNotificationUpdates: false,
-        store: store,
-      );
-      addTearDown(provider.dispose);
-      await provider.addRule(
-        Rule.tryParse({
-          'name': 'No promos',
-          'action': 'ignore',
-          'anyWords': ['sale'],
-        })!,
-      );
+      final provider = newProvider(store: store);
+      await addIgnoreRule(provider);
       await provider.debugIngest(note('1'));
-      final blocked = (await provider.blockedLog.load()).single;
+      final blocked = (await log.load()).single;
 
-      expect(await provider.restoreBlocked(blocked), isTrue);
+      expect(await provider.restoreBlocked(blocked), RestoreResult.restored);
 
       // The rule that hid it does not hide it again.
       expect(provider.notifications.map((n) => n.id).toList(), ['1']);
       expect(store.saved, ['1']);
-      expect(await provider.blockedLog.load(), isEmpty);
+      expect(await log.load(), isEmpty);
     });
 
-    test('restore of a still excluded app keeps the entry', () async {
-      final service = NotificationService();
-      await service.excludeApp('com.blocked.app');
-      addTearDown(() => service.includeApp('com.blocked.app'));
-      final provider = NotificationProvider(
-        autoInitialize: false,
-        enableSummaryNotificationUpdates: false,
-        store: _Store(),
-      );
-      addTearDown(provider.dispose);
-      final e = entry(
-        '1',
-        pkg: 'com.blocked.app',
-        reason: BlockedReason.excludedApp,
-      );
-      await provider.blockedLog.add(e);
+    test('restore does not overwrite a newer notification', () async {
+      final store = _Store();
+      final provider = newProvider(store: store);
+      await provider.debugIngest(note('1', body: 'newer text'));
+      final old = entry('1', ruleId: 'r1');
+      await log.add(old);
 
-      expect(await provider.restoreBlocked(e), isFalse);
-      expect(provider.notifications, isEmpty);
-      expect(await provider.blockedLog.load(), hasLength(1));
+      expect(await provider.restoreBlocked(old), RestoreResult.newerExists);
 
-      await provider.stopBlocking(e);
-      await provider.blockedLog.add(e);
-      expect(await provider.restoreBlocked(e), isTrue);
-      expect(provider.notifications.single.id, '1');
+      expect(provider.notifications.single.body, 'newer text');
+      expect(store.saved, ['1']);
+      expect(await log.load(), hasLength(1));
     });
 
-    test('stop blocking a rule deletes it and its entries', () async {
-      final provider = NotificationProvider(
-        autoInitialize: false,
-        enableSummaryNotificationUpdates: false,
-        store: _Store(),
+    test('turn off rule disables it and removes its entries', () async {
+      final provider = newProvider();
+      await addIgnoreRule(provider);
+      await provider.debugIngest(note('1'));
+      await provider.debugIngest(note('2'));
+      await log.add(entry('3', ruleId: 'other-rule'));
+      final first = (await log.load()).firstWhere(
+        (e) => e.ruleId == provider.rules.single.id,
       );
-      addTearDown(provider.dispose);
+
+      final r = await provider.turnOffRuleFor(first);
+
+      expect(r.ruleFound, isTrue);
+      expect(r.wasEnabled, isTrue);
+      expect(r.othersStillMatch, isFalse);
+      expect(r.removed, 2);
+      // The rule is kept, so this can be undone in Rules.
+      expect(provider.rules.single.enabled, isFalse);
+      expect((await log.load()).map((e) => e.id).toList(), ['3']);
+      await provider.debugIngest(note('4'));
+      expect(provider.notifications.map((n) => n.id), contains('4'));
+    });
+
+    test('turn off rule reports another rule that still matches', () async {
+      final provider = newProvider();
+      await addIgnoreRule(provider);
       await provider.addRule(
         Rule.tryParse({
-          'name': 'No promos',
+          'name': 'Also sale',
           'action': 'ignore',
           'anyWords': ['sale'],
         })!,
       );
-      await provider.debugIngest(note('1'));
-      await provider.debugIngest(note('2'));
-      await provider.blockedLog.add(entry('3', ruleId: 'other-rule'));
-      final first = (await provider.blockedLog.load()).firstWhere(
-        (e) => e.ruleId == provider.rules.single.id,
-      );
-
-      expect(await provider.stopBlocking(first), 2);
-
-      expect(provider.rules, isEmpty);
-      final left = await provider.blockedLog.load();
-      expect(left.map((e) => e.id).toList(), ['3']);
+      final first = provider.rules.last;
+      await log.add(entry('1', ruleId: first.id, body: 'big sale today'));
+      final r = await provider.turnOffRuleFor((await log.load()).single);
+      expect(r.othersStillMatch, isTrue);
     });
 
-    test('stop blocking an app or channel includes it again', () async {
-      final service = NotificationService();
-      await service.excludeApp('com.blocked.app');
-      await service.excludeChannel('com.shop', 'promo');
-      addTearDown(() async {
-        await service.includeApp('com.blocked.app');
-        await service.includeChannel('com.shop', 'promo');
-      });
-      final provider = NotificationProvider(
-        autoInitialize: false,
-        enableSummaryNotificationUpdates: false,
-        store: _Store(),
-      );
-      addTearDown(provider.dispose);
-      final app = entry(
-        '1',
-        pkg: 'com.blocked.app',
-        reason: BlockedReason.excludedApp,
-      );
-      final channel = entry(
-        '2',
-        reason: BlockedReason.excludedChannel,
-        channelId: 'promo',
-      );
-      final other = entry(
-        '3',
-        reason: BlockedReason.excludedChannel,
-        channelId: 'orders',
-      );
-      for (final e in [app, channel, other]) {
-        await provider.blockedLog.add(e);
-      }
-
-      expect(await provider.stopBlocking(app), 1);
-      expect(await service.isAppExcluded('com.blocked.app'), isFalse);
-      expect(await provider.stopBlocking(channel), 1);
-      expect(await service.isChannelExcluded('com.shop', 'promo'), isFalse);
-      final left = await provider.blockedLog.load();
-      expect(left.map((e) => e.id).toList(), ['3']);
+    test('turn off rule says when the rule is gone', () async {
+      final provider = newProvider();
+      await log.add(entry('1', ruleId: 'deleted'));
+      final r = await provider.turnOffRuleFor((await log.load()).single);
+      expect(r.ruleFound, isFalse);
+      expect(r.removed, 1);
+      expect(await log.load(), isEmpty);
     });
   });
 
   group('BlockedLogScreen', () {
-    Future<FakeNotificationProvider> pump(
+    Future<NotificationProvider> pump(
       WidgetTester tester,
       List<BlockedEntry> entries,
     ) async {
-      final provider = FakeNotificationProvider(isListening: true);
-      addTearDown(provider.dispose);
+      final provider = newProvider();
       for (final e in entries) {
-        await tester.runAsync(() => provider.blockedLog.add(e));
+        await tester.runAsync(() => log.add(e));
       }
       await tester.pumpWidget(
         ChangeNotifierProvider<NotificationProvider>.value(
@@ -404,46 +388,55 @@ void main() {
           child: const MaterialApp(home: BlockedLogScreen()),
         ),
       );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 300)),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await settle(tester);
       return provider;
     }
 
     testWidgets('shows the empty state', (tester) async {
       await pump(tester, []);
       expect(find.text('Nothing blocked'), findsOneWidget);
+      expect(find.textContaining('handled by Android'), findsOneWidget);
     });
 
     testWidgets('lists entries with reason chips', (tester) async {
-      await pump(tester, [
-        entry('1'),
-        entry('2', pkg: 'com.x', reason: BlockedReason.excludedApp),
-      ]);
+      await pump(tester, [entry('1'), entry('2', pkg: 'com.x')]);
       expect(find.text('title 1'), findsOneWidget);
-      expect(find.text('Rule: No promos'), findsOneWidget);
-      expect(find.text('App excluded'), findsOneWidget);
+      expect(find.text('Rule: No promos'), findsNWidgets(2));
       expect(find.text('Restore'), findsNWidgets(2));
-      expect(find.text('Stop blocking'), findsNWidgets(2));
+      expect(find.text('Turn off rule'), findsNWidgets(2));
     });
 
     testWidgets('restore removes the entry', (tester) async {
       final provider = await pump(tester, [entry('1')]);
       await tester.tap(find.text('Restore'));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 300)),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
+      await settle(tester);
       expect(find.text('Nothing blocked'), findsOneWidget);
-      final left = await tester.runAsync(() => provider.blockedLog.load());
-      expect(left, isEmpty);
+      expect(await tester.runAsync(log.load), isEmpty);
+      expect(provider.notifications.single.id, '1');
+    });
+
+    testWidgets('turn off rule removes the entries and says so', (
+      tester,
+    ) async {
+      final provider = newProvider();
+      await tester.runAsync(() => addIgnoreRule(provider));
+      await tester.runAsync(() => provider.debugIngest(note('1')));
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: BlockedLogScreen()),
+        ),
+      );
+      await settle(tester);
+      await tester.tap(find.text('Turn off rule'));
+      await settle(tester);
+      expect(find.text('Nothing blocked'), findsOneWidget);
+      expect(find.textContaining('Rule turned off'), findsOneWidget);
+      expect(provider.rules.single.enabled, isFalse);
     });
 
     testWidgets('clear log asks first', (tester) async {
-      final provider = await pump(tester, [entry('1')]);
+      await pump(tester, [entry('1')]);
       await tester.tap(find.byTooltip('Clear log'));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.tap(find.text('Cancel'));
@@ -453,14 +446,20 @@ void main() {
       await tester.tap(find.byTooltip('Clear log'));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.tap(find.widgetWithText(FilledButton, 'Clear log'));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 300)),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
+      await settle(tester);
       expect(find.text('Nothing blocked'), findsOneWidget);
-      final left = await tester.runAsync(() => provider.blockedLog.load());
-      expect(left, isEmpty);
+      expect(await tester.runAsync(log.load), isEmpty);
     });
   });
+}
+
+/// Lets real file I/O finish, then draws the frames after it. File work takes
+/// several real event-loop turns, so this alternates a few times.
+Future<void> settle(WidgetTester tester) async {
+  for (var i = 0; i < 20; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }

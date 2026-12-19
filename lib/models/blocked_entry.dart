@@ -1,10 +1,12 @@
 import 'notification_model.dart' show AppNotification;
 
 /// Why a notification was kept out of the app.
+///
+/// Only ignore rules are logged. Excluded apps and channels are dropped on the
+/// Android side before Dart sees them, so they are not here. The reason is
+/// stored with each entry so a later native log-only event can add more.
 enum BlockedReason {
-  rule('rule'),
-  excludedApp('excluded_app'),
-  excludedChannel('excluded_channel');
+  rule('rule');
 
   const BlockedReason(this.wireName);
 
@@ -41,6 +43,14 @@ class BlockedEntry {
   /// Longest body kept. The log holds message text, so it keeps little of it.
   static const int maxBodyLength = 200;
 
+  /// Longest title, name and key kept.
+  static const int maxFieldLength = 200;
+
+  static String _cap(String v, [int max = maxFieldLength]) =>
+      v.length > max ? v.substring(0, max) : v;
+
+  static String? _capOrNull(String? v) => v == null ? null : _cap(v);
+
   final String id;
   final String packageName;
   final String appName;
@@ -72,20 +82,17 @@ class BlockedEntry {
     return BlockedEntry(
       id: n.id,
       packageName: n.packageName,
-      appName: n.appName,
-      title: n.title,
-      body:
-          n.body.length > maxBodyLength
-              ? n.body.substring(0, maxBodyLength)
-              : n.body,
+      appName: _cap(n.appName),
+      title: _cap(n.title),
+      body: _cap(n.body, maxBodyLength),
       notificationTime: n.timestamp,
       blockedAt: blockedAt,
       reason: reason,
       ruleId: ruleId,
-      ruleName: ruleName,
+      ruleName: _capOrNull(ruleName),
       channelId: n.channelId,
-      channelName: n.channelName,
-      key: n.key,
+      channelName: _capOrNull(n.channelName),
+      key: _capOrNull(n.key),
       hasContentIntent: n.hasContentIntent,
     );
   }

@@ -1,43 +1,39 @@
-import 'dart:async' show Completer;
 import 'dart:convert' show jsonDecode, jsonEncode;
+import 'dart:io' show Directory, File;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:shared_preferences/shared_preferences.dart'
-    show SharedPreferences;
+import 'package:path_provider/path_provider.dart'
+    show getApplicationSupportDirectory;
 
 import '../models/blocked_entry.dart' show BlockedEntry;
 
-/// Keeps a short log of notifications that were dropped, in SharedPreferences
-/// as one JSON list, newest first.
+/// Keeps a short log of notifications that an ignore rule hid, in one JSON file
+/// in the app support folder, newest first.
 ///
-/// Privacy: the log holds message text. It stays on this device, never goes
-/// into the database, an export or any network call, keeps at most
-/// [maxEntries] entries of [maxAge], and the user can clear it from the
-/// Blocked log screen. Bodies are cut to [BlockedEntry.maxBodyLength].
+/// Privacy: the log holds message text. It stays on this device. It is not in
+/// the database, in an export or backup file made by the app, or in any
+/// network call, and the Android backup rules leave the file out of cloud
+/// backup and device transfer. It keeps at most [maxEntries] entries of
+/// [maxAge], text is cut short (see [BlockedEntry]), and the user can clear it
+/// from the Blocked log screen.
 class BlockedLogStore {
-  static const _key = 'blocked_log_v1';
+  /// [directory] says where the file lives; tests pass a temporary folder.
+  BlockedLogStore({Future<Directory> Function()? directory})
+    : _directory = directory ?? getApplicationSupportDirectory;
+
+  static const fileName = 'notihub_blocked_log.json';
   static const maxEntries = 200;
   static const maxAge = Duration(days: 7);
 
-  // Every change reads then writes the whole list. The service and the provider
-  // each hold a store, so the changes of all stores run one after another.
-  static Future<void> _queue = Future<void>.value();
+  final Future<Directory> Function() _directory;
 
-  /// A widget test can end with a change still queued in its fake-async zone,
-  /// which would block every later change. Tests reset the queue in setUp.
-  @visibleForTesting
-  static void debugResetQueue() => _queue = Future<void>.value();
+  // Every change reads then writes the whole list, so changes run one after
+  // another. One store is shared by the provider and the screen.
+  Future<void> _queue = Future<void>.value();
 
   Future<T> _serial<T>(Future<T> Function() task) {
-    final done = Completer<T>();
-    _queue = _queue.then((_) async {
-      try {
-        done.complete(await task());
-      } catch (e, stack) {
-        done.completeError(e, stack);
-      }
-    });
-    return done.future;
+    final next = _queue.then((_) => task());
+    _queue = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
   }
 
   /// The entries, newest first, without the ones older than [maxAge].
@@ -66,16 +62,20 @@ class BlockedLogStore {
   });
 
   Future<void> clear() => _serial(() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_key);
+    final file = await _file();
+    if (await file.exists()) await file.delete();
   });
 
+  Future<File> _file() async {
+    final dir = await _directory();
+    return File('${dir.path}/$fileName');
+  }
+
   Future<List<BlockedEntry>> _read(DateTime now) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_key);
-    if (raw == null) return [];
     try {
-      final decoded = jsonDecode(raw);
+      final file = await _file();
+      if (!await file.exists()) return [];
+      final decoded = jsonDecode(await file.readAsString());
       if (decoded is! List) return [];
       final cutoff = now.subtract(maxAge);
       final list =
@@ -87,15 +87,18 @@ class BlockedLogStore {
       list.sort((a, b) => b.blockedAt.compareTo(a.blockedAt));
       return list;
     } catch (_) {
+      // Unreadable or corrupt: start again with an empty log.
       return [];
     }
   }
 
+  /// Writes to a temporary file, then renames it over the log, so a crash
+  /// never leaves a half-written log.
   Future<void> _write(List<BlockedEntry> list) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _key,
-      jsonEncode(list.map((e) => e.toJson()).toList()),
-    );
+    final file = await _file();
+    await file.parent.create(recursive: true);
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(jsonEncode(list.map((e) => e.toJson()).toList()));
+    await tmp.rename(file.path);
   }
 }

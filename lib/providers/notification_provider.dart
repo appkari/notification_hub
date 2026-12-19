@@ -1,4 +1,4 @@
-import 'dart:async' show Completer, StreamSubscription, Timer;
+import 'dart:async' show Completer, StreamSubscription, Timer, unawaited;
 import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:ui' show AppLifecycleState;
 
@@ -40,6 +40,31 @@ import '../utils/history_retention.dart'
 import 'package:shared_preferences/shared_preferences.dart'
     show SharedPreferences;
 import 'package:drift/drift.dart' show Value;
+
+/// What [NotificationProvider.restoreBlocked] did.
+enum RestoreResult { restored, newerExists }
+
+/// What [NotificationProvider.turnOffRuleFor] did.
+class StopBlockingResult {
+  const StopBlockingResult({
+    required this.ruleFound,
+    this.wasEnabled = false,
+    required this.othersStillMatch,
+    required this.removed,
+  });
+
+  /// False when the rule no longer exists.
+  final bool ruleFound;
+
+  /// False when the rule was already off.
+  final bool wasEnabled;
+
+  /// Another enabled ignore rule would still hide the same notification.
+  final bool othersStillMatch;
+
+  /// How many log entries were removed.
+  final int removed;
+}
 
 class NotificationProvider with ChangeNotifier {
   NotificationProvider({
@@ -963,7 +988,7 @@ class NotificationProvider with ChangeNotifier {
             : evaluateRules(_rules, notification, DateTime.now());
     if (outcome.ignore) {
       // A rule says not to keep this one. Note it in the blocked log.
-      await _logBlockedByRule(notification);
+      _logBlockedByRule(notification);
       if (shouldLog) {
         debugPrint(
           'NotificationProvider: Notification \\${notification.id} ignored by a rule.',
@@ -1105,19 +1130,30 @@ class NotificationProvider with ChangeNotifier {
     }
   }
 
-  Future<void> _logBlockedByRule(AppNotification notification) async {
+  /// Notes a rule-ignored notification in the blocked log. It does not wait for
+  /// the write and never throws: the log is best effort and must not slow or
+  /// stop capture.
+  void _logBlockedByRule(AppNotification notification) {
     final now = DateTime.now();
     final stored = firstIgnoringRule(_rules, notification, now);
     try {
-      await _blockedLog.add(
-        BlockedEntry.fromNotification(
-          notification,
-          reason: BlockedReason.rule,
-          blockedAt: now,
-          ruleId: stored?.id,
-          ruleName: stored?.rule.name,
-        ),
-        now: now,
+      unawaited(
+        _blockedLog
+            .add(
+              BlockedEntry.fromNotification(
+                notification,
+                reason: BlockedReason.rule,
+                blockedAt: now,
+                ruleId: stored?.id,
+                ruleName: stored?.rule.name,
+              ),
+              now: now,
+            )
+            .catchError((Object e) {
+              debugPrint(
+                'NotificationProvider: could not write blocked log: $e',
+              );
+            }),
       );
     } catch (e) {
       debugPrint('NotificationProvider: could not write blocked log: $e');
@@ -1126,65 +1162,59 @@ class NotificationProvider with ChangeNotifier {
 
   /// Puts a blocked notification back among the visible ones. It is saved like
   /// any other notification; rules are not applied again, or the rule that hid
-  /// it would hide it again. Returns false, and keeps the log entry, when its
-  /// app or channel is still excluded, because the list would hide it.
-  Future<bool> restoreBlocked(BlockedEntry entry) => _serial(() async {
+  /// it would hide it again. A visible notification of the same app and id that
+  /// is newer than the entry is not overwritten: the result is
+  /// [RestoreResult.newerExists] and the log entry stays.
+  Future<RestoreResult> restoreBlocked(BlockedEntry entry) => _serial(() async {
     final notification = entry.toNotification();
-    if (entry.reason != BlockedReason.rule) {
-      final exclusionSets = await Future.wait<Set<String>>([
-        _notificationService.getExcludedApps(),
-        _notificationService.getExcludedChannelKeys(),
-      ]);
-      if (!_isNotificationAllowed(
-        notification,
-        exclusionSets[0],
-        exclusionSets[1],
-      )) {
-        return false;
-      }
-    }
+    final hasNewer = _notifications.any(
+      (n) =>
+          n.id == notification.id &&
+          n.packageName == notification.packageName &&
+          n.timestamp.isAfter(notification.timestamp),
+    );
+    if (hasNewer) return RestoreResult.newerExists;
     await _ingestSaved(notification, false, applyRules: false);
     _notifications.sort((a, b) => b.timestamp.compareTo(a.timestamp));
     await _blockedLog.removeWhere((e) => e.identity == entry.identity);
     _updatePersistentSummaryNotification();
     notifyListeners();
-    return true;
+    return RestoreResult.restored;
   });
 
-  /// Stops the cause of [entry]: includes its app or channel again, or deletes
-  /// its rule. Then removes every log entry with that cause. Returns how many
-  /// entries were removed.
-  Future<int> stopBlocking(BlockedEntry entry) async {
-    switch (entry.reason) {
-      case BlockedReason.excludedApp:
-        await includeApp(entry.packageName);
-        return _blockedLog.removeWhere(
-          (e) =>
-              e.reason == BlockedReason.excludedApp &&
-              e.packageName == entry.packageName,
-        );
-      case BlockedReason.excludedChannel:
-        final channelId = entry.channelId;
-        if (channelId == null) return 0;
-        await setChannelEnabled(
-          packageName: entry.packageName,
-          channelId: channelId,
-          enabled: true,
-        );
-        return _blockedLog.removeWhere(
-          (e) =>
-              e.reason == BlockedReason.excludedChannel &&
-              e.packageName == entry.packageName &&
-              e.channelId == channelId,
-        );
-      case BlockedReason.rule:
-        final ruleId = entry.ruleId;
-        if (ruleId == null) return 0;
-        await removeRule(ruleId);
-        return _blockedLog.removeWhere(
-          (e) => e.reason == BlockedReason.rule && e.ruleId == ruleId,
-        );
+  /// Turns off the rule that hid [entry], so the change can be undone from the
+  /// Rules screen, then removes every log entry of that rule.
+  Future<StopBlockingResult> turnOffRuleFor(BlockedEntry entry) async {
+    final ruleId = entry.ruleId;
+    final now = DateTime.now();
+    StoredRule? rule;
+    for (final r in _rules) {
+      if (r.id == ruleId) rule = r;
     }
+    if (rule == null) {
+      final removed = await _blockedLog.removeWhere((e) => e.ruleId == ruleId);
+      return StopBlockingResult(
+        ruleFound: false,
+        othersStillMatch: false,
+        removed: removed,
+      );
+    }
+    final wasEnabled = rule.enabled;
+    if (wasEnabled) await setRuleEnabled(rule.id, false);
+    final othersStillMatch =
+        firstIgnoringRule(
+          _rules.where((r) => r.id != rule!.id),
+          entry.toNotification(),
+          now,
+        ) !=
+        null;
+    final removed = await _blockedLog.removeWhere((e) => e.ruleId == ruleId);
+    return StopBlockingResult(
+      ruleFound: true,
+      wasEnabled: wasEnabled,
+      othersStillMatch: othersStillMatch,
+      removed: removed,
+    );
   }
 
   /// Runs the same path as a notification arriving from the listener.
