@@ -17,6 +17,8 @@ import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
 import '../utils/excluded_apps.dart' show pruneUninstalledApps;
 import '../theme/app_theme.dart';
+import '../widgets/quiet_hours_settings_section.dart'
+    show QuietHoursSettingsSection;
 import '../widgets/privacy/privacy_settings_section.dart'
     show PrivacySettingsSection;
 
@@ -443,6 +445,8 @@ class SettingsScreenState extends State<SettingsScreen>
                   );
                 },
               ),
+
+              const QuietHoursSettingsSection(),
 
               const PrivacySettingsSection(),
 

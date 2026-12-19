@@ -70,6 +70,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
   bool _showBackground = false;
   int _loadToken = 0;
   Set<String> _excludedApps = {};
+  Set<String> _lowPriority = {};
   Map<String, int> _retention = {};
   bool _retentionUnreadable = false;
   final Map<String, Future<Uint8List?>> _iconFutures = {};
@@ -115,6 +116,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
               );
       if (!mounted || token != _loadToken) return;
       _excludedApps = excludedApps;
+      _lowPriority = {...provider.lowPriorityApps};
       final retention = await provider.getHistoryRetentionOverrides();
       if (!mounted || token != _loadToken) return;
       final unreadable = await provider.retentionSettingsUnreadable();
@@ -436,67 +438,107 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                                 ),
                             ],
                           ),
-                          trailing: Checkbox(
-                            value: isSelected,
-                            onChanged: (checked) async {
-                              final provider =
-                                  Provider.of<NotificationProvider>(
-                                    context,
-                                    listen: false,
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                key: Key('low_priority_${app.packageName}'),
+                                tooltip:
+                                    _lowPriority.contains(app.packageName)
+                                        ? 'Low priority in quiet hours (on)'
+                                        : 'Low priority in quiet hours (off)',
+                                icon: Icon(
+                                  _lowPriority.contains(app.packageName)
+                                      ? Icons.bedtime
+                                      : Icons.bedtime_outlined,
+                                ),
+                                onPressed: () async {
+                                  final provider =
+                                      Provider.of<NotificationProvider>(
+                                        context,
+                                        listen: false,
+                                      );
+                                  final on =
+                                      !_lowPriority.contains(app.packageName);
+                                  setState(() {
+                                    if (on) {
+                                      _lowPriority.add(app.packageName);
+                                    } else {
+                                      _lowPriority.remove(app.packageName);
+                                    }
+                                  });
+                                  await provider.setLowPriority(
+                                    app.packageName,
+                                    on,
                                   );
-                              final messenger = ScaffoldMessenger.of(context);
-                              setState(() {
-                                if (checked == true) {
-                                  _excludedApps.remove(app.packageName);
-                                } else {
-                                  _excludedApps.add(app.packageName);
-                                }
-                              });
-                              if (checked == true) {
-                                await provider.includeApp(app.packageName);
-                              } else {
-                                final removed = await provider.excludeApp(
-                                  app.packageName,
-                                );
-                                if (!mounted) return;
-                                messenger
-                                  ..clearSnackBars()
-                                  ..showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        '${app.name} excluded — ${removed.length} notification${removed.length == 1 ? '' : 's'} removed',
-                                      ),
-                                      action: SnackBarAction(
-                                        label: 'UNDO',
-                                        onPressed: () async {
-                                          await provider.includeApp(
-                                            app.packageName,
-                                          );
-                                          await provider.restoreNotifications(
-                                            removed,
-                                          );
-                                          if (mounted) {
-                                            setState(() {
-                                              _excludedApps.remove(
+                                },
+                              ),
+                              Checkbox(
+                                value: isSelected,
+                                onChanged: (checked) async {
+                                  final provider =
+                                      Provider.of<NotificationProvider>(
+                                        context,
+                                        listen: false,
+                                      );
+                                  final messenger = ScaffoldMessenger.of(
+                                    context,
+                                  );
+                                  setState(() {
+                                    if (checked == true) {
+                                      _excludedApps.remove(app.packageName);
+                                    } else {
+                                      _excludedApps.add(app.packageName);
+                                    }
+                                  });
+                                  if (checked == true) {
+                                    await provider.includeApp(app.packageName);
+                                  } else {
+                                    final removed = await provider.excludeApp(
+                                      app.packageName,
+                                    );
+                                    if (!mounted) return;
+                                    messenger
+                                      ..clearSnackBars()
+                                      ..showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            '${app.name} excluded — ${removed.length} notification${removed.length == 1 ? '' : 's'} removed',
+                                          ),
+                                          action: SnackBarAction(
+                                            label: 'UNDO',
+                                            onPressed: () async {
+                                              await provider.includeApp(
                                                 app.packageName,
                                               );
-                                              _sortApps();
-                                              _filterApps();
-                                            });
-                                          }
-                                        },
-                                      ),
-                                      duration: const Duration(seconds: 5),
-                                    ),
-                                  );
-                              }
-                              if (!mounted) return;
-                              // Re-sort in place: no spinner, scroll kept.
-                              setState(() {
-                                _sortApps();
-                                _filterApps();
-                              });
-                            },
+                                              await provider
+                                                  .restoreNotifications(
+                                                    removed,
+                                                  );
+                                              if (mounted) {
+                                                setState(() {
+                                                  _excludedApps.remove(
+                                                    app.packageName,
+                                                  );
+                                                  _sortApps();
+                                                  _filterApps();
+                                                });
+                                              }
+                                            },
+                                          ),
+                                          duration: const Duration(seconds: 5),
+                                        ),
+                                      );
+                                  }
+                                  if (!mounted) return;
+                                  // Re-sort in place: no spinner, scroll kept.
+                                  setState(() {
+                                    _sortApps();
+                                    _filterApps();
+                                  });
+                                },
+                              ),
+                            ],
                           ),
                         );
                       },

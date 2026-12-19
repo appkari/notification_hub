@@ -26,6 +26,8 @@ import '../services/rule_engine.dart'
     show RuleOutcome, StoredRule, evaluateRules;
 import '../services/rule_store.dart' show RuleStore;
 import '../services/home_widget_sync.dart' show HomeWidgetSync;
+import '../utils/quiet_hours.dart'
+    show DigestSummary, QuietHoursConfig, quietWindowEnd, summarizeDigest;
 import '../utils/widget_summary.dart' show WidgetSummary;
 import '../utils/history_retention.dart'
     show
@@ -46,7 +48,9 @@ class NotificationProvider with ChangeNotifier {
     bool autoInitialize = true,
     bool enableSummaryNotificationUpdates = true,
     HomeWidgetSync? widgetSync,
-  }) : _widgetSync = widgetSync ?? HomeWidgetSync(),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now,
+       _widgetSync = widgetSync ?? HomeWidgetSync(),
        _notificationService = notificationService ?? NotificationService(),
        _ownsNotificationService = notificationService == null,
        _iconCacheService = iconCacheService ?? IconCacheService(),
@@ -64,6 +68,21 @@ class NotificationProvider with ChangeNotifier {
   final NotificationStore _store;
   final RuleStore _ruleStore;
   List<StoredRule> _rules = [];
+
+  /// Time source for quiet hours. Replaced in tests.
+  final DateTime Function() _clock;
+
+  QuietHoursConfig _quiet = QuietHoursConfig.disabled;
+  bool _quietUnreadable = false;
+  Set<String> _lowPriorityApps = {};
+
+  /// Notifications held by quiet hours, as "package|id" to the epoch millis
+  /// when the window ends. Held items stay in [_notifications] (and in the
+  /// database); they are only left out of the main list until then.
+  final Map<String, int> _heldUntil = {};
+  Timer? _holdTimer;
+  static const _lowPriorityKey = 'quiet_hours_low_priority_apps';
+  static const _heldKey = 'quiet_hours_held_until_v1';
 
   /// Notifications hidden by a snooze rule, as "package|id" to epoch millis.
   final Map<String, int> _snoozedUntil = {};
@@ -200,13 +219,181 @@ class NotificationProvider with ChangeNotifier {
 
   String _snoozeKey(AppNotification n) => '${n.packageName}|${n.id}';
 
-  /// The saved notifications, without the ones a snooze rule is hiding.
+  /// The saved notifications, without the ones a snooze rule is hiding and
+  /// the ones quiet hours are holding for the digest.
   List<AppNotification> get _visible {
-    if (_snoozedUntil.isEmpty) return _notifications;
+    if (_snoozedUntil.isEmpty && _heldUntil.isEmpty) return _notifications;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final heldNow = _clock().millisecondsSinceEpoch;
     return _notifications
-        .where((n) => (_snoozedUntil[_snoozeKey(n)] ?? 0) <= now)
+        .where(
+          (n) =>
+              (_snoozedUntil[_snoozeKey(n)] ?? 0) <= now &&
+              (_heldUntil[_snoozeKey(n)] ?? 0) <= heldNow,
+        )
         .toList();
+  }
+
+  /// Quiet hours settings. Off until the user turns them on.
+  QuietHoursConfig get quietHours => _quiet;
+
+  /// True when the saved quiet hours settings could not be read or were out
+  /// of range. Quiet hours then stay off and nothing is held.
+  bool get quietHoursUnreadable => _quietUnreadable;
+
+  /// Apps the user marked low priority. Only these are held.
+  Set<String> get lowPriorityApps => Set.unmodifiable(_lowPriorityApps);
+
+  bool isLowPriority(String packageName) =>
+      _lowPriorityApps.contains(packageName);
+
+  /// Notifications held right now (newest first). They are still saved,
+  /// searchable and exported; the digest card shows them.
+  List<AppNotification> get heldNotifications {
+    if (_heldUntil.isEmpty) return const [];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final heldNow = _clock().millisecondsSinceEpoch;
+    return _notifications
+        .where(
+          (n) =>
+              !n.isRemoved &&
+              (_heldUntil[_snoozeKey(n)] ?? 0) > heldNow &&
+              (_snoozedUntil[_snoozeKey(n)] ?? 0) <= now,
+        )
+        .toList()
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+  }
+
+  /// One summary of everything held now.
+  DigestSummary get digestSummary => summarizeDigest(heldNotifications);
+
+  /// When the earliest running hold ends, or null when nothing is held.
+  DateTime? get digestReleaseAt {
+    final held = heldNotifications;
+    if (held.isEmpty) return null;
+    final ms = held
+        .map((n) => _heldUntil[_snoozeKey(n)]!)
+        .reduce((a, b) => a < b ? a : b);
+    return DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  /// The end of the window that holds [n] now, or null when [n] is not held.
+  /// The time of posting decides, not the time of processing, so a post that
+  /// waited in the Android queue while the app was closed is judged as of when
+  /// it arrived. A window that has already ended holds nothing.
+  DateTime? _holdEnd(AppNotification n, {required bool important}) {
+    if (important) return null;
+    if (!_quiet.hasWindow || !_lowPriorityApps.contains(n.packageName)) {
+      return null;
+    }
+    final now = _clock();
+    final at = n.timestamp.isAfter(now) ? now : n.timestamp;
+    final end = quietWindowEnd(_quiet, at);
+    if (end == null || !end.isAfter(now)) return null;
+    return end;
+  }
+
+  Future<void> _saveHeld() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_heldKey, jsonEncode(_heldUntil));
+    } catch (e) {
+      debugPrint('NotificationProvider: could not save held list: $e');
+    }
+  }
+
+  /// Reads quiet hours settings. Any problem leaves quiet hours off.
+  Future<void> _loadQuietHours(SharedPreferences prefs) async {
+    final read = QuietHoursConfig.read(prefs);
+    _quiet = read.config;
+    _quietUnreadable = read.unreadable;
+    try {
+      _lowPriorityApps = (prefs.getStringList(_lowPriorityKey) ?? []).toSet();
+      final raw = prefs.getString(_heldKey);
+      if (raw != null) {
+        final map = jsonDecode(raw);
+        if (map is Map) {
+          map.forEach((k, v) {
+            if (k is String && v is int) _heldUntil[k] = v;
+          });
+        }
+      }
+    } catch (e) {
+      // Holding nothing is the safe answer when the lists cannot be read.
+      debugPrint('NotificationProvider: could not read quiet hours: $e');
+      _lowPriorityApps = {};
+      _heldUntil.clear();
+      _quiet = QuietHoursConfig.disabled;
+      _quietUnreadable = true;
+    }
+    _expireHeld(notify: false);
+  }
+
+  /// Drops finished holds and arms a timer for the next one to end. Items
+  /// whose hold ended simply show in the main list again.
+  void _expireHeld({bool notify = true}) {
+    if (_disposed) return;
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    final now = _clock().millisecondsSinceEpoch;
+    final before = _heldUntil.length;
+    _heldUntil.removeWhere((_, until) => until <= now);
+    if (_heldUntil.length != before) {
+      _saveHeld();
+      if (notify) {
+        _updatePersistentSummaryNotification();
+        _scheduleNotifyListeners();
+      }
+    }
+    if (_heldUntil.isEmpty) return;
+    final next = _heldUntil.values.reduce((a, b) => a < b ? a : b);
+    _holdTimer = Timer(Duration(milliseconds: next - now + 50), _expireHeld);
+  }
+
+  /// Moves everything held into the main list now. Nothing is deleted.
+  Future<void> releaseHeld({bool Function(String key)? only}) async {
+    final before = _heldUntil.length;
+    _heldUntil.removeWhere((k, _) => only == null || only(k));
+    if (_heldUntil.length == before) return;
+    await _saveHeld();
+    _expireHeld(notify: false);
+    _updatePersistentSummaryNotification();
+    notifyListeners();
+  }
+
+  /// Saves new quiet hours settings. Held items are released first, so a
+  /// change (including turning the feature off) never leaves anything hidden.
+  Future<void> setQuietHours(QuietHoursConfig config) async {
+    if (!config.isValid) return;
+    _quiet = config;
+    _quietUnreadable = false;
+    final release = releaseHeld();
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await config.write(prefs);
+    } catch (e) {
+      debugPrint('NotificationProvider: could not save quiet hours: $e');
+    }
+    await release;
+  }
+
+  /// Marks or unmarks an app as low priority. Unmarking releases what is held
+  /// from that app.
+  Future<void> setLowPriority(String packageName, bool value) async {
+    final next = {..._lowPriorityApps};
+    if (value ? !next.add(packageName) : !next.remove(packageName)) return;
+    _lowPriorityApps = next;
+    notifyListeners();
+    if (!value) {
+      await releaseHeld(only: (k) => k.startsWith('$packageName|'));
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_lowPriorityKey, next.toList()..sort());
+    } catch (e) {
+      debugPrint('NotificationProvider: could not save low priority: $e');
+    }
   }
 
   /// True when an enabled "important" rule matches [n].
@@ -335,6 +522,7 @@ class NotificationProvider with ChangeNotifier {
       _historyDays = prefs.getInt('historyDays') ?? 7;
       _collapseRepeats = prefs.getBool(_collapseRepeatsKey) ?? true;
       _widgetShowItems = prefs.getBool(HomeWidgetSync.showItemsKey) ?? false;
+      await _loadQuietHours(prefs);
       await _loadRules();
       if (_disposed) return;
       await _notificationService.initialize();
@@ -775,6 +963,7 @@ class NotificationProvider with ChangeNotifier {
               n.packageName == notification.packageName,
         );
         _removeSnooze(notification);
+        if (_heldUntil.remove(_snoozeKey(notification)) != null) _saveHeld();
         await _store.deleteNotification(
           notification.packageName,
           notification.id,
@@ -814,6 +1003,7 @@ class NotificationProvider with ChangeNotifier {
         _foldedTrayKeys[_snoozeKey(notification)] = keys;
       }
       _snoozedUntil.remove(oldKey);
+      _heldUntil.remove(oldKey);
       if (carriedSnooze != null) {
         _snoozedUntil[_snoozeKey(notification)] = carriedSnooze;
       }
@@ -872,6 +1062,17 @@ class NotificationProvider with ChangeNotifier {
         _saveSnoozed();
         _expireSnoozed();
       }
+    }
+    // Quiet hours: judged on every post, so an older hold for the same app and
+    // id never outlives the window it was made for.
+    final holdEnd = _holdEnd(notification, important: outcome.important);
+    final holdKey = _snoozeKey(notification);
+    if (holdEnd == null) {
+      if (_heldUntil.remove(holdKey) != null) _saveHeld();
+    } else {
+      _heldUntil[holdKey] = holdEnd.millisecondsSinceEpoch;
+      _saveHeld();
+      _expireHeld(notify: false);
     }
     await _store.insertNotification(
       _toDbNotification(
@@ -1007,6 +1208,7 @@ class NotificationProvider with ChangeNotifier {
           n.id == removedNotif.id && n.packageName == removedNotif.packageName,
     );
     _removeSnooze(removedNotif);
+    if (_heldUntil.remove(_snoozeKey(removedNotif)) != null) _saveHeld();
     _foldedTrayKeys.remove(_snoozeKey(removedNotif));
     if (shouldLog) {
       debugPrint(
@@ -1895,8 +2097,10 @@ class NotificationProvider with ChangeNotifier {
   void _updatePersistentSummaryNotification() {
     if (_disposed || !_enableSummaryNotificationUpdates) return;
     _updateHomeWidget();
+    // Held items count here too: the persistent notification must not hide
+    // that something is waiting in the digest.
     final saved =
-        _visible.where((n) => !n.isRemoved).toList()
+        [..._visible, ...heldNotifications].where((n) => !n.isRemoved).toList()
           ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
     final packages = <String>[];
     for (final n in saved) {
@@ -1917,6 +2121,8 @@ class NotificationProvider with ChangeNotifier {
 
   void _onAppLifecycleStateChange(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      // A timer may not have run while the app was in the background.
+      _expireHeld();
       _recheckPermissionOnResume();
     }
   }
@@ -1946,6 +2152,7 @@ class NotificationProvider with ChangeNotifier {
     _lifecycleListener?.dispose();
     _notifyThrottle?.cancel();
     _snoozeTimer?.cancel();
+    _holdTimer?.cancel();
     _widgetSync.dispose();
     _subscription?.cancel();
     if (_ownsNotificationService) {

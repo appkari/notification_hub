@@ -8,6 +8,7 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 - **App Grouping**: Notifications are neatly organized by app for better management
 - **Notification Filtering**: Exclude specific apps from notification capture with a simple long press
 - **Silent and Ongoing Sections**: Below the saved notifications on the home screen, like the Silent section of the notification shade, the app lists the silent and ongoing notifications currently in the notification bar. Tap a silent one to save it in Notification Hub and remove it from the bar. Ongoing notifications (for example foreground services) cannot be removed by any app; tap one to snooze it for a chosen time (Android may refuse). Snoozed ones stay listed with their return time, and each ongoing row has a button for the app's Android notification settings
+- **Quiet Hours and Digest** (off by default): Choose a daily window and mark apps as low priority. During the window their notifications are held and shown as one digest card at the top of the inbox, then return to the inbox when the window ends. Nothing is deleted; held items stay searchable and in exports
 - **Draggable Clear Button**: The Clear All action is a round tick button you can drag anywhere on the screen; it remembers its position
 - **History Search**: Search cleared notifications by title, text, app or channel
 - **One-tap Code Copy**: A "Copy code" chip appears on notifications that carry a one-time code (OTP, login, password and similar)
