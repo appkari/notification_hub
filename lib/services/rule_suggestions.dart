@@ -9,9 +9,13 @@ class RuleSuggestion {
   final String id;
 
   /// Plain sentence for the card, for example
-  /// "You dismissed 40 Swiggy notifications mentioning 'offer' this week.
+  /// "You received 40 Swiggy notifications mentioning 'offer' this week.
   /// Hide them?".
   final String text;
+
+  /// The same card text without any word taken from a message. Shown while
+  /// "hide message text" is on.
+  final String maskedText;
 
   /// How many archived notifications fit the cause.
   final int evidence;
@@ -19,15 +23,27 @@ class RuleSuggestion {
   /// Ready to save through the normal add-rule path.
   final Rule rule;
 
+  /// Rule name with no message word, used while hiding is on.
+  final String maskedName;
+
+  /// [rule] saved under [maskedName].
+  Rule get maskedRule {
+    final json = Map<String, dynamic>.from(rule.toJson());
+    json['name'] = maskedName;
+    return Rule.tryParse(json) ?? rule;
+  }
+
   const RuleSuggestion({
     required this.id,
     required this.text,
+    required this.maskedText,
+    required this.maskedName,
     required this.evidence,
     required this.rule,
   });
 }
 
-/// Finds rules worth suggesting from the notifications the user dismissed.
+/// Finds rules worth suggesting from the notifications the user received.
 ///
 /// Pure and deterministic: no network, no clock except [now], no storage. The
 /// same input always gives the same output.
@@ -60,6 +76,20 @@ class SuggestionEngine {
 
   /// A rule already handles this share of the matching items: do not repeat it.
   static const double _coveredShare = 0.8;
+
+  /// Words that mark codes and secrets. A suggestion never hides by these, so
+  /// it cannot silence one-time passwords or security messages.
+  static const Set<String> _sensitiveWords = {
+    'otp',
+    'code',
+    'codes',
+    'pin',
+    'password',
+    'passcode',
+    'cvv',
+    'verification',
+    'verify',
+  };
 
   static const Set<String> _stopWords = {
     'about',
@@ -226,25 +256,33 @@ class SuggestionEngine {
     required List<StoredRule> rules,
     String? channel,
   }) {
-    final matching = [
-      for (final n in items)
-        if (_text(n).contains(word)) n,
-    ];
-    if (_covered(matching, rules, (o) => o.ignore)) return null;
-    final where = channel == null ? appName : '$appName in "$channel"';
     final rule = Rule.tryParse({
       'name': _limit('Hide $appName "$word"', 80),
       'action': RuleAction.ignore.name,
-      'appNames': [appName.toLowerCase()],
+      // Exact package: a short app name such as "Mi" would match many apps.
+      'packages': [pkg.toLowerCase()],
       if (channel != null) 'channels': [channel.toLowerCase()],
       'anyWords': [word],
     });
     if (rule == null) return null;
+    // Counted with the saved rule itself, so the number is what it will hit.
+    final matching = [
+      for (final n in items)
+        if (rule.matches(n, n.timestamp)) n,
+    ];
+    if (matching.isEmpty || _covered(matching, rules, (o) => o.ignore)) {
+      return null;
+    }
+    final where = channel == null ? appName : '$appName in "$channel"';
     return RuleSuggestion(
       id: _id('ignore', pkg, channel, word),
       text:
-          "You dismissed ${matching.length} $where notifications mentioning "
+          "You received ${matching.length} $where notifications mentioning "
           "'$word' this week. Hide them?",
+      maskedName: _limit('Hide $appName repeats', 80),
+      maskedText:
+          'You received ${matching.length} $where notifications that look '
+          'alike this week. Hide them?',
       evidence: matching.length,
       rule: rule,
     );
@@ -267,14 +305,17 @@ class SuggestionEngine {
       'name': _limit('Snooze $appName', 80),
       'action': RuleAction.snooze.name,
       'snoozeMinutes': snoozeMinutes,
-      'appNames': [appName.toLowerCase()],
+      'packages': [pkg.toLowerCase()],
     });
     if (rule == null) return null;
+    final text =
+        'You received ${items.length} $appName notifications this week. '
+        'Snooze them for 1 hour?';
     return RuleSuggestion(
       id: _id('snooze', pkg, null, ''),
-      text:
-          'You dismissed ${items.length} $appName notifications this week. '
-          'Snooze them for 1 hour?',
+      text: text,
+      maskedText: text,
+      maskedName: _limit('Snooze $appName', 80),
       evidence: items.length,
       rule: rule,
     );
@@ -307,8 +348,12 @@ class SuggestionEngine {
     final counts = <String, int>{};
     for (final n in items) {
       for (final t in _tokens(_text(n)).toSet()) {
-        if (t.length < _minWordLength ||
+        // Length in code points. Text without spaces (Chinese, Japanese) is
+        // not split into words and is not supported.
+        if (t.runes.length < _minWordLength ||
             _stopWords.contains(t) ||
+            _sensitiveWords.contains(t) ||
+            _hasLetterAndDigit(t) ||
             skip.contains(t) ||
             int.tryParse(t) != null) {
           continue;
@@ -329,7 +374,14 @@ class SuggestionEngine {
     return best;
   }
 
-  static final RegExp _splitter = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
+  // \p{M} keeps vowel signs inside Indic words (Devanagari and others).
+  static final RegExp _splitter = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
+  static final RegExp _letter = RegExp(r'[\p{L}\p{M}]', unicode: true);
+  static final RegExp _digit = RegExp(r'\p{N}', unicode: true);
+
+  /// Tracking codes such as ab12cd34 mix letters and digits.
+  static bool _hasLetterAndDigit(String t) =>
+      _letter.hasMatch(t) && _digit.hasMatch(t);
 
   static List<String> _tokens(String s) => [
     for (final t in s.toLowerCase().split(_splitter))

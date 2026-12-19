@@ -183,7 +183,10 @@ class _RulesScreenState extends State<RulesScreen> {
             children: [
               _NewRuleButton(onPressed: _openEditor),
               const SizedBox(height: AppSpace.m),
-              RuleSuggestionsSection(requirePremium: widget.requirePremium),
+              RuleSuggestionsSection(
+                requirePremium: widget.requirePremium,
+                showTeaser: false,
+              ),
               Text(
                 'Say what you want, for example "hide Swiggy promotions '
                 'between 10pm and 7am".',
