@@ -45,7 +45,9 @@ class NotificationProvider with ChangeNotifier {
     RuleStore? ruleStore,
     bool autoInitialize = true,
     bool enableSummaryNotificationUpdates = true,
-  }) : _notificationService = notificationService ?? NotificationService(),
+    HomeWidgetSync? widgetSync,
+  }) : _widgetSync = widgetSync ?? HomeWidgetSync(),
+       _notificationService = notificationService ?? NotificationService(),
        _ownsNotificationService = notificationService == null,
        _iconCacheService = iconCacheService ?? IconCacheService(),
        _store = store ?? DriftNotificationStore(),
@@ -78,7 +80,7 @@ class NotificationProvider with ChangeNotifier {
   /// [repeatWindow], is folded into the row already shown. On by default.
   bool get collapseRepeats => _collapseRepeats;
 
-  final HomeWidgetSync _widgetSync = HomeWidgetSync();
+  final HomeWidgetSync _widgetSync;
   bool _widgetShowItems = false;
 
   /// Opt-in: the home screen widget lists the latest items, not just the
@@ -87,8 +89,11 @@ class NotificationProvider with ChangeNotifier {
 
   Future<void> setWidgetShowItems(bool value) async {
     _widgetShowItems = value;
-    _updateHomeWidget();
     notifyListeners();
+    _updateHomeWidget();
+    // Turning it off must not wait for the debounce: item text must leave the
+    // widget's storage right away, even if the app is killed a moment later.
+    if (!value) await _widgetSync.flush();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(HomeWidgetSync.showItemsKey, value);

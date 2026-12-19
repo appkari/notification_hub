@@ -26,7 +26,11 @@ class WidgetItem {
 /// stores OTPs and bank messages, so [items] stays empty unless the user
 /// turned on "show latest items" in Settings.
 class WidgetSummary {
-  const WidgetSummary({required this.count, this.items = const []});
+  const WidgetSummary({
+    required this.count,
+    this.items = const [],
+    this.showItems = false,
+  });
 
   /// Most items the widget can show.
   static const maxItems = 3;
@@ -36,6 +40,10 @@ class WidgetSummary {
 
   final int count;
   final List<WidgetItem> items;
+
+  /// The opt-in as the user set it. The Android side draws and stores items
+  /// only when this is true, so it does not depend on Dart to clear them.
+  final bool showItems;
 
   /// Builds the summary from [visible], the notifications the inbox shows
   /// now (already without excluded and snoozed ones). Removed ones are
@@ -50,6 +58,7 @@ class WidgetSummary {
     live.sort((a, b) => b.timestamp.compareTo(a.timestamp));
     return WidgetSummary(
       count: live.length,
+      showItems: true,
       items: [
         for (final n in live.take(limit))
           WidgetItem(appName: _clip(n.appName), title: _clip(n.title)),
@@ -65,6 +74,7 @@ class WidgetSummary {
 
   Map<String, Object> toJson() => {
     'count': count,
+    'showItems': showItems,
     'items': [for (final i in items) i.toJson()],
   };
 
@@ -74,11 +84,12 @@ class WidgetSummary {
   bool operator ==(Object other) =>
       other is WidgetSummary &&
       other.count == count &&
+      other.showItems == showItems &&
       other.items.length == items.length &&
       [
         for (var i = 0; i < items.length; i++) items[i] == other.items[i],
       ].every((e) => e);
 
   @override
-  int get hashCode => Object.hash(count, Object.hashAll(items));
+  int get hashCode => Object.hash(count, showItems, Object.hashAll(items));
 }
