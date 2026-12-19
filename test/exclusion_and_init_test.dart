@@ -367,11 +367,11 @@ class _ThrowingNotificationStore implements NotificationStore {
   @override
   Future<void> clearNotifications() async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -386,7 +386,6 @@ class _ThrowingNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }
 
@@ -400,11 +399,11 @@ class _CountingNotificationStore implements NotificationStore {
   @override
   Future<void> clearNotifications() async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async {
     getAllHistoryCalls++;
@@ -425,7 +424,6 @@ class _CountingNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }
 
@@ -453,11 +451,11 @@ class _NoOpNotificationStore implements NotificationStore {
   @override
   Future<void> clearNotifications() async {}
   @override
-  Future<void> deleteHistory(String id) async {}
+  Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String id) async {}
+  Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -474,6 +472,5 @@ class _NoOpNotificationStore implements NotificationStore {
   @override
   Future<void> restoreFromHistory(
     List<db.NotificationsCompanion> entries,
-    List<String> historyIds,
   ) async {}
 }

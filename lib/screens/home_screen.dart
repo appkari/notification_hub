@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart'
         BuildContext,
         Center,
         CircularProgressIndicator,
+        Column,
+        Expanded,
+        MaterialBanner,
         Colors,
         AnimationController,
         SingleTickerProviderStateMixin,
@@ -220,6 +223,10 @@ class _HomeScreenState extends State<HomeScreen>
                     icon: Icons.error_outline,
                     title: 'Could not start',
                     message: provider.initError!,
+                    action: TextButton(
+                      onPressed: provider.retryInitialize,
+                      child: const Text('Retry'),
+                    ),
                   ),
                 );
               }
@@ -228,7 +235,7 @@ class _HomeScreenState extends State<HomeScreen>
                 return const PermissionRequestWidget();
               }
 
-              return Stack(
+              final list = Stack(
                 children: [
                   NotificationListView(sweep: _sweep),
                   if (showClearAllButton)
@@ -237,6 +244,23 @@ class _HomeScreenState extends State<HomeScreen>
                           () =>
                               _confirmClearAllNotifications(context, provider),
                     ),
+                ],
+              );
+              final loadError = provider.loadError;
+              if (loadError == null) return list;
+              return Column(
+                children: [
+                  MaterialBanner(
+                    content: Text(loadError),
+                    leading: const Icon(Icons.error_outline),
+                    actions: [
+                      TextButton(
+                        onPressed: provider.reloadAll,
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                  Expanded(child: list),
                 ],
               );
             }(),

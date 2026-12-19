@@ -262,7 +262,7 @@ class $NotificationsTable extends Notifications
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {id};
+  Set<GeneratedColumn> get $primaryKey => {packageName, id};
   @override
   Notification map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -868,6 +868,17 @@ class $NotificationHistoryTable extends NotificationHistory
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _archivedAtMeta = const VerificationMeta(
+    'archivedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> archivedAt = GeneratedColumn<DateTime>(
+    'archived_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -882,6 +893,7 @@ class $NotificationHistoryTable extends NotificationHistory
     hasContentIntent,
     channelId,
     channelName,
+    archivedAt,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -985,11 +997,17 @@ class $NotificationHistoryTable extends NotificationHistory
         ),
       );
     }
+    if (data.containsKey('archived_at')) {
+      context.handle(
+        _archivedAtMeta,
+        archivedAt.isAcceptableOrUnknown(data['archived_at']!, _archivedAtMeta),
+      );
+    }
     return context;
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {id};
+  Set<GeneratedColumn> get $primaryKey => {packageName, id};
   @override
   NotificationHistoryData map(
     Map<String, dynamic> data, {
@@ -1053,6 +1071,10 @@ class $NotificationHistoryTable extends NotificationHistory
         DriftSqlType.string,
         data['${effectivePrefix}channel_name'],
       ),
+      archivedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}archived_at'],
+      ),
     );
   }
 
@@ -1076,6 +1098,11 @@ class NotificationHistoryData extends DataClass
   final bool hasContentIntent;
   final String? channelId;
   final String? channelName;
+
+  /// When the entry was moved to history. Retention counts from here, not from
+  /// the time the notification was posted. Null only for rows written before
+  /// schema 6 on a path that did not backfill; readers fall back to timestamp.
+  final DateTime? archivedAt;
   const NotificationHistoryData({
     required this.id,
     required this.packageName,
@@ -1089,6 +1116,7 @@ class NotificationHistoryData extends DataClass
     required this.hasContentIntent,
     this.channelId,
     this.channelName,
+    this.archivedAt,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1112,6 +1140,9 @@ class NotificationHistoryData extends DataClass
     }
     if (!nullToAbsent || channelName != null) {
       map['channel_name'] = Variable<String>(channelName);
+    }
+    if (!nullToAbsent || archivedAt != null) {
+      map['archived_at'] = Variable<DateTime>(archivedAt);
     }
     return map;
   }
@@ -1139,6 +1170,10 @@ class NotificationHistoryData extends DataClass
           channelName == null && nullToAbsent
               ? const Value.absent()
               : Value(channelName),
+      archivedAt:
+          archivedAt == null && nullToAbsent
+              ? const Value.absent()
+              : Value(archivedAt),
     );
   }
 
@@ -1160,6 +1195,7 @@ class NotificationHistoryData extends DataClass
       hasContentIntent: serializer.fromJson<bool>(json['hasContentIntent']),
       channelId: serializer.fromJson<String?>(json['channelId']),
       channelName: serializer.fromJson<String?>(json['channelName']),
+      archivedAt: serializer.fromJson<DateTime?>(json['archivedAt']),
     );
   }
   @override
@@ -1178,6 +1214,7 @@ class NotificationHistoryData extends DataClass
       'hasContentIntent': serializer.toJson<bool>(hasContentIntent),
       'channelId': serializer.toJson<String?>(channelId),
       'channelName': serializer.toJson<String?>(channelName),
+      'archivedAt': serializer.toJson<DateTime?>(archivedAt),
     };
   }
 
@@ -1194,6 +1231,7 @@ class NotificationHistoryData extends DataClass
     bool? hasContentIntent,
     Value<String?> channelId = const Value.absent(),
     Value<String?> channelName = const Value.absent(),
+    Value<DateTime?> archivedAt = const Value.absent(),
   }) => NotificationHistoryData(
     id: id ?? this.id,
     packageName: packageName ?? this.packageName,
@@ -1207,6 +1245,7 @@ class NotificationHistoryData extends DataClass
     hasContentIntent: hasContentIntent ?? this.hasContentIntent,
     channelId: channelId.present ? channelId.value : this.channelId,
     channelName: channelName.present ? channelName.value : this.channelName,
+    archivedAt: archivedAt.present ? archivedAt.value : this.archivedAt,
   );
   NotificationHistoryData copyWithCompanion(NotificationHistoryCompanion data) {
     return NotificationHistoryData(
@@ -1227,6 +1266,8 @@ class NotificationHistoryData extends DataClass
       channelId: data.channelId.present ? data.channelId.value : this.channelId,
       channelName:
           data.channelName.present ? data.channelName.value : this.channelName,
+      archivedAt:
+          data.archivedAt.present ? data.archivedAt.value : this.archivedAt,
     );
   }
 
@@ -1244,7 +1285,8 @@ class NotificationHistoryData extends DataClass
           ..write('key: $key, ')
           ..write('hasContentIntent: $hasContentIntent, ')
           ..write('channelId: $channelId, ')
-          ..write('channelName: $channelName')
+          ..write('channelName: $channelName, ')
+          ..write('archivedAt: $archivedAt')
           ..write(')'))
         .toString();
   }
@@ -1263,6 +1305,7 @@ class NotificationHistoryData extends DataClass
     hasContentIntent,
     channelId,
     channelName,
+    archivedAt,
   );
   @override
   bool operator ==(Object other) =>
@@ -1279,7 +1322,8 @@ class NotificationHistoryData extends DataClass
           other.key == this.key &&
           other.hasContentIntent == this.hasContentIntent &&
           other.channelId == this.channelId &&
-          other.channelName == this.channelName);
+          other.channelName == this.channelName &&
+          other.archivedAt == this.archivedAt);
 }
 
 class NotificationHistoryCompanion
@@ -1296,6 +1340,7 @@ class NotificationHistoryCompanion
   final Value<bool> hasContentIntent;
   final Value<String?> channelId;
   final Value<String?> channelName;
+  final Value<DateTime?> archivedAt;
   final Value<int> rowid;
   const NotificationHistoryCompanion({
     this.id = const Value.absent(),
@@ -1310,6 +1355,7 @@ class NotificationHistoryCompanion
     this.hasContentIntent = const Value.absent(),
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
+    this.archivedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   NotificationHistoryCompanion.insert({
@@ -1325,6 +1371,7 @@ class NotificationHistoryCompanion
     this.hasContentIntent = const Value.absent(),
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
+    this.archivedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        packageName = Value(packageName),
@@ -1345,6 +1392,7 @@ class NotificationHistoryCompanion
     Expression<bool>? hasContentIntent,
     Expression<String>? channelId,
     Expression<String>? channelName,
+    Expression<DateTime>? archivedAt,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1360,6 +1408,7 @@ class NotificationHistoryCompanion
       if (hasContentIntent != null) 'has_content_intent': hasContentIntent,
       if (channelId != null) 'channel_id': channelId,
       if (channelName != null) 'channel_name': channelName,
+      if (archivedAt != null) 'archived_at': archivedAt,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1377,6 +1426,7 @@ class NotificationHistoryCompanion
     Value<bool>? hasContentIntent,
     Value<String?>? channelId,
     Value<String?>? channelName,
+    Value<DateTime?>? archivedAt,
     Value<int>? rowid,
   }) {
     return NotificationHistoryCompanion(
@@ -1392,6 +1442,7 @@ class NotificationHistoryCompanion
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
+      archivedAt: archivedAt ?? this.archivedAt,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1435,6 +1486,9 @@ class NotificationHistoryCompanion
     if (channelName.present) {
       map['channel_name'] = Variable<String>(channelName.value);
     }
+    if (archivedAt.present) {
+      map['archived_at'] = Variable<DateTime>(archivedAt.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1456,6 +1510,7 @@ class NotificationHistoryCompanion
           ..write('hasContentIntent: $hasContentIntent, ')
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName, ')
+          ..write('archivedAt: $archivedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1842,6 +1897,7 @@ typedef $$NotificationHistoryTableCreateCompanionBuilder =
       Value<bool> hasContentIntent,
       Value<String?> channelId,
       Value<String?> channelName,
+      Value<DateTime?> archivedAt,
       Value<int> rowid,
     });
 typedef $$NotificationHistoryTableUpdateCompanionBuilder =
@@ -1858,6 +1914,7 @@ typedef $$NotificationHistoryTableUpdateCompanionBuilder =
       Value<bool> hasContentIntent,
       Value<String?> channelId,
       Value<String?> channelName,
+      Value<DateTime?> archivedAt,
       Value<int> rowid,
     });
 
@@ -1927,6 +1984,11 @@ class $$NotificationHistoryTableFilterComposer
 
   ColumnFilters<String> get channelName => $composableBuilder(
     column: $table.channelName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get archivedAt => $composableBuilder(
+    column: $table.archivedAt,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1999,6 +2061,11 @@ class $$NotificationHistoryTableOrderingComposer
     column: $table.channelName,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<DateTime> get archivedAt => $composableBuilder(
+    column: $table.archivedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$NotificationHistoryTableAnnotationComposer
@@ -2049,6 +2116,11 @@ class $$NotificationHistoryTableAnnotationComposer
 
   GeneratedColumn<String> get channelName => $composableBuilder(
     column: $table.channelName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get archivedAt => $composableBuilder(
+    column: $table.archivedAt,
     builder: (column) => column,
   );
 }
@@ -2111,6 +2183,7 @@ class $$NotificationHistoryTableTableManager
                 Value<bool> hasContentIntent = const Value.absent(),
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
+                Value<DateTime?> archivedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => NotificationHistoryCompanion(
                 id: id,
@@ -2125,6 +2198,7 @@ class $$NotificationHistoryTableTableManager
                 hasContentIntent: hasContentIntent,
                 channelId: channelId,
                 channelName: channelName,
+                archivedAt: archivedAt,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2141,6 +2215,7 @@ class $$NotificationHistoryTableTableManager
                 Value<bool> hasContentIntent = const Value.absent(),
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
+                Value<DateTime?> archivedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => NotificationHistoryCompanion.insert(
                 id: id,
@@ -2155,6 +2230,7 @@ class $$NotificationHistoryTableTableManager
                 hasContentIntent: hasContentIntent,
                 channelId: channelId,
                 channelName: channelName,
+                archivedAt: archivedAt,
                 rowid: rowid,
               ),
           withReferenceMapper:
