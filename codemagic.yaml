@@ -4,7 +4,7 @@
 # "Use codemagic.yaml" (the UI workflow is ignored after that).
 #
 # Names that must exist in your Codemagic account (change them here if yours differ):
-#   - Android keystore reference "notihub_release" (Teams, Code signing identities)
+#   - Android keystore reference "appkari_release" (Teams, Code signing identities)
 #   - Environment variable group "google_play" with GCLOUD_SERVICE_ACCOUNT_CREDENTIALS
 #     (the Play service account JSON)
 #
@@ -53,7 +53,7 @@ workflows:
       groups:
         - google_play
       android_signing:
-        - notihub_release
+        - appkari_release
     triggering:
       events:
         - tag
@@ -84,7 +84,7 @@ workflows:
       flutter: *flutter_pin
       java: 21
       android_signing:
-        - notihub_release
+        - appkari_release
     triggering:
       events:
         - tag

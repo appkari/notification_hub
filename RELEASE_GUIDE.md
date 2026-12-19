@@ -44,7 +44,7 @@ For major releases, updates to native code, or new app store submissions.
 ### Codemagic setup (one-time)
 
 Builds are defined in `codemagic.yaml`. In Codemagic, open the app, Settings, and choose "Use codemagic.yaml" (the old UI workflow is ignored after that). The file expects these names in your Codemagic account; change the file if yours differ:
-- Android keystore reference `notihub_release` (Teams, Code signing identities)
+- Android keystore reference `appkari_release` (Teams, Code signing identities)
 - Environment variable group `google_play` holding `GCLOUD_SERVICE_ACCOUNT_CREDENTIALS` (the Play service account JSON)
 
 ### Creating a Release
