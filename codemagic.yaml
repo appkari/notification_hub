@@ -1,0 +1,102 @@
+# Codemagic builds. Edit this file instead of the Codemagic UI.
+#
+# One-time switch: in Codemagic, open the app, Settings, and choose
+# "Use codemagic.yaml" (the UI workflow is ignored after that).
+#
+# Names that must exist in your Codemagic account (change them here if yours differ):
+#   - Android keystore reference "notihub_release" (Teams, Code signing identities)
+#   - Environment variable group "google_play" with GCLOUD_SERVICE_ACCOUNT_CREDENTIALS
+#     (the Play service account JSON)
+#
+# Tags: prod@X.Y.Z builds the production bundle and uploads it to the Play internal
+# track; the "Promote Play release" GitHub workflow then moves it to alpha.
+# dev@X.Y.Z builds the development flavor and keeps the APK as an artifact only.
+
+definitions:
+  flutter_pin: &flutter_pin 3.50.3 # must equal .fvmrc; checked in the first script
+  scripts:
+    - &check_toolchain
+      name: Check Flutter and Java versions
+      script: |
+        PIN=$(sed -n 's/.*"flutter": *"\([^"]*\)".*/\1/p' .fvmrc)
+        flutter --version | head -1
+        java -version 2>&1 | head -1
+        if ! flutter --version | head -1 | grep -q "Flutter $PIN"; then
+          echo ".fvmrc says Flutter $PIN but this build uses another version. Update flutter_pin in codemagic.yaml."
+          exit 1
+        fi
+        java -version 2>&1 | grep -q 'version "2[1-9]' || { echo "JDK 21 or newer is required"; exit 1; }
+    - &write_key_properties
+      name: Write android/key.properties
+      script: |
+        cat > android/key.properties <<PROPS
+        storePassword=$CM_KEYSTORE_PASSWORD
+        keyPassword=$CM_KEY_PASSWORD
+        keyAlias=$CM_KEY_ALIAS
+        storeFile=$CM_KEYSTORE_PATH
+        PROPS
+    - &pub_get
+      name: Get packages
+      script: flutter pub get
+    - &run_tests
+      name: Run tests
+      script: flutter test
+
+workflows:
+  prod:
+    name: Production bundle to Play internal
+    instance_type: linux_x2
+    max_build_duration: 60
+    environment:
+      flutter: *flutter_pin
+      java: 21
+      groups:
+        - google_play
+      android_signing:
+        - notihub_release
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: 'prod@*'
+          include: true
+    scripts:
+      - *check_toolchain
+      - *write_key_properties
+      - *pub_get
+      - *run_tests
+      - name: Build production app bundle
+        script: flutter build appbundle --release --flavor production
+    artifacts:
+      - build/**/outputs/**/*.aab
+      - build/**/outputs/**/mapping.txt
+    publishing:
+      google_play:
+        credentials: $GCLOUD_SERVICE_ACCOUNT_CREDENTIALS
+        track: internal
+        submit_as_draft: false
+
+  dev:
+    name: Development APK (artifact only)
+    instance_type: linux_x2
+    max_build_duration: 60
+    environment:
+      flutter: *flutter_pin
+      java: 21
+      android_signing:
+        - notihub_release
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: 'dev@*'
+          include: true
+    scripts:
+      - *check_toolchain
+      - *write_key_properties
+      - *pub_get
+      - *run_tests
+      - name: Build development APK
+        script: flutter build apk --release --flavor development
+    artifacts:
+      - build/**/outputs/**/*.apk
