@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/ai_rule_client.dart' show kAiRulesRequirePremium;
+import '../services/export_service.dart' show ExportFormat, ExportService;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
@@ -461,6 +462,13 @@ class SettingsScreenState extends State<SettingsScreen>
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/saved'),
               ),
+              ListTile(
+                leading: const Icon(Icons.ios_share),
+                title: const Text('Export history'),
+                subtitle: const Text('Share active and history as JSON or CSV'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _chooseExportFormat,
+              ),
 
               _sectionHeading(context, 'Apps and channels'),
               ListTile(
@@ -807,6 +815,59 @@ class SettingsScreenState extends State<SettingsScreen>
         },
       ),
     );
+  }
+
+  Future<void> _chooseExportFormat() async {
+    final format = await showModalBottomSheet<ExportFormat>(
+      context: context,
+      builder:
+          (sheetContext) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ListTile(
+                  title: Text('Export history'),
+                  subtitle: Text(
+                    'Active and history notifications. The file contains '
+                    'notification text, so share it with care.',
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.data_object),
+                  title: const Text('JSON'),
+                  onTap: () => Navigator.pop(sheetContext, ExportFormat.json),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.table_chart_outlined),
+                  title: const Text('CSV'),
+                  onTap: () => Navigator.pop(sheetContext, ExportFormat.csv),
+                ),
+              ],
+            ),
+          ),
+    );
+    if (format == null || !mounted) return;
+    await _exportHistory(format);
+  }
+
+  Future<void> _exportHistory(ExportFormat format) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    try {
+      await provider.loadHistory();
+      if (!mounted) return;
+      final items = provider.exportableNotifications;
+      if (items.isEmpty) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Nothing to export')),
+        );
+        return;
+      }
+      await ExportService.export(items, format);
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Export failed: $e')));
+    }
   }
 
   Widget _sectionHeading(BuildContext context, String title) => Padding(

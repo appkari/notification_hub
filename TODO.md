@@ -23,7 +23,7 @@
 ## Medium Priority
 
 - [ ] **Favorites / Pinned Notifications** — Pin important notifications to keep them at the top of the list regardless of recency
-- [ ] **Export / Backup** — Export notification history as JSON/CSV; backup/restore the Drift database
+- [ ] **Export / Backup** — ~~Export notification history as JSON/CSV~~ (done, Settings > Export history); backup/restore the Drift database
 - [ ] **Bulk Select & Batch Actions** — Select multiple notifications and dismiss, save, share, or clear them in bulk
 - [ ] **Snooze Notifications** — Temporarily hide a notification and bring it back after a configurable time period
 - [ ] **Custom Alert Rules** — Rules engine: vibrate, flash LED, or mute based on app, channel, keywords, or time of day
