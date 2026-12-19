@@ -15,7 +15,7 @@ void main() {
     String method,
     String key,
     DateTime at, {
-    bool removed = false,
+    int seq = 1,
   }) => {
     'method': method,
     'packageName': 'com.example',
@@ -26,6 +26,7 @@ void main() {
     'key': key,
     'timestamp': at.millisecondsSinceEpoch,
     'fromQueue': true,
+    'seq': seq,
   };
 
   tearDown(
@@ -38,34 +39,41 @@ void main() {
         .setMockMethodCallHandler(channel, (call) async {
           calls.add(call.method);
           if (call.method == 'ackPendingEvents') return null;
-          return [
-            event(
-              'onNotificationReceived',
-              'old',
-              now.subtract(const Duration(days: 2)),
-            ),
-            event(
-              'onNotificationReceived',
-              'a',
-              now.subtract(const Duration(hours: 3)),
-            ),
-            event(
-              'onNotificationRemoved',
-              'a',
-              now.subtract(const Duration(hours: 2)),
-            ),
-            event(
-              'onNotificationReceived',
-              'b',
-              now.subtract(const Duration(hours: 1)),
-            ),
-          ];
+          return {
+            'ready': false,
+            'events': [
+              event(
+                'onNotificationReceived',
+                'old',
+                now.subtract(const Duration(days: 2)),
+                seq: 10,
+              ),
+              event(
+                'onNotificationReceived',
+                'a',
+                now.subtract(const Duration(hours: 3)),
+                seq: 11,
+              ),
+              event(
+                'onNotificationRemoved',
+                'a',
+                now.subtract(const Duration(hours: 2)),
+                seq: 12,
+              ),
+              event(
+                'onNotificationReceived',
+                'b',
+                now.subtract(const Duration(hours: 1)),
+                seq: 13,
+              ),
+            ],
+          };
         });
 
     final service = NotificationService();
     final received = <AppNotification>[];
     final sub = service.notificationsStream.listen(received.add);
-    await service.drainPendingEvents(now: now);
+    final drain = await service.drainPendingEvents(now: now);
     await Future<void>.delayed(Duration.zero);
     await sub.cancel();
 
@@ -74,13 +82,21 @@ void main() {
       'a:true',
       'b:false',
     ]);
-    expect(calls, ['drainPendingEvents', 'ackPendingEvents']);
+    expect(calls, ['drainPendingEvents']);
+    expect(drain.count, 3);
+    expect(drain.upToSeq, 13);
+    expect(drain.ready, isFalse);
+    await service.ackPendingEvents(13);
+    expect(calls.last, 'ackPendingEvents');
     expect(received.first.timestamp, now.subtract(const Duration(hours: 3)));
   });
 
   test('an empty queue does nothing', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async => <dynamic>[]);
+        .setMockMethodCallHandler(
+          channel,
+          (call) async => {'events': <dynamic>[], 'ready': true},
+        );
     final service = NotificationService();
     final received = <AppNotification>[];
     final sub = service.notificationsStream.listen(received.add);

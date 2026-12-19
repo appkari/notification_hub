@@ -92,13 +92,20 @@ class FakeService implements NotificationService {
   }
 
   @override
-  Future<void> drainPendingEvents({DateTime? now}) async {
+  Future<PendingDrain> drainPendingEvents({DateTime? now}) async {
     calls.add('drainPendingEvents');
     listenerAtDrain = controller.hasListener;
+    final count = queued.length;
     for (final n in queued) {
       controller.add(n);
     }
     queued.clear();
+    return PendingDrain(count: count, upToSeq: count == 0 ? null : 7);
+  }
+
+  @override
+  Future<void> ackPendingEvents(int upToSeq) async {
+    calls.add('ack $upToSeq');
   }
 
   @override
@@ -515,9 +522,34 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       expect(h.service.listenerAtDrain, isTrue);
       expect(h.service.queued, isEmpty);
+      expect(
+        h.service.calls,
+        containsAllInOrder(['drainPendingEvents', 'ack 7']),
+      );
       expect(h.provider.notifications.map((n) => n.title), ['second']);
       expect(h.store.active.keys, ['com.a|2']);
       expect(h.store.history.keys, ['com.a|1']);
+    });
+  });
+
+  group('replayed posts', () {
+    test('keep the known icon and never overwrite a newer version', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.debugIngest(note('1', title: 'live', iconData: 'ICON'));
+      final replay = note('1', title: 'replayed').copyWith(
+        timestamp: DateTime(2026, 1, 1).add(const Duration(minutes: 1)),
+      );
+      await h.provider.debugIngest(replay);
+      expect(h.provider.notifications.single.title, 'replayed');
+      expect(h.provider.notifications.single.iconData, 'ICON');
+
+      final older = note(
+        '1',
+        title: 'older',
+      ).copyWith(timestamp: DateTime(2025, 12, 31));
+      await h.provider.debugIngest(older);
+      expect(h.provider.notifications.single.title, 'replayed');
     });
   });
 
