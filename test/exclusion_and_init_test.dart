@@ -255,6 +255,9 @@ Widget _buildTestApp({required NotificationProvider provider, Widget? child}) {
 
 /// Minimal provider with controlled exclusion list, bypasses all native calls.
 class _FakeExclusionProvider extends NotificationProvider {
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+
   _FakeExclusionProvider({
     List<AppNotification>? notifications,
     NotificationStore? store,
@@ -325,6 +328,9 @@ class _FakeExclusionProvider extends NotificationProvider {
 
 /// Provider that never completes initialization — simulates slow startup.
 class _SlowInitProvider extends NotificationProvider {
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+
   _SlowInitProvider()
     : super(autoInitialize: false, store: _NoOpNotificationStore());
 
@@ -337,6 +343,9 @@ class _SlowInitProvider extends NotificationProvider {
 
 /// Provider that is "initialized" but has an error set.
 class _ErroredProvider extends NotificationProvider {
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+
   _ErroredProvider()
     : super(autoInitialize: false, store: _NoOpNotificationStore());
 

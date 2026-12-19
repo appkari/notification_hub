@@ -67,18 +67,22 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _askOnOpen() async {
-    await _askForNotificationAccess();
-    if (!mounted) return;
+    final openedSystemScreen = await _askForNotificationAccess();
+    // The system screen is in front now, so the new-app question waits for the
+    // next open instead of appearing behind it.
+    if (!mounted || openedSystemScreen) return;
     await _askAboutNewApps();
   }
 
   /// A new install or a reinstall starts without notification access, so ask
   /// for it once each time the app opens until it is granted.
-  Future<void> _askForNotificationAccess() async {
+  /// Returns true when the system settings screen was opened.
+  Future<bool> _askForNotificationAccess() async {
     final provider = Provider.of<NotificationProvider>(context, listen: false);
-    if (await provider.hasNotificationAccess() || !mounted) return;
+    if (await provider.hasNotificationAccess() || !mounted) return false;
     final allow = await showNotificationAccessSheet(context);
     if (allow) await provider.openNotificationSettings();
+    return allow;
   }
 
   /// Offers to exclude apps installed since the last visit. Tracking is the
