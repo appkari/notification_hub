@@ -24,6 +24,7 @@ import 'screens/settings_screen.dart' show SettingsScreen;
 import 'screens/dashboard_screen.dart' show DashboardScreen;
 import 'screens/app_management_screen.dart' show AppManagementScreen;
 import 'screens/subscription_screen.dart' show SubscriptionScreen;
+import 'screens/blocked_log_screen.dart' show BlockedLogScreen;
 import 'screens/rules_screen.dart' show RulesScreen;
 import 'screens/saved_notifications_screen.dart' show SavedNotificationsScreen;
 import 'providers/theme_provider.dart';
@@ -102,6 +103,7 @@ class _MyAppState extends State<MyApp> {
               '/apps': (context) => const AppManagementScreen(),
               '/subscription': (context) => const SubscriptionScreen(),
               '/rules': (context) => const RulesScreen(),
+              '/blocked': (context) => const BlockedLogScreen(),
               '/saved': (context) => const SavedNotificationsScreen(),
             },
           );

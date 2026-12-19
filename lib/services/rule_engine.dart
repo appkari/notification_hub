@@ -70,6 +70,23 @@ RuleOutcome evaluateRules(
   return RuleOutcome(snoozeMinutes: snooze, important: important);
 }
 
+/// The first enabled ignore rule that matches [n], or null. Used to say which
+/// rule hid a notification.
+StoredRule? firstIgnoringRule(
+  Iterable<StoredRule> rules,
+  AppNotification n,
+  DateTime now,
+) {
+  for (final stored in rules) {
+    if (stored.enabled &&
+        stored.rule.action == RuleAction.ignore &&
+        stored.rule.matches(n, now)) {
+      return stored;
+    }
+  }
+  return null;
+}
+
 String _hour(int h) => '${h.toString().padLeft(2, '0')}:00';
 
 /// One short sentence that says what a rule does, for the Rules screen.

@@ -21,9 +21,11 @@ import '../database/app_database.dart'
         NotificationHistoryCompanion;
 import '../services/notification_store.dart'
     show DriftNotificationStore, HistoryImporter, NotificationStore;
+import '../models/blocked_entry.dart' show BlockedEntry, BlockedReason;
 import '../models/rule_model.dart' show Rule;
+import '../services/blocked_log_store.dart' show BlockedLogStore;
 import '../services/rule_engine.dart'
-    show RuleOutcome, StoredRule, evaluateRules;
+    show RuleOutcome, StoredRule, evaluateRules, firstIgnoringRule;
 import '../services/rule_store.dart' show RuleStore;
 import '../services/home_widget_sync.dart' show HomeWidgetSync;
 import '../utils/quiet_hours.dart'
@@ -45,6 +47,7 @@ class NotificationProvider with ChangeNotifier {
     IconCacheService? iconCacheService,
     NotificationStore? store,
     RuleStore? ruleStore,
+    BlockedLogStore? blockedLog,
     bool autoInitialize = true,
     bool enableSummaryNotificationUpdates = true,
     HomeWidgetSync? widgetSync,
@@ -56,6 +59,7 @@ class NotificationProvider with ChangeNotifier {
        _iconCacheService = iconCacheService ?? IconCacheService(),
        _store = store ?? DriftNotificationStore(),
        _ruleStore = ruleStore ?? RuleStore(),
+       _blockedLog = blockedLog ?? BlockedLogStore(),
        _enableSummaryNotificationUpdates = enableSummaryNotificationUpdates {
     if (autoInitialize) {
       _initialize();
@@ -67,6 +71,7 @@ class NotificationProvider with ChangeNotifier {
   final IconCacheService _iconCacheService;
   final NotificationStore _store;
   final RuleStore _ruleStore;
+  final BlockedLogStore _blockedLog;
   List<StoredRule> _rules = [];
 
   /// Time source for quiet hours. Replaced in tests.
@@ -170,6 +175,7 @@ class NotificationProvider with ChangeNotifier {
 
   // Getters
   List<AppNotification> get notifications => _visible;
+  BlockedLogStore get blockedLog => _blockedLog;
   List<StoredRule> get rules => List.unmodifiable(_rules);
   List<AppNotification> get notificationHistory => _notificationHistory;
   bool get isListening => _notificationService.isListening;
@@ -938,8 +944,9 @@ class NotificationProvider with ChangeNotifier {
   /// Saves one new or updated notification, after the rules had their say.
   Future<void> _ingestSaved(
     AppNotification notification,
-    bool shouldLog,
-  ) async {
+    bool shouldLog, {
+    bool applyRules = true,
+  }) async {
     _forgetFoldedTrayKey(notification.key);
     // Match by both id and packageName to avoid cross-app collisions.
     final existingIdx = _notifications.indexWhere(
@@ -951,11 +958,12 @@ class NotificationProvider with ChangeNotifier {
     // not. With no rules there is nothing to check, which keeps rapid progress
     // updates cheap.
     final outcome =
-        _rules.isEmpty
+        !applyRules || _rules.isEmpty
             ? RuleOutcome.none
             : evaluateRules(_rules, notification, DateTime.now());
     if (outcome.ignore) {
-      // A rule says not to keep this one.
+      // A rule says not to keep this one. Note it in the blocked log.
+      await _logBlockedByRule(notification);
       if (shouldLog) {
         debugPrint(
           'NotificationProvider: Notification \\${notification.id} ignored by a rule.',
@@ -1094,6 +1102,88 @@ class NotificationProvider with ChangeNotifier {
       debugPrint(
         'NotificationProvider: Notification \\${notification.id} saved to database.',
       );
+    }
+  }
+
+  Future<void> _logBlockedByRule(AppNotification notification) async {
+    final now = DateTime.now();
+    final stored = firstIgnoringRule(_rules, notification, now);
+    try {
+      await _blockedLog.add(
+        BlockedEntry.fromNotification(
+          notification,
+          reason: BlockedReason.rule,
+          blockedAt: now,
+          ruleId: stored?.id,
+          ruleName: stored?.rule.name,
+        ),
+        now: now,
+      );
+    } catch (e) {
+      debugPrint('NotificationProvider: could not write blocked log: $e');
+    }
+  }
+
+  /// Puts a blocked notification back among the visible ones. It is saved like
+  /// any other notification; rules are not applied again, or the rule that hid
+  /// it would hide it again. Returns false, and keeps the log entry, when its
+  /// app or channel is still excluded, because the list would hide it.
+  Future<bool> restoreBlocked(BlockedEntry entry) => _serial(() async {
+    final notification = entry.toNotification();
+    if (entry.reason != BlockedReason.rule) {
+      final exclusionSets = await Future.wait<Set<String>>([
+        _notificationService.getExcludedApps(),
+        _notificationService.getExcludedChannelKeys(),
+      ]);
+      if (!_isNotificationAllowed(
+        notification,
+        exclusionSets[0],
+        exclusionSets[1],
+      )) {
+        return false;
+      }
+    }
+    await _ingestSaved(notification, false, applyRules: false);
+    _notifications.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    await _blockedLog.removeWhere((e) => e.identity == entry.identity);
+    _updatePersistentSummaryNotification();
+    notifyListeners();
+    return true;
+  });
+
+  /// Stops the cause of [entry]: includes its app or channel again, or deletes
+  /// its rule. Then removes every log entry with that cause. Returns how many
+  /// entries were removed.
+  Future<int> stopBlocking(BlockedEntry entry) async {
+    switch (entry.reason) {
+      case BlockedReason.excludedApp:
+        await includeApp(entry.packageName);
+        return _blockedLog.removeWhere(
+          (e) =>
+              e.reason == BlockedReason.excludedApp &&
+              e.packageName == entry.packageName,
+        );
+      case BlockedReason.excludedChannel:
+        final channelId = entry.channelId;
+        if (channelId == null) return 0;
+        await setChannelEnabled(
+          packageName: entry.packageName,
+          channelId: channelId,
+          enabled: true,
+        );
+        return _blockedLog.removeWhere(
+          (e) =>
+              e.reason == BlockedReason.excludedChannel &&
+              e.packageName == entry.packageName &&
+              e.channelId == channelId,
+        );
+      case BlockedReason.rule:
+        final ruleId = entry.ruleId;
+        if (ruleId == null) return 0;
+        await removeRule(ruleId);
+        return _blockedLog.removeWhere(
+          (e) => e.reason == BlockedReason.rule && e.ruleId == ruleId,
+        );
     }
   }
 
