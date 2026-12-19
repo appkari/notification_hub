@@ -1,0 +1,177 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart' show Consumer, Provider;
+
+import '../models/rule_model.dart' show Rule;
+import '../providers/notification_provider.dart' show NotificationProvider;
+import '../providers/subscription_provider.dart' show SubscriptionProvider;
+import '../services/ai_rule_client.dart';
+import '../services/rule_engine.dart' show describeRule;
+import '../theme/app_theme.dart';
+
+/// Lists the user's rules and creates new ones from a sentence.
+class RulesScreen extends StatefulWidget {
+  const RulesScreen({super.key, this.client});
+
+  /// Replaceable in tests.
+  final AiRuleClient? client;
+
+  @override
+  State<RulesScreen> createState() => _RulesScreenState();
+}
+
+class _RulesScreenState extends State<RulesScreen> {
+  final TextEditingController _text = TextEditingController();
+  late final AiRuleClient _client = widget.client ?? AiRuleClient();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  bool _allowed(BuildContext context) {
+    if (!kAiRulesRequirePremium) return true;
+    return Provider.of<SubscriptionProvider>(context, listen: false).isPremium;
+  }
+
+  Future<void> _create() async {
+    final sentence = _text.text.trim();
+    if (sentence.isEmpty || _busy) return;
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    if (!_allowed(context)) {
+      setState(() => _error = 'AI rules need a premium subscription.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    Rule? rule;
+    try {
+      rule = await _client.createRule(sentence, apps: provider.knownAppNames);
+    } on AiRuleException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Something went wrong. Try again.');
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (rule == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder:
+          (context) => AlertDialog(
+            title: Text(rule!.name),
+            content: Text(describeRule(rule)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Discard'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Save rule'),
+              ),
+            ],
+          ),
+    );
+    if (ok == true) {
+      await provider.addRule(rule);
+      if (mounted) _text.clear();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Rules')),
+      body: Consumer<NotificationProvider>(
+        builder: (context, provider, _) {
+          final rules = provider.rules;
+          return ListView(
+            padding: const EdgeInsets.all(AppSpace.m),
+            children: [
+              Text(
+                'Say what you want, for example "hide Swiggy promotions '
+                'between 10pm and 7am".',
+                style: theme.textTheme.bodyMedium,
+              ),
+              const SizedBox(height: AppSpace.s),
+              TextField(
+                controller: _text,
+                maxLength: 300,
+                minLines: 1,
+                maxLines: 3,
+                enabled: !_busy,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _create(),
+                decoration: InputDecoration(
+                  hintText: 'Describe a rule',
+                  errorText: _error,
+                  suffixIcon:
+                      _busy
+                          ? const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          )
+                          : IconButton(
+                            tooltip: 'Create rule',
+                            icon: const Icon(Icons.auto_awesome),
+                            onPressed: _create,
+                          ),
+                ),
+              ),
+              const SizedBox(height: AppSpace.s),
+              Text(
+                'Only your sentence and app names are sent. Notification '
+                'contents stay on this phone. Rules apply to new '
+                'notifications.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: AppSpace.l),
+              if (rules.isEmpty)
+                Center(
+                  child: Text(
+                    'No rules yet.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                )
+              else
+                for (final stored in rules)
+                  Dismissible(
+                    key: ValueKey(stored.id),
+                    direction: DismissDirection.endToStart,
+                    background: Container(
+                      color: theme.colorScheme.errorContainer,
+                      alignment: Alignment.centerRight,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpace.l,
+                      ),
+                      child: Icon(
+                        Icons.delete_outline,
+                        color: theme.colorScheme.onErrorContainer,
+                      ),
+                    ),
+                    onDismissed: (_) => provider.removeRule(stored.id),
+                    child: SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(stored.rule.name),
+                      subtitle: Text(describeRule(stored.rule)),
+                      value: stored.enabled,
+                      onChanged: (v) => provider.setRuleEnabled(stored.id, v),
+                    ),
+                  ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}

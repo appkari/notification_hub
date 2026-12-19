@@ -3,7 +3,7 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 
 [vars]
-OPENAI_MODEL = "gpt-6.2-luna-wm"
+OPENAI_MODEL = "gpt-6-luna"
 PLAY_PACKAGE = "in.appkari.notihub"
 PLAY_PRODUCT_ID = "notihub_monthly_premium"
 DAILY_LIMIT = "30"

@@ -21,6 +21,8 @@ import 'package:material_ui/material_ui.dart'
         SnackBar,
         SizedBox,
         SnackBarAction,
+        Icon,
+        Icons,
         debugPrint;
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart' show Provider;
@@ -147,6 +149,20 @@ class NotificationItemWidget extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
+                if (enableInteractions &&
+                    Provider.of<NotificationProvider>(
+                      context,
+                      listen: false,
+                    ).isImportant(notification))
+                  Padding(
+                    padding: const EdgeInsets.only(right: AppSpace.xs),
+                    child: Icon(
+                      Icons.star_rounded,
+                      size: 16,
+                      color: scheme.tertiary,
+                      semanticLabel: 'Important',
+                    ),
+                  ),
                 Expanded(
                   child: Text(
                     notification.title.isNotEmpty

@@ -114,7 +114,7 @@ flutter test                             # run tests
 
 ## Release Process (Codemagic)
 
-Codemagic watches git tags and handles all builds + Play Store deploys. The Codemagic workflow's Flutter version is set to "from FVM configuration", so the version in `.fvmrc` is the one used. Change it in the same PR as any toolchain upgrade, never to a floating value like `stable`.
+Codemagic watches git tags and handles all builds + Play Store deploys. The workflows live in `codemagic.yaml` at the repo root (edit that file, not the Codemagic UI). Flutter is pinned there as `flutter_pin` and a script fails the build if it differs from `.fvmrc`, so change both in the same PR as any toolchain upgrade, never to a floating value like `stable`. Java 21 is set in the same file.
 
 Prod tags build the production flavor and upload to the Play **internal** track; the promote workflow then moves the same release to **alpha** (below). Version bumps go through a PR (`scripts/release.sh` pushes straight to `main`, so for a protected flow bump `pubspec.yaml` in a PR, merge it, then tag the merged `main` commit `prod@X.Y.Z`).
 
