@@ -29,7 +29,17 @@ abstract class NotificationStore {
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries);
 }
 
-class DriftNotificationStore implements NotificationStore {
+/// Optional capability of a store: add history rows from a backup in one
+/// transaction. Kept apart from [NotificationStore] so simple stores need not
+/// implement it; the provider falls back to plain inserts for those.
+abstract interface class HistoryImporter {
+  /// Adds [entries] to history without touching rows that already exist (in
+  /// history or in the active table) for the same package and id. Returns how
+  /// many were added.
+  Future<int> importHistory(List<NotificationHistoryCompanion> entries);
+}
+
+class DriftNotificationStore implements NotificationStore, HistoryImporter {
   DriftNotificationStore([AppDatabase? database])
     : _database = database ?? AppDatabase();
 
@@ -76,6 +86,10 @@ class DriftNotificationStore implements NotificationStore {
   @override
   Future<void> setSaved(String packageName, String id, bool saved) =>
       _database.setSaved(packageName, id, saved);
+
+  @override
+  Future<int> importHistory(List<NotificationHistoryCompanion> entries) =>
+      _database.importHistory(entries);
 
   @override
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries) =>

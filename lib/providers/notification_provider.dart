@@ -7,6 +7,8 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import '../models/notification_model.dart'
     show AppNotification, NotificationChannelInfo;
 import '../services/notification_service.dart' show NotificationService;
+import '../services/backup_service.dart'
+    show BackupContents, BackupImportResult, BackupService;
 import '../services/export_service.dart' show ExportService;
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../database/app_database.dart'
@@ -16,7 +18,7 @@ import '../database/app_database.dart'
         NotificationsCompanion,
         NotificationHistoryCompanion;
 import '../services/notification_store.dart'
-    show DriftNotificationStore, NotificationStore;
+    show DriftNotificationStore, HistoryImporter, NotificationStore;
 import '../models/rule_model.dart' show Rule;
 import '../services/rule_engine.dart'
     show RuleOutcome, StoredRule, evaluateRules;
@@ -1393,6 +1395,108 @@ class NotificationProvider with ChangeNotifier {
   /// package + id, newest first. Used for export.
   List<AppNotification> get exportableNotifications =>
       ExportService.merge(_notifications, _notificationHistory);
+
+  /// Adds what [contents] holds to this phone, in one queued step so it cannot
+  /// interleave with captures. Nothing existing is deleted or overwritten:
+  /// notifications go to history, skipped when the package + id is already
+  /// stored (active or history); a bookmark in the file is kept by switching
+  /// `saved` on for the stored copy. Rules are added unless an identical rule
+  /// exists or the rule limit is full. Throws when the database cannot be read,
+  /// before anything is written.
+  Future<BackupImportResult> importBackup(BackupContents contents) =>
+      _serial(() => _importBackupNow(contents));
+
+  Future<BackupImportResult> _importBackupNow(BackupContents contents) async {
+    final existing = <String, bool>{};
+    for (final n in await _store.getAllNotifications()) {
+      existing['${n.packageName}|${n.id}'] = n.saved;
+    }
+    for (final n in await _store.getAllHistory()) {
+      final key = '${n.packageName}|${n.id}';
+      existing[key] = (existing[key] ?? false) || n.saved;
+    }
+
+    final fresh = <AppNotification>[];
+    final toBookmark = <AppNotification>[];
+    var alreadyPresent = 0;
+    for (final n in contents.notifications) {
+      final stored = existing['${n.packageName}|${n.id}'];
+      if (stored == null) {
+        fresh.add(n);
+      } else {
+        alreadyPresent++;
+        if (n.saved && !stored) toBookmark.add(n);
+      }
+    }
+
+    final now = DateTime.now();
+    final rows = [
+      for (final n in fresh)
+        // Icons are never read from a backup; archivedAt starts the history
+        // retention from the import time.
+        _toDbHistory(n).copyWith(archivedAt: Value(now)),
+    ];
+    final store = _store;
+    var added = 0;
+    if (store is HistoryImporter) {
+      added = await (store as HistoryImporter).importHistory(rows);
+    } else {
+      for (final row in rows) {
+        await _store.insertHistory(row);
+        added++;
+      }
+    }
+    var bookmarks = 0;
+    for (final n in toBookmark) {
+      try {
+        await _store.setSaved(n.packageName, n.id, true);
+        bookmarks++;
+      } catch (e) {
+        debugPrint('NotificationProvider: Failed to bookmark ${n.id}: $e');
+      }
+    }
+
+    var rulesAdded = 0;
+    var rulesPresent = 0;
+    var rulesSkipped = contents.skippedRules;
+    if (contents.rules.isNotEmpty) {
+      final known = {for (final r in _rules) BackupService.ruleKey(r)};
+      final ids = {for (final r in _rules) r.id};
+      final newRules = <StoredRule>[];
+      var next = DateTime.now().microsecondsSinceEpoch;
+      for (final r in contents.rules) {
+        if (!known.add(BackupService.ruleKey(r))) {
+          rulesPresent++;
+        } else if (_rules.length + newRules.length >= RuleStore.maxRules) {
+          rulesSkipped++;
+        } else {
+          // Ids from another phone may clash with ours: always mint a new one.
+          while (!ids.add('${++next}')) {}
+          newRules.add(
+            StoredRule(id: '$next', rule: r.rule, enabled: r.enabled),
+          );
+        }
+      }
+      if (newRules.isNotEmpty) {
+        final updated = [...newRules.reversed, ..._rules];
+        await _ruleStore.save(updated);
+        _rules = updated;
+        rulesAdded = newRules.length;
+      }
+    }
+
+    await loadNotifications();
+    await loadHistory();
+    return BackupImportResult(
+      imported: added,
+      alreadyPresent: alreadyPresent + (fresh.length - added),
+      skipped: contents.skippedNotifications + contents.duplicatesInFile,
+      bookmarksRestored: bookmarks,
+      rulesImported: rulesAdded,
+      rulesAlreadyPresent: rulesPresent,
+      rulesSkipped: rulesSkipped,
+    );
+  }
 
   bool isSaved(String packageName, String id) =>
       savedNotifications.any((n) => n.packageName == packageName && n.id == id);
