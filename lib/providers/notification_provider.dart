@@ -500,8 +500,9 @@ class NotificationProvider with ChangeNotifier {
   Future<bool> addRule(Rule rule) async {
     if (_rules.length >= RuleStore.maxRules) return false;
     final id = DateTime.now().microsecondsSinceEpoch.toString();
-    _rules = [StoredRule(id: id, rule: rule), ..._rules];
-    await _ruleStore.save(_rules);
+    final next = [StoredRule(id: id, rule: rule), ..._rules];
+    await _ruleStore.save(next);
+    _rules = next;
     notifyListeners();
     return true;
   }
@@ -511,11 +512,14 @@ class NotificationProvider with ChangeNotifier {
   Future<bool> updateRule(String id, Rule rule) async {
     final index = _rules.indexWhere((r) => r.id == id);
     if (index < 0) return false;
-    _rules = [
+    final next = [
       for (final r in _rules)
         r.id == id ? StoredRule(id: id, rule: rule, enabled: r.enabled) : r,
     ];
-    await _ruleStore.save(_rules);
+    // Memory changes only after the save worked, so it never disagrees with
+    // the disk when the save throws.
+    await _ruleStore.save(next);
+    _rules = next;
     notifyListeners();
     return true;
   }

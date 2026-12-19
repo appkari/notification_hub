@@ -3,6 +3,7 @@ import 'package:installed_apps/app_category.dart' show AppCategory;
 import 'package:installed_apps/app_info.dart' show AppInfo;
 import 'package:installed_apps/platform_type.dart' show PlatformType;
 import 'package:material_ui/material_ui.dart';
+import 'package:notihub/models/notification_model.dart' show AppNotification;
 import 'package:notihub/models/rule_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/screens/rule_editor_screen.dart';
@@ -19,11 +20,34 @@ class _Store implements NotificationStore {
   dynamic noSuchMethod(Invocation invocation) async => null;
 }
 
-NotificationProvider newProvider() => NotificationProvider(
-  autoInitialize: false,
-  enableSummaryNotificationUpdates: false,
-  store: _Store(),
-);
+/// A rule store whose save can be made to fail.
+class _FlakyRuleStore extends RuleStore {
+  bool failing = false;
+
+  @override
+  Future<void> save(List<StoredRule> rules) async {
+    if (failing) throw StateError('disk full');
+    return super.save(rules);
+  }
+}
+
+NotificationProvider newProvider({RuleStore? ruleStore}) =>
+    NotificationProvider(
+      autoInitialize: false,
+      enableSummaryNotificationUpdates: false,
+      store: _Store(),
+      ruleStore: ruleStore,
+    );
+
+AppNotification note({String app = 'Swiggy', String title = 'Big sale'}) =>
+    AppNotification(
+      id: '1',
+      packageName: 'in.swiggy.android',
+      appName: app,
+      title: title,
+      body: 'today',
+      timestamp: DateTime(2026, 1, 1),
+    );
 
 Rule simple(String name) =>
     Rule(name: name, action: RuleAction.ignore, anyWords: const ['sale']);
@@ -131,6 +155,33 @@ void main() {
       expect(r.appNames, ['swiggy']);
       expect(r.anyWords, ['sale']);
       expect(Rule.tryParse(r.toJson()), isNotNull);
+    });
+
+    test('keeps a comma inside a loaded term', () {
+      final loaded = Rule(
+        name: 'r',
+        action: RuleAction.ignore,
+        anyWords: const ['50% off, today', 'sale'],
+      );
+      final back = RuleDraft.fromRule(loaded).build()!;
+      expect(back.anyWords, ['50% off, today', 'sale']);
+    });
+
+    test('a draft rule matches through the real engine by app name', () {
+      final draft = RuleDraft(
+        name: 'Swiggy promos',
+        appNames: const ['Swiggy'],
+        anyWords: const ['sale'],
+      );
+      final stored = StoredRule(id: 'a', rule: draft.build()!);
+      final hit = evaluateRules([stored], note(), DateTime(2026, 1, 1, 12));
+      expect(hit.ignore, isTrue);
+      final miss = evaluateRules(
+        [stored],
+        note(app: 'Gmail'),
+        DateTime(2026, 1, 1, 12),
+      );
+      expect(miss.ignore, isFalse);
     });
 
     test('splitTerms splits on commas and drops empties and duplicates', () {
@@ -303,6 +354,90 @@ void main() {
       expect(find.widgetWithText(InputChip, 'swiggy'), findsOneWidget);
     });
 
+    testWidgets('a failed save keeps the form usable', (tester) async {
+      tall(tester);
+      final store = _FlakyRuleStore();
+      final p = newProvider(ruleStore: store);
+      addTearDown(p.dispose);
+      await tester.pumpWidget(host(p, const RuleEditorScreen()));
+      await tester.enterText(find.widgetWithText(TextField, 'Name'), 'n');
+      await tester.enterText(find.widgetWithText(TextField, 'Apps'), 'a');
+      store.failing = true;
+      await tester.tap(find.text('Save rule'));
+      await tester.pumpAndSettle();
+      expect(find.text('Could not save. Try again.'), findsOneWidget);
+      expect(p.rules, isEmpty);
+      store.failing = false;
+      await tester.tap(find.text('Save rule'));
+      await tester.pumpAndSettle();
+      expect(p.rules, hasLength(1));
+    });
+
+    testWidgets('asks before discarding a changed form', (tester) async {
+      tall(tester);
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await tester.pumpWidget(
+        host(
+          p,
+          Builder(
+            builder:
+                (context) => TextButton(
+                  onPressed:
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => const RuleEditorScreen(),
+                        ),
+                      ),
+                  child: const Text('open'),
+                ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(RuleEditorScreen), findsNothing);
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, 'Name'), 'x');
+      await tester.pump();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard changes?'), findsOneWidget);
+      await tester.tap(find.text('Keep editing'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RuleEditorScreen), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Discard'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RuleEditorScreen), findsNothing);
+    });
+
+    testWidgets('fits a 360dp phone at 2x font scale', (tester) async {
+      tester.view.physicalSize = const Size(360, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final p = newProvider();
+      addTearDown(p.dispose);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(360, 3000),
+            textScaler: TextScaler.linear(2.0),
+          ),
+          child: host(p, const RuleEditorScreen()),
+        ),
+      );
+      await tester.tap(find.text('Snooze'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('snooze needs minutes', (tester) async {
       tall(tester);
       final p = newProvider();
@@ -352,6 +487,11 @@ void main() {
     expect(find.text('New rule'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Switch).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(RuleEditorScreen), findsNothing);
+    expect(p.rules.single.enabled, isFalse);
 
     await tester.tap(find.text('Existing'));
     await tester.pumpAndSettle();
