@@ -34,6 +34,19 @@ class ShareService {
     ].join('\n');
   }
 
+  /// Several notifications as one text, separated by a blank line.
+  static String formatMany(List<AppNotification> items) =>
+      items.map(format).join('\n\n');
+
+  /// One share call for all of [items].
+  static Future<void> shareMany(List<AppNotification> items) {
+    if (items.length == 1) return share(items.single);
+    return instance.shareText(
+      formatMany(items),
+      subject: '${items.length} notifications',
+    );
+  }
+
   static Future<void> share(AppNotification n) => instance.shareText(
     format(n),
     subject: n.title.isNotEmpty ? n.title : n.appName,

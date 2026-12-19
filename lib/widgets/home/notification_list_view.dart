@@ -3,29 +3,46 @@ import 'package:provider/provider.dart';
 
 import '../../providers/notification_provider.dart';
 import '../../theme/app_theme.dart' show AppSpace;
+import '../../models/notification_model.dart' show AppNotification;
 import '../../utils/notification_search.dart' show filterGroupedNotifications;
+import '../../utils/notification_selection.dart' show NotificationSelection;
 import '../empty_state.dart' show EmptyState;
 import 'notification_search_field.dart' show NotificationSearchField;
 import 'app_notification_card.dart';
 import '../motion.dart' show FadeSlideIn, SweepOut;
 import 'notification_bar_view.dart';
 
+final _never = ValueNotifier<bool>(false);
+
 class NotificationListView extends StatefulWidget {
-  const NotificationListView({super.key, this.sweep});
+  const NotificationListView({super.key, this.sweep, this.selection});
+
+  /// Bulk-selection state shared with the home screen app bar.
+  final NotificationSelection? selection;
 
   /// Runs 0 to 1 to slide the saved groups away before they are cleared.
   final Animation<double>? sweep;
 
   @override
-  State<NotificationListView> createState() => _NotificationListViewState();
+  State<NotificationListView> createState() => NotificationListViewState();
 }
 
-class _NotificationListViewState extends State<NotificationListView> {
+class NotificationListViewState extends State<NotificationListView> {
   final _bar = GlobalKey<NotificationBarViewState>();
   final _searchController = TextEditingController();
   String _query = '';
 
   bool get _searching => _query.trim().isNotEmpty;
+
+  /// The notifications the list shows right now (all of them, or the search
+  /// matches), which is what "select all" applies to.
+  List<AppNotification> visibleNotifications() {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    return filterGroupedNotifications(
+      provider.getNotificationsByApp(),
+      _query,
+    ).values.expand((e) => e).toList();
+  }
 
   @override
   void dispose() {
@@ -61,13 +78,27 @@ class _NotificationListViewState extends State<NotificationListView> {
           },
           child: Column(
             children: [
-              NotificationSearchField(
-                controller: _searchController,
-                onChanged: (value) => setState(() => _query = value),
-                onClear: () {
-                  _searchController.clear();
-                  setState(() => _query = '');
-                },
+              // The search is locked while selecting: changing the filter would
+              // change which rows the selection applies to.
+              ListenableBuilder(
+                listenable: widget.selection ?? _never,
+                builder:
+                    (context, child) => IgnorePointer(
+                      ignoring: widget.selection?.isActive ?? false,
+                      child: Opacity(
+                        opacity:
+                            (widget.selection?.isActive ?? false) ? 0.5 : 1,
+                        child: child,
+                      ),
+                    ),
+                child: NotificationSearchField(
+                  controller: _searchController,
+                  onChanged: (value) => setState(() => _query = value),
+                  onClear: () {
+                    _searchController.clear();
+                    setState(() => _query = '');
+                  },
+                ),
               ),
               Expanded(
                 child: ListView.builder(
@@ -142,6 +173,7 @@ class _NotificationListViewState extends State<NotificationListView> {
                           appNotifications: appNotifications,
                           // Swiping clears the whole app, not only the matches.
                           dismissible: !_searching,
+                          selection: widget.selection,
                         ),
                       ),
                     );
