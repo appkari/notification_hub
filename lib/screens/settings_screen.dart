@@ -493,7 +493,9 @@ class SettingsScreenState extends State<SettingsScreen>
               ListTile(
                 leading: const Icon(Icons.backup_outlined),
                 title: const Text('Back up everything'),
-                subtitle: const Text('Notifications and rules in one file'),
+                subtitle: const Text(
+                  'Notifications, rules and per-app history settings in one file',
+                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _confirmBackup,
               ),
@@ -932,10 +934,11 @@ class SettingsScreenState extends State<SettingsScreen>
             title: const Text('Back up everything'),
             content: const Text(
               'The backup file contains your notifications as plain text, '
-              'including one-time passwords and bank messages, and your rules. '
+              'including one-time passwords and bank messages, your rules and '
+              'your per-app history settings. '
               'Anyone who gets the file can read it. Share it only with '
-              'yourself or an app you trust. Icons and settings are not '
-              'included.',
+              'yourself or an app you trust. Icons and other settings are '
+              'not included.',
             ),
             actions: [
               TextButton(
@@ -967,6 +970,7 @@ class SettingsScreenState extends State<SettingsScreen>
       final text = BackupService.build(
         notifications: provider.exportableNotifications,
         rules: provider.rules,
+        retention: await provider.getHistoryRetentionOverrides(),
       );
       await ExportService.instance.shareFile(
         utf8.encode(text),
@@ -998,7 +1002,9 @@ class SettingsScreenState extends State<SettingsScreen>
         messenger.showSnackBar(SnackBar(content: Text(e.message)));
         return;
       }
-      if (contents.notifications.isEmpty && contents.rules.isEmpty) {
+      if (contents.notifications.isEmpty &&
+          contents.rules.isEmpty &&
+          contents.retention.isEmpty) {
         messenger.showSnackBar(
           SnackBar(
             content: Text(
@@ -1027,7 +1033,8 @@ class SettingsScreenState extends State<SettingsScreen>
                 'right away and can hide or remove matching notifications, '
                 'so review them under Rules afterwards. Imported '
                 'notifications can contain one-time passwords and bank '
-                'messages.',
+                'messages.'
+                '${contents.retention.isEmpty ? '' : ' It also adds up to ${contents.retention.length} per-app history setting${contents.retention.length == 1 ? '' : 's'} for apps that have none on this phone; your own settings are kept.'}',
               ),
               actions: [
                 TextButton(

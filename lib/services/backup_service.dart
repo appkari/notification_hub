@@ -4,6 +4,7 @@ import 'dart:typed_data' show BytesBuilder, Uint8List;
 import 'package:file_picker/file_picker.dart' show FilePicker, FileType;
 
 import '../models/notification_model.dart' show AppNotification;
+import '../utils/history_retention.dart' show sanitizeRetentionMap;
 import 'rule_engine.dart' show StoredRule;
 import 'rule_store.dart' show RuleStore;
 
@@ -21,6 +22,7 @@ class BackupContents {
   const BackupContents({
     this.notifications = const [],
     this.rules = const [],
+    this.retention = const {},
     this.skippedNotifications = 0,
     this.skippedRules = 0,
     this.duplicatesInFile = 0,
@@ -29,6 +31,10 @@ class BackupContents {
   /// Valid, unique (package + id) notifications. Icons are never read.
   final List<AppNotification> notifications;
   final List<StoredRule> rules;
+
+  /// Per-app history retention in days (0 = forever), by package name. Empty
+  /// for files without the "retention" key. Already cleaned and capped.
+  final Map<String, int> retention;
 
   /// Entries that were malformed and dropped.
   final int skippedNotifications;
@@ -48,6 +54,8 @@ class BackupImportResult {
     this.rulesImported = 0,
     this.rulesAlreadyPresent = 0,
     this.rulesSkipped = 0,
+    this.retentionApplied = 0,
+    this.retentionUnreadable = false,
   });
 
   final int imported;
@@ -63,6 +71,13 @@ class BackupImportResult {
 
   /// Malformed rules, and rules that did not fit under the limit.
   final int rulesSkipped;
+
+  /// Per-app history settings added (apps without a setting on this phone).
+  final int retentionApplied;
+
+  /// The file had per-app history settings but the ones stored on this phone
+  /// cannot be read, so none were added.
+  final bool retentionUnreadable;
 
   int get totalSkipped =>
       skipped + alreadyPresent + rulesSkipped + rulesAlreadyPresent;
@@ -83,6 +98,18 @@ class BackupImportResult {
       b.write(
         '. $bookmarksRestored bookmark'
         '${bookmarksRestored == 1 ? '' : 's'} restored',
+      );
+    }
+    if (retentionApplied > 0) {
+      b.write(
+        '. $retentionApplied per-app history setting'
+        '${retentionApplied == 1 ? '' : 's'} restored',
+      );
+    }
+    if (retentionUnreadable) {
+      b.write(
+        '. Per-app history settings were not restored: '
+        'the ones on this phone could not be read',
       );
     }
     return b.toString();
@@ -140,7 +167,8 @@ const tooLargeMessage = 'That file is too large to be a backup';
 /// Builds and validates backup files.
 ///
 /// A backup is JSON: `{"app":"notification_hub","format":1,"notifications":[..],
-/// "rules":[..]}`. The older "Export history" JSON (a bare list of
+/// "rules":[..],"retention":{..}}`. "retention" (package to days, 0 means
+/// forever) is optional. The older "Export history" JSON (a bare list of
 /// notifications) is accepted too. Icons are never written or read.
 class BackupService {
   BackupService._();
@@ -154,6 +182,7 @@ class BackupService {
   static const maxFileBytes = 25 * 1024 * 1024;
   static const maxNotifications = 100000;
   static const maxRulesInFile = 1000;
+  static const maxRetentionInFile = 1000;
 
   static const maxPackageLength = 255;
   static const maxIdLength = 512;
@@ -173,6 +202,7 @@ class BackupService {
   static String build({
     required List<AppNotification> notifications,
     required List<StoredRule> rules,
+    Map<String, int> retention = const {},
     DateTime? now,
   }) {
     final map = {
@@ -194,6 +224,7 @@ class BackupService {
           },
       ],
       'rules': [for (final r in rules) r.toJson()],
+      if (retention.isNotEmpty) 'retention': retention,
     };
     return const JsonEncoder.withIndent('  ').convert(map);
   }
@@ -227,6 +258,7 @@ class BackupService {
 
     final Object? rawNotifications;
     Object? rawRules;
+    Object? rawRetention;
     if (decoded is List) {
       // The "Export history" JSON.
       rawNotifications = decoded;
@@ -248,6 +280,7 @@ class BackupService {
       }
       rawNotifications = decoded['notifications'];
       rawRules = decoded['rules'];
+      rawRetention = decoded['retention'];
       if (rawNotifications != null && rawNotifications is! List ||
           rawRules != null && rawRules is! List) {
         throw const BackupFormatException('That file is not a valid backup');
@@ -292,9 +325,16 @@ class BackupService {
       }
     }
 
+    // Not an object: ignored. Entries are cleaned one by one.
+    final retention =
+        rawRetention is Map
+            ? sanitizeRetentionMap(rawRetention, maxEntries: maxRetentionInFile)
+            : const <String, int>{};
+
     return BackupContents(
       notifications: items,
       rules: rules,
+      retention: retention,
       skippedNotifications: skipped,
       skippedRules: skippedRules,
       duplicatesInFile: dupes,

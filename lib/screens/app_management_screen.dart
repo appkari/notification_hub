@@ -1,15 +1,20 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Provider;
+
 import '../providers/notification_provider.dart' show NotificationProvider;
+
 import 'package:installed_apps/installed_apps.dart'
     show InstalledApps; // Changed import
 import 'package:installed_apps/app_info.dart' show AppInfo;
+
 import 'dart:async' show Timer;
 import 'dart:typed_data' show Uint8List;
+
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../theme/app_theme.dart';
 import '../utils/history_retention.dart'
     show appRetentionChoices, isShorterRetention, retentionLabel;
+
 import 'dart:convert' show base64Encode;
 
 /// Loads installed apps. [packageNames] limits the result to those packages.
@@ -66,6 +71,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
   int _loadToken = 0;
   Set<String> _excludedApps = {};
   Map<String, int> _retention = {};
+  bool _retentionUnreadable = false;
   final Map<String, Future<Uint8List?>> _iconFutures = {};
 
   @override
@@ -111,8 +117,11 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
       _excludedApps = excludedApps;
       final retention = await provider.getHistoryRetentionOverrides();
       if (!mounted || token != _loadToken) return;
+      final unreadable = await provider.retentionSettingsUnreadable();
+      if (!mounted || token != _loadToken) return;
       _retention = retention;
       setState(() {
+        _retentionUnreadable = unreadable;
         _apps = [...apps, ...extra];
         _sortApps();
         _filterApps();
@@ -145,6 +154,52 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                 _searchQuery.toLowerCase(),
               );
         }).toList();
+  }
+
+  Future<void> _resetRetention() async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final days = provider.historyDays;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            title: const Text('Reset per-app history settings?'),
+            content: Text(
+              'Your per-app history choices will be cleared and every app will '
+              'use the default retention (${days == 0 ? 'Forever' : retentionLabel(days)}). '
+              'History older than that can be deleted at the next cleanup, '
+              'which resumes now.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                key: const Key('retention_reset_confirm'),
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Reset'),
+              ),
+            ],
+          ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await provider.resetHistoryRetentionOverrides();
+    } catch (_) {
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not reset the history settings')),
+        );
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _retention = {};
+      _retentionUnreadable = false;
+    });
   }
 
   /// Asks how long history of [app] is kept and saves the answer.
@@ -243,6 +298,34 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
       appBar: AppBar(title: const Text('Manage Apps')),
       body: Column(
         children: [
+          if (_retentionUnreadable)
+            Container(
+              key: const Key('retention_unreadable_banner'),
+              width: double.infinity,
+              color: Theme.of(context).colorScheme.errorContainer,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpace.m,
+                vertical: AppSpace.s,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Per-app history settings could not be read. '
+                      'Cleanup is paused until they are reset.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('retention_reset'),
+                    onPressed: _resetRetention,
+                    child: const Text('Reset'),
+                  ),
+                ],
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(
               AppSpace.m,
