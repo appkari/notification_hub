@@ -169,17 +169,7 @@ class NotiHubNotificationService : NotificationListenerService() {
         // Only warn when access is still on, which means the system killed the
         // service. If the user turned access off, or the app was updated, this
         // was not a failure and no notice is shown.
-        val stillEnabled = try {
-            val enabled = android.provider.Settings.Secure.getString(
-                contentResolver,
-                "enabled_notification_listeners",
-            ) ?: ""
-            enabled.split(":").any {
-                ComponentName.unflattenFromString(it)?.packageName == packageName
-            }
-        } catch (e: Exception) {
-            false
-        }
+        val stillEnabled = ListenerAccess.isEnabled(this)
         if (!stillEnabled) return
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "notihub_service_channel"

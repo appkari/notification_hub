@@ -36,7 +36,7 @@ export function cleanApps(v) {
   // Control characters (newlines) are removed so an app name cannot add lines to the prompt.
   return v
     .filter((x) => typeof x === "string")
-    .map((x) => x.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 60))
+    .map((x) => x.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim().slice(0, 60))
     .filter(Boolean)
     .slice(0, 50);
 }

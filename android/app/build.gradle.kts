@@ -101,3 +101,17 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+// A release build without key.properties must stop here instead of producing an
+// unsigned file. Debug and development builds do not need it.
+gradle.taskGraph.whenReady {
+    val wantsRelease =
+        allTasks.any {
+            it.project == project && it.name.matches(Regex("(assemble|bundle|package)\\w*Release"))
+        }
+    if (wantsRelease && android.signingConfigs.findByName("release") == null) {
+        throw GradleException(
+            "android/key.properties is missing, so a release build cannot be signed. See RELEASE_GUIDE.md.",
+        )
+    }
+}
