@@ -202,13 +202,53 @@ class AppDatabase extends _$AppDatabase {
   /// an old notification that was just archived is kept for the full period.
   /// Saved entries are never deleted.
   Future<void> deleteHistoryOlderThan(DateTime cutoff) =>
+      (delete(notificationHistory)
+        ..where((tbl) => _deletableBefore(tbl, cutoff))).go();
+
+  /// Like [deleteHistoryOlderThan], for one app only.
+  Future<void> deleteHistoryOlderThanForPackage(
+    String packageName,
+    DateTime cutoff,
+  ) =>
       (delete(notificationHistory)..where(
         (tbl) =>
-            tbl.saved.equals(false) &
-            (tbl.archivedAt.isSmallerThanValue(cutoff) |
-                (tbl.archivedAt.isNull() &
-                    tbl.timestamp.isSmallerThanValue(cutoff))),
+            tbl.packageName.equals(packageName) & _deletableBefore(tbl, cutoff),
       )).go();
+
+  /// Applies per-app retention in one transaction.
+  ///
+  /// Each entry of [overrideCutoffs] is one app with its own rule: a cutoff
+  /// deletes that app's older entries, null keeps them forever. Every other
+  /// app is pruned with [defaultCutoff], or kept when it is null. Saved
+  /// entries are never deleted.
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) {
+    return transaction(() async {
+      for (final entry in overrideCutoffs.entries) {
+        final cutoff = entry.value;
+        if (cutoff != null) {
+          await deleteHistoryOlderThanForPackage(entry.key, cutoff);
+        }
+      }
+      if (defaultCutoff != null) {
+        await (delete(notificationHistory)..where(
+          (tbl) =>
+              tbl.packageName.isNotIn(overrideCutoffs.keys) &
+              _deletableBefore(tbl, defaultCutoff),
+        )).go();
+      }
+    });
+  }
+
+  Expression<bool> _deletableBefore(
+    $NotificationHistoryTable tbl,
+    DateTime cutoff,
+  ) =>
+      tbl.saved.equals(false) &
+      (tbl.archivedAt.isSmallerThanValue(cutoff) |
+          (tbl.archivedAt.isNull() & tbl.timestamp.isSmallerThanValue(cutoff)));
 
   /// Bookmarks or un-bookmarks a notification wherever it lives now.
   Future<void> setSaved(String packageName, String id, bool saved) {

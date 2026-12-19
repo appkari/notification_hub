@@ -592,6 +592,11 @@ class _FakeNotificationStore implements NotificationStore {
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {}
+  @override
   Future<void> deleteNotification(String packageName, String id) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
@@ -635,6 +640,11 @@ class _LoadMoreNotificationStore implements NotificationStore {
   Future<void> deleteHistory(String packageName, String id) async {}
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
+  @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {}
   @override
   Future<void> deleteNotification(String packageName, String id) async {}
   @override

@@ -325,6 +325,11 @@ class _EmptyStore implements NotificationStore {
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {}
+  @override
   Future<List<db.Notification>> getPaginatedNotifications(
     int offset,
     int limit,
