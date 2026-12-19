@@ -7,6 +7,9 @@ import '../../models/notification_model.dart' show AppNotification;
 import '../../utils/notification_search.dart' show filterGroupedNotifications;
 import '../../utils/notification_selection.dart' show NotificationSelection;
 import '../empty_state.dart' show EmptyState;
+import '../../utils/notification_search.dart' show notificationMatches;
+import '../../utils/quiet_hours.dart' show summarizeDigest;
+import 'digest_card.dart' show DigestCard;
 import 'notification_search_field.dart' show NotificationSearchField;
 import 'app_notification_card.dart';
 import '../motion.dart' show FadeSlideIn, SweepOut;
@@ -71,6 +74,16 @@ class NotificationListViewState extends State<NotificationListView> {
           (a, b) => b.value.first.timestamp.compareTo(a.value.first.timestamp),
         );
 
+        // Quiet hours: one digest card on top. While searching it lists only
+        // the held items that match, so a held notification can be found.
+        final allHeld = provider.heldNotifications;
+        final held =
+            _searching
+                ? allHeld.where((n) => notificationMatches(n, _query)).toList()
+                : allHeld;
+        final showDigest = held.isNotEmpty;
+        final lead = showDigest ? 1 : 0;
+
         return RefreshIndicator(
           onRefresh: () async {
             await provider.loadNotifications();
@@ -106,12 +119,25 @@ class NotificationListViewState extends State<NotificationListView> {
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.only(bottom: 96),
                   itemCount:
-                      _searching
-                          ? (appEntries.isEmpty ? 1 : appEntries.length)
-                          : appEntries.length + (appEntries.isEmpty ? 2 : 1),
+                      lead +
+                      (_searching
+                          ? (appEntries.isEmpty
+                              ? (showDigest ? 0 : 1)
+                              : appEntries.length)
+                          : appEntries.length + (appEntries.isEmpty ? 2 : 1)),
                   addAutomaticKeepAlives: false,
                   addRepaintBoundaries: true,
-                  itemBuilder: (context, index) {
+                  itemBuilder: (context, rawIndex) {
+                    if (showDigest && rawIndex == 0) {
+                      return DigestCard(
+                        held: held,
+                        summary: summarizeDigest(held),
+                        releaseAt: provider.digestReleaseAt,
+                        onRelease: provider.releaseHeld,
+                        forceExpanded: _searching,
+                      );
+                    }
+                    final index = rawIndex - lead;
                     if (_searching && appEntries.isEmpty) {
                       return EmptyState(
                         icon: Icons.search_off,
