@@ -43,9 +43,14 @@ Future<void> _seed(
   }
 }
 
-Future<void> _setPrefs({int? days, Map<String, int>? overrides}) async {
+Future<void> _setPrefs({
+  int? days,
+  Map<String, int>? overrides,
+  String? rawOverrides,
+}) async {
   SharedPreferences.setMockInitialValues({
     if (days != null) 'historyDays': days,
+    if (rawOverrides != null) historyRetentionOverridesKey: rawOverrides,
     if (overrides != null)
       historyRetentionOverridesKey: encodeRetentionOverrides(overrides),
   });
@@ -69,17 +74,47 @@ void main() {
       expect(parseRetentionOverrides('{"a":90,"b":0}'), {'a': 90, 'b': 0});
     });
 
-    test('parse: anything unreadable is null, not empty', () {
+    test('parse: top level garbage is unreadable (null), not empty', () {
       for (final bad in [
         'not json',
         '[1]',
-        '{"a":-1}',
-        '{"a":"7"}',
-        '{"a":1.5}',
-        '{"":7}',
+        '"x"',
+        'null',
+        '7',
+        '{broken',
+        ' ',
       ]) {
         expect(parseRetentionOverrides(bad), isNull, reason: bad);
       }
+    });
+
+    test('parse: bad entries are read one by one', () {
+      // Bad values mean 0 (keep forever), never "default"; blank keys go.
+      expect(
+        parseRetentionOverrides(
+          '{"neg":-1,"str":"7","nul":null,"bool":true,"frac":7.5,'
+          '"whole":7.0,"exp":1e2,"":7,"  ":3,"ok":30,"zero":0}',
+        ),
+        {
+          'neg': 0,
+          'str': 0,
+          'nul': 0,
+          'bool': 0,
+          'frac': 0,
+          'whole': 7,
+          'exp': 100,
+          'ok': 30,
+          'zero': 0,
+        },
+      );
+    });
+
+    test('parse: absurdly large days mean forever', () {
+      expect(parseRetentionOverrides('{"a":99999999999,"b":1e30,"c":100000}'), {
+        'a': 0,
+        'b': 0,
+        'c': 100000,
+      });
     });
 
     test('labels and shorter-than', () {
@@ -315,6 +350,93 @@ void main() {
       },
     );
 
+    test('blank package names are rejected and nothing is written', () async {
+      final h = await harness(overrides: {'com.bank': 90});
+      for (final bad in ['', ' ', '\t\n']) {
+        expect(
+          () => h.provider.setHistoryRetention(bad, 7),
+          throwsArgumentError,
+          reason: '"$bad"',
+        );
+      }
+      expect(await h.provider.getHistoryRetentionOverrides(), {'com.bank': 90});
+    });
+
+    test(
+      'a bad stored entry keeps that app forever, others still prune',
+      () async {
+        await _setPrefs(
+          days: 1,
+          rawOverrides: '{"com.bank":"oops","com.promo":-5,"":3}',
+        );
+        final h = Harness();
+        addTearDown(h.provider.dispose);
+        await _seed(h.store.insertHistory);
+        expect(await h.provider.retentionSettingsUnreadable(), isFalse);
+        await h.provider.loadHistory();
+        expect(left(h.store, 'com.bank'), hasLength(4));
+        expect(left(h.store, 'com.promo'), hasLength(4));
+        expect(left(h.store, 'com.other'), {'a0'});
+        // A write keeps the tolerant reading of the other entries.
+        await h.provider.setHistoryRetention('com.other', 30);
+        expect(await h.provider.getHistoryRetentionOverrides(), {
+          'com.bank': 0,
+          'com.promo': 0,
+          'com.other': 30,
+        });
+      },
+    );
+
+    test(
+      'unreadable: reported, never overwritten, reset resumes cleanup',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'historyDays': 1,
+          historyRetentionOverridesKey: '{broken',
+        });
+        final h = Harness();
+        addTearDown(h.provider.dispose);
+        await _seed(h.store.insertHistory);
+        expect(await h.provider.retentionSettingsUnreadable(), isTrue);
+        await h.provider.loadHistory();
+        expect(h.store.history, hasLength(12));
+        // Writes, even removals, are refused and leave the value as it was.
+        await expectLater(
+          h.provider.setHistoryRetention('com.bank', 7),
+          throwsStateError,
+        );
+        await expectLater(
+          h.provider.setHistoryRetention('com.bank', null),
+          throwsStateError,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString(historyRetentionOverridesKey), '{broken');
+        expect(await h.provider.retentionSettingsUnreadable(), isTrue);
+
+        await h.provider.resetHistoryRetentionOverrides();
+        expect(prefs.containsKey(historyRetentionOverridesKey), isFalse);
+        expect(await h.provider.retentionSettingsUnreadable(), isFalse);
+        expect(await h.provider.getHistoryRetentionOverrides(), isEmpty);
+        // Cleanup ran with the default (1 day).
+        expect(h.store.log, contains('prune'));
+        expect(left(h.store, 'com.bank'), {'a0'});
+        expect(left(h.store, 'com.other'), {'a0'});
+        // And choices can be saved again.
+        await h.provider.setHistoryRetention('com.bank', 0);
+        expect(await h.provider.getHistoryRetentionOverrides(), {
+          'com.bank': 0,
+        });
+      },
+    );
+
+    test('reset clears the cached overrides of a readable value too', () async {
+      final h = await harness(days: 1, overrides: {'com.bank': 0});
+      await h.provider.loadHistory();
+      expect(left(h.store, 'com.bank'), hasLength(4));
+      await h.provider.resetHistoryRetentionOverrides();
+      expect(left(h.store, 'com.bank'), {'a0'});
+    });
+
     test('negative days are rejected', () async {
       final h = await harness();
       expect(
@@ -386,9 +508,15 @@ void main() {
       WidgetTester tester, {
       int? days,
       Map<String, int>? overrides,
+      String? rawOverrides,
+      Harness? harness,
     }) async {
-      await _setPrefs(days: days, overrides: overrides);
-      final h = Harness();
+      await _setPrefs(
+        days: days,
+        overrides: overrides,
+        rawOverrides: rawOverrides,
+      );
+      final h = harness ?? Harness();
       final provider = h.provider;
       addTearDown(provider.dispose);
       await tester.pumpWidget(
@@ -500,6 +628,63 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Keep history: Forever'), findsOneWidget);
       expect(await provider.getHistoryRetentionOverrides(), {'com.promo': 0});
+    });
+
+    testWidgets('no banner when the settings are readable', (tester) async {
+      await pump(tester, overrides: {'com.bank': 90});
+      expect(
+        find.byKey(const Key('retention_unreadable_banner')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('unreadable: banner, cancel keeps it, reset clears it', (
+      tester,
+    ) async {
+      final h = Harness();
+      await tester.runAsync(() => _seed(h.store.insertHistory));
+      final provider = await pump(
+        tester,
+        days: 1,
+        rawOverrides: '{broken',
+        harness: h,
+      );
+      expect(
+        find.text(
+          'Per-app history settings could not be read. '
+          'Cleanup is paused until they are reset.',
+        ),
+        findsOneWidget,
+      );
+      expect(h.store.history, hasLength(12));
+      // The app has loaded history once at start, which reads the setting.
+      await tester.runAsync(provider.loadHistory);
+      expect(h.store.history, hasLength(12));
+
+      await tester.tap(find.byKey(const Key('retention_reset')));
+      await tester.pumpAndSettle();
+      expect(find.text('Reset per-app history settings?'), findsOneWidget);
+      expect(find.textContaining('will be cleared'), findsOneWidget);
+      expect(find.textContaining('default retention (1 day)'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('retention_unreadable_banner')),
+        findsOneWidget,
+      );
+      expect(h.store.history, hasLength(12));
+
+      await tester.tap(find.byKey(const Key('retention_reset')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('retention_reset_confirm')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('retention_unreadable_banner')),
+        findsNothing,
+      );
+      expect(await provider.retentionSettingsUnreadable(), isFalse);
+      // Cleanup resumed with the default.
+      expect(h.store.history.length, lessThan(12));
     });
 
     testWidgets('dismissing the dialog changes nothing', (tester) async {

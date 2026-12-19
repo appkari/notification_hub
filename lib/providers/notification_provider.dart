@@ -1,9 +1,11 @@
 import 'dart:async' show Completer, StreamSubscription, Timer;
 import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:ui' show AppLifecycleState;
+
 import 'package:flutter/foundation.dart'
     show ChangeNotifier, debugPrint, visibleForTesting;
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
+
 import '../models/notification_model.dart'
     show AppNotification, NotificationChannelInfo;
 import '../services/notification_service.dart' show NotificationService;
@@ -28,6 +30,7 @@ import '../utils/history_retention.dart'
         encodeRetentionOverrides,
         historyRetentionOverridesKey,
         parseRetentionOverrides;
+
 import 'package:shared_preferences/shared_preferences.dart'
     show SharedPreferences;
 import 'package:drift/drift.dart' show Value;
@@ -531,16 +534,23 @@ class NotificationProvider with ChangeNotifier {
   /// Nothing is deleted here. Older entries go at the next history cleanup
   /// ([loadHistory]), which skips saved entries.
   Future<void> setHistoryRetention(String packageName, int? days) {
+    if (packageName.trim().isEmpty) {
+      throw ArgumentError.value(
+        packageName,
+        'packageName',
+        'must not be blank',
+      );
+    }
     if (days != null && days < 0) {
       throw ArgumentError.value(days, 'days', 'must not be negative');
     }
-    // Writes run one after another so two quick changes do not lose one.
-    final write = _retentionWrite.then((_) async {
+    return _retentionSerial(() async {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(historyRetentionOverridesKey);
       final current = parseRetentionOverrides(raw);
       if (current == null) {
-        // Never overwrite a value we cannot read: it may hold other apps.
+        // Never overwrite a value we cannot read: it may hold other apps. Only
+        // [resetHistoryRetentionOverrides] replaces it.
         throw StateError('Stored retention settings are unreadable');
       }
       if (days == null) {
@@ -555,9 +565,77 @@ class NotificationProvider with ChangeNotifier {
       if (!saved) throw StateError('Could not save retention settings');
       _retentionOverrides = current;
     });
-    _retentionWrite = write.then<void>((_) {}, onError: (Object _) {});
-    return write;
   }
+
+  /// Runs [task] after the earlier retention writes. Writes run one after
+  /// another so two quick changes do not lose one.
+  Future<T> _retentionSerial<T>(Future<T> Function() task) {
+    final done = Completer<T>();
+    _retentionWrite = _retentionWrite.then((_) async {
+      try {
+        done.complete(await task());
+      } catch (e, stack) {
+        done.completeError(e, stack);
+      }
+    });
+    return done.future;
+  }
+
+  /// True when the stored per-app settings cannot be read. History cleanup is
+  /// paused until [resetHistoryRetentionOverrides] clears them.
+  Future<bool> retentionSettingsUnreadable() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return parseRetentionOverrides(
+            prefs.getString(historyRetentionOverridesKey),
+          ) ==
+          null;
+    } catch (e) {
+      debugPrint('NotificationProvider: Could not read retention: $e');
+      return false;
+    }
+  }
+
+  /// Removes every per-app setting, so all apps use the default retention, and
+  /// runs the history cleanup that was paused while they were unreadable. The
+  /// only way to replace an unreadable stored value.
+  Future<void> resetHistoryRetentionOverrides() async {
+    await _retentionSerial(() async {
+      final prefs = await SharedPreferences.getInstance();
+      final removed = await prefs.remove(historyRetentionOverridesKey);
+      if (!removed) throw StateError('Could not reset retention settings');
+      _retentionOverrides = <String, int>{};
+    });
+    await loadHistory();
+  }
+
+  /// Adds [incoming] settings for apps without a local one. Returns how many
+  /// were added; [unreadable] is true when the stored value cannot be read, in
+  /// which case it is left untouched.
+  Future<({int applied, bool unreadable})> _mergeRetention(
+    Map<String, int> incoming,
+  ) => _retentionSerial(() async {
+    final prefs = await SharedPreferences.getInstance();
+    final current = parseRetentionOverrides(
+      prefs.getString(historyRetentionOverridesKey),
+    );
+    if (current == null) return (applied: 0, unreadable: true);
+    var applied = 0;
+    for (final e in incoming.entries) {
+      if (e.key.trim().isEmpty || e.value < 0) continue;
+      if (current.containsKey(e.key)) continue; // the local choice wins
+      current[e.key] = e.value;
+      applied++;
+    }
+    if (applied == 0) return (applied: 0, unreadable: false);
+    final saved = await prefs.setString(
+      historyRetentionOverridesKey,
+      encodeRetentionOverrides(current),
+    );
+    if (!saved) throw StateError('Could not save retention settings');
+    _retentionOverrides = current;
+    return (applied: applied, unreadable: false);
+  });
 
   /// Retries both database reads, for the Retry button.
   Future<void> reloadAll() async {
@@ -1490,7 +1568,9 @@ class NotificationProvider with ChangeNotifier {
   /// notifications go to history, skipped when the package + id is already
   /// stored (active or history); a bookmark in the file is kept by switching
   /// `saved` on for the stored copy. Rules are added unless an identical rule
-  /// exists or the rule limit is full. Throws when the database cannot be read,
+  /// exists or the rule limit is full. Per-app history settings in the file are
+  /// added for apps without one here, before anything else is written; local
+  /// settings win and an unreadable stored value is left alone. Throws when the database cannot be read,
   /// before anything is written.
   Future<BackupImportResult> importBackup(BackupContents contents) =>
       _serial(() => _importBackupNow(contents));
@@ -1516,6 +1596,16 @@ class NotificationProvider with ChangeNotifier {
         alreadyPresent++;
         if (n.saved && !stored) toBookmark.add(n);
       }
+    }
+
+    // Before any row is inserted or any cleanup runs, so imported history of an
+    // app the user keeps forever is never cleaned by the default retention.
+    var retentionApplied = 0;
+    var retentionUnreadable = false;
+    if (contents.retention.isNotEmpty) {
+      final merged = await _mergeRetention(contents.retention);
+      retentionApplied = merged.applied;
+      retentionUnreadable = merged.unreadable;
     }
 
     final now = DateTime.now();
@@ -1584,6 +1674,8 @@ class NotificationProvider with ChangeNotifier {
       rulesImported: rulesAdded,
       rulesAlreadyPresent: rulesPresent,
       rulesSkipped: rulesSkipped,
+      retentionApplied: retentionApplied,
+      retentionUnreadable: retentionUnreadable,
     );
   }
 

@@ -19,7 +19,11 @@ import 'package:notihub/services/rule_store.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'data_layer_test.dart' show FakeIcons, FakeService, Harness, sqliteSkip;
+import 'package:notihub/utils/history_retention.dart'
+    show encodeRetentionOverrides, historyRetentionOverridesKey;
+
+import 'data_layer_test.dart'
+    show FakeIcons, FakeService, Harness, MemStore, sqliteSkip;
 import 'notification_provider_test.dart' show FakeNotificationProvider;
 
 AppNotification _n(
@@ -72,6 +76,32 @@ Map<String, Object?> _file(List<Object?> items, {List<Object?>? rules}) => {
   'notifications': items,
   if (rules != null) 'rules': rules,
 };
+
+/// Records what the stored retention settings held when rows were inserted and
+/// which cutoffs each cleanup used.
+class _SpyStore extends MemStore {
+  final prefsAtInsert = <String?>[];
+  final pruneOverrides = <Map<String, DateTime?>>[];
+
+  @override
+  Future<void> insertHistory(db.NotificationHistoryCompanion entry) async {
+    final prefs = await SharedPreferences.getInstance();
+    prefsAtInsert.add(prefs.getString(historyRetentionOverridesKey));
+    await super.insertHistory(entry);
+  }
+
+  @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) {
+    pruneOverrides.add(Map.of(overrideCutoffs));
+    return super.pruneHistory(
+      defaultCutoff: defaultCutoff,
+      overrideCutoffs: overrideCutoffs,
+    );
+  }
+}
 
 class _Importer implements ImportDelegate {
   PickedBackupFile? file;
@@ -128,6 +158,9 @@ void main() {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   });
 
+  BackupContents parseNoKey() =>
+      BackupService.parse(_bytes(_file([_item({})])));
+
   group('BackupService.parse', () {
     test('round trip of build keeps notifications and rules', () {
       final text = BackupService.build(
@@ -150,6 +183,91 @@ void main() {
       expect(c.notifications.last.timestamp.millisecondsSinceEpoch, 5);
       expect(c.rules.single.enabled, isFalse);
       expect(c.skippedNotifications + c.skippedRules, 0);
+    });
+
+    group('retention', () {
+      BackupContents parseMap(Map<String, Object?> extra) =>
+          BackupService.parse(
+            _bytes({
+              ..._file([_item({})]),
+              ...extra,
+            }),
+          );
+
+      test('round trip with per-app settings', () {
+        final text = BackupService.build(
+          notifications: [_n('1')],
+          rules: const [],
+          retention: {'com.bank': 0, 'com.promo': 1},
+        );
+        final m = jsonDecode(text) as Map<String, dynamic>;
+        expect(m['format'], 1);
+        expect(m['retention'], {'com.bank': 0, 'com.promo': 1});
+        final c = BackupService.parse(Uint8List.fromList(utf8.encode(text)));
+        expect(c.retention, {'com.bank': 0, 'com.promo': 1});
+        expect(c.notifications, hasLength(1));
+      });
+
+      test('no settings: the key is left out; old files and lists work', () {
+        final text = BackupService.build(notifications: [_n('1')], rules: []);
+        expect(jsonDecode(text), isNot(contains('retention')));
+        expect(
+          BackupService.parse(Uint8List.fromList(utf8.encode(text))).retention,
+          isEmpty,
+        );
+        expect(parseNoKey().retention, isEmpty);
+        expect(BackupService.parse(_bytes([_item({})])).retention, isEmpty);
+      });
+
+      test('malformed values and keys are cleaned one by one', () {
+        final c = parseMap({
+          'retention': {
+            'com.ok': 30,
+            'com.neg': -3,
+            'com.str': '7',
+            'com.null': null,
+            'com.bool': false,
+            'com.frac': 7.5,
+            'com.whole': 7.0,
+            '': 5,
+            '   ': 5,
+            'x' * 256: 5,
+          },
+        });
+        expect(c.retention, {
+          'com.ok': 30,
+          'com.neg': 0,
+          'com.str': 0,
+          'com.null': 0,
+          'com.bool': 0,
+          'com.frac': 0,
+          'com.whole': 7,
+        });
+        expect(c.notifications, hasLength(1));
+      });
+
+      test('a retention value that is not an object is ignored', () {
+        for (final bad in [
+          [1, 2],
+          'com.a',
+          7,
+          null,
+        ]) {
+          final c = parseMap({'retention': bad});
+          expect(c.retention, isEmpty, reason: '$bad');
+          expect(c.notifications, hasLength(1));
+        }
+      });
+
+      test('at most ${BackupService.maxRetentionInFile} entries are kept', () {
+        final c = parseMap({
+          'retention': {for (var i = 0; i < 1500; i++) 'com.app$i': 7},
+        });
+        expect(c.retention, hasLength(1000));
+        expect(c.retention.containsKey('com.app0'), isTrue);
+        expect(c.retention.containsKey('com.app999'), isTrue);
+        expect(c.retention.containsKey('com.app1000'), isFalse);
+      });
     });
 
     test('accepts the Export history JSON as is', () {
@@ -390,6 +508,187 @@ void main() {
         '1 bookmark restored',
       );
     });
+  });
+
+  group('summary text, per-app settings', () {
+    test('restored count', () {
+      expect(
+        const BackupImportResult(imported: 1, retentionApplied: 1).summary,
+        'Imported 1, skipped 0. 1 per-app history setting restored',
+      );
+      expect(
+        const BackupImportResult(imported: 1, retentionApplied: 3).summary,
+        'Imported 1, skipped 0. 3 per-app history settings restored',
+      );
+    });
+    test('unreadable local settings are reported', () {
+      expect(
+        const BackupImportResult(
+          imported: 1,
+          retentionUnreadable: true,
+        ).summary,
+        'Imported 1, skipped 0. Per-app history settings were not restored: '
+        'the ones on this phone could not be read',
+      );
+    });
+  });
+
+  group('provider import of per-app settings', () {
+    Future<(NotificationProvider, _SpyStore)> spyProvider() async {
+      final store = _SpyStore();
+      final p = NotificationProvider(
+        notificationService: FakeService(),
+        iconCacheService: FakeIcons(),
+        store: store,
+        autoInitialize: false,
+        enableSummaryNotificationUpdates: false,
+      );
+      addTearDown(p.dispose);
+      return (p, store);
+    }
+
+    Future<Map<String, int>> stored() async =>
+        jsonDecode(
+          (await SharedPreferences.getInstance()).getString(
+                historyRetentionOverridesKey,
+              ) ??
+              '{}',
+        ).cast<String, int>();
+
+    test('round trip: a new phone gets the same settings', () async {
+      final a = Harness();
+      addTearDown(a.provider.dispose);
+      await a.provider.setHistoryRetention('com.bank', 0);
+      await a.provider.setHistoryRetention('com.promo', 1);
+      final text = BackupService.build(
+        notifications: [_n('1', pkg: 'com.bank')],
+        rules: const [],
+        retention: await a.provider.getHistoryRetentionOverrides(),
+      );
+      SharedPreferences.setMockInitialValues({});
+      final b = Harness();
+      addTearDown(b.provider.dispose);
+      final r = await b.provider.importBackup(
+        BackupService.parse(Uint8List.fromList(utf8.encode(text))),
+      );
+      expect(r.retentionApplied, 2);
+      expect(r.retentionUnreadable, isFalse);
+      expect(r.summary, contains('2 per-app history settings restored'));
+      expect(await b.provider.getHistoryRetentionOverrides(), {
+        'com.bank': 0,
+        'com.promo': 1,
+      });
+    });
+
+    test('a file without settings leaves the stored ones alone', () async {
+      SharedPreferences.setMockInitialValues({
+        historyRetentionOverridesKey: encodeRetentionOverrides({'com.a': 30}),
+      });
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      final r = await h.provider.importBackup(parseNoKey());
+      expect(r.retentionApplied, 0);
+      expect(r.summary, isNot(contains('per-app')));
+      expect(await stored(), {'com.a': 30});
+    });
+
+    test('the local choice wins; only new apps are added', () async {
+      SharedPreferences.setMockInitialValues({
+        historyRetentionOverridesKey: encodeRetentionOverrides({
+          'com.bank': 7,
+          'com.zero': 0,
+        }),
+      });
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      final r = await h.provider.importBackup(
+        BackupService.parse(
+          _bytes({
+            ..._file([_item({})]),
+            'retention': {'com.bank': 0, 'com.zero': 90, 'com.new': 30},
+          }),
+        ),
+      );
+      expect(r.retentionApplied, 1);
+      expect(await stored(), {'com.bank': 7, 'com.zero': 0, 'com.new': 30});
+      expect(await h.provider.getHistoryRetentionOverrides(), {
+        'com.bank': 7,
+        'com.zero': 0,
+        'com.new': 30,
+      });
+    });
+
+    test('unreadable local settings are not overwritten', () async {
+      SharedPreferences.setMockInitialValues({
+        historyRetentionOverridesKey: '{broken',
+      });
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      final r = await h.provider.importBackup(
+        BackupService.parse(
+          _bytes({
+            ..._file([_item({})]),
+            'retention': {'com.bank': 0},
+          }),
+        ),
+      );
+      expect(r.retentionApplied, 0);
+      expect(r.retentionUnreadable, isTrue);
+      expect(r.summary, contains('could not be read'));
+      expect(r.imported, 1);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(historyRetentionOverridesKey), '{broken');
+    });
+
+    test('settings are stored before rows are inserted and cleaned', () async {
+      SharedPreferences.setMockInitialValues({'historyDays': 7});
+      final (p, store) = await spyProvider();
+      final r = await p.importBackup(
+        BackupService.parse(
+          _bytes({
+            ..._file([
+              // Months old: the default retention would remove it.
+              _item({'package': 'com.bank', 'id': '1'}),
+              _item({'package': 'com.other', 'id': '2'}),
+            ]),
+            'retention': {'com.bank': 0},
+          }),
+        ),
+      );
+      expect(r.imported, 2);
+      expect(store.prefsAtInsert, hasLength(2));
+      for (final seen in store.prefsAtInsert) {
+        expect(seen, contains('com.bank'));
+      }
+      // The cleanup that follows the import already knows the app is forever.
+      expect(store.pruneOverrides, isNotEmpty);
+      for (final o in store.pruneOverrides) {
+        expect(o.containsKey('com.bank'), isTrue);
+        expect(o['com.bank'], isNull);
+      }
+      expect(
+        store.history.values.map((e) => e.packageName.value),
+        contains('com.bank'),
+      );
+    });
+
+    test(
+      'settings only in the file still count as something to import',
+      () async {
+        final h = Harness();
+        addTearDown(h.provider.dispose);
+        final r = await h.provider.importBackup(
+          BackupService.parse(
+            _bytes({
+              ..._file([]),
+              'retention': {'com.bank': 0},
+            }),
+          ),
+        );
+        expect(r.imported, 0);
+        expect(r.retentionApplied, 1);
+      },
+    );
   });
 
   group('provider import', () {
@@ -704,6 +1003,55 @@ void main() {
       expect(find.text('Imported 2, skipped 0'), findsOneWidget);
     });
 
+    testWidgets('the import dialog counts per-app settings when present', (
+      tester,
+    ) async {
+      await pump(tester);
+      importer.file = PickedBackupFile(
+        'b.json',
+        _bytes({
+          ..._file([_item({})]),
+          'retention': {'com.a': 0, 'com.b': 30},
+        }),
+      );
+      await tester.tap(find.text('Import / restore'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('adds up to 2 per-app history settings'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('your own settings are kept'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      importer.file = PickedBackupFile('b.json', _bytes(_file([_item({})])));
+      await tester.tap(find.text('Import / restore'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('It also adds'), findsNothing);
+    });
+
+    testWidgets('a file with only per-app settings can be imported', (
+      tester,
+    ) async {
+      final p = await pump(tester);
+      importer.file = PickedBackupFile(
+        'b.json',
+        _bytes({
+          ..._file([]),
+          'retention': {'com.a': 0},
+        }),
+      );
+      await tester.tap(find.text('Import / restore'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('adds up to 1 per-app history setting '),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Import'));
+      await tester.pumpAndSettle();
+      expect(p.imported.single.retention, {'com.a': 0});
+    });
+
     testWidgets('cancel in the picker or the dialog imports nothing', (
       tester,
     ) async {
@@ -775,6 +1123,10 @@ void main() {
       await tester.tap(find.text('Back up everything'));
       await tester.pumpAndSettle();
       expect(find.textContaining('one-time passwords'), findsOneWidget);
+      expect(
+        find.textContaining('and your per-app history settings'),
+        findsOneWidget,
+      );
       expect(share.files, isEmpty);
       await tester.tap(find.text('Share backup'));
       await tester.pumpAndSettle();
@@ -785,6 +1137,27 @@ void main() {
       expect(m['format'], 1);
       expect((m['notifications'] as List).single['title'], 'otp');
       expect(m['rules'], hasLength(1));
+      expect(m, isNot(contains('retention')));
+    });
+
+    testWidgets('the backup file includes per-app settings', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'shownLockTipDialog': true,
+        historyRetentionOverridesKey: encodeRetentionOverrides({'com.bank': 0}),
+      });
+      await pump(tester);
+      expect(
+        find.text(
+          'Notifications, rules and per-app history settings in one file',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Back up everything'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Share backup'));
+      await tester.pumpAndSettle();
+      final m = jsonDecode(share.files.single.$3) as Map<String, dynamic>;
+      expect(m['retention'], {'com.bank': 0});
     });
 
     testWidgets('cancelling the backup warning shares nothing', (tester) async {
