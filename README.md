@@ -109,7 +109,7 @@ This app is **Android-only**. iOS, Windows, Linux, macOS, and web platforms have
 ## Requirements
 
 - **Flutter 3.50.3**, pinned in `.fvmrc`. Use [FVM](https://fvm.app) (`fvm install`, then `fvm flutter ...`) or install that version yourself. Codemagic reads the same file, so local and release builds use one version.
-- **JDK 17 or newer** and the Android SDK. The build uses Gradle 9.3.1, Android Gradle Plugin 9.1.1 (Kotlin is built in) and NDK 28.2.13676358.
+- **JDK 21 or newer** and the Android SDK. JDK 17 fails in Android lint for the release bundle. The build uses Gradle 9.5.0, Android Gradle Plugin 9.3.1 (Kotlin is built in) and NDK 28.2.13676358.
 - Release builds need `android/key.properties` and the keystore (not in git, see `RELEASE_GUIDE.md`).
 
 ## Getting Started with Development

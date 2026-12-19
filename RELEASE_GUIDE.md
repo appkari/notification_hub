@@ -73,7 +73,7 @@ For major releases, updates to native code, or new app store submissions.
    - To run it by hand (other tracks, a specific version code, draft or staged status), use Actions, "Promote Play release", Run workflow.
    - Promotion to **production** stays manual: run the same workflow with target track `production`, preferably as `draft` or `inProgress` with a small rollout fraction. Production releases go to Google Play review.
 
-4. **Toolchain upgrades:** change `.fvmrc`, the Gradle wrapper, the Android Gradle Plugin and the NDK in one PR. Play also requires an up-to-date Play Billing library (currently 9.1.0 through `in_app_purchase_android`).
+4. **Toolchain upgrades:** change `.fvmrc`, the Gradle wrapper, the Android Gradle Plugin and the NDK in one PR. The release build needs JDK 21 (set Java 21 in the Codemagic workflow). Play also requires an up-to-date Play Billing library (currently 9.1.0 through `in_app_purchase_android`).
 
 ---
 
