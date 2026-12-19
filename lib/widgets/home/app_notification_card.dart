@@ -18,11 +18,16 @@ class AppNotificationCard extends StatefulWidget {
   final List<AppNotification> appNotifications;
   final VoidCallback? onDismissed;
 
+  /// False hides the swipe-to-clear gesture. Swiping clears every notification
+  /// of the app, so it is off while the list shows only some of them.
+  final bool dismissible;
+
   const AppNotificationCard({
     super.key,
     required this.packageName,
     required this.appNotifications,
     this.onDismissed,
+    this.dismissible = true,
   });
 
   @override
@@ -221,7 +226,10 @@ class AppNotificationCardState extends State<AppNotificationCard> {
 
     return Dismissible(
       key: ValueKey(widget.packageName),
-      direction: DismissDirection.horizontal,
+      direction:
+          widget.dismissible
+              ? DismissDirection.horizontal
+              : DismissDirection.none,
       background: _swipeBackground(scheme, Alignment.centerLeft),
       secondaryBackground: _swipeBackground(scheme, Alignment.centerRight),
       onDismissed: (direction) async {

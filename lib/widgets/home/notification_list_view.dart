@@ -140,6 +140,8 @@ class _NotificationListViewState extends State<NotificationListView> {
                           key: ValueKey(packageName),
                           packageName: packageName,
                           appNotifications: appNotifications,
+                          // Swiping clears the whole app, not only the matches.
+                          dismissible: !_searching,
                         ),
                       ),
                     );
