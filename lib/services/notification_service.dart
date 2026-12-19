@@ -129,6 +129,9 @@ class NotificationService {
     _localNotificationsInitialized = true;
   }
 
+  /// Events older than this are dropped when replaying the native queue.
+  static const Duration pendingEventMaxAge = Duration(days: 1);
+
   // Start listening to platform notifications
   Future<void> startListening() async {
     if (!_isListening) {
@@ -151,21 +154,22 @@ class NotificationService {
         );
       }
       _notificationChannel.setMethodCallHandler(_handleMethodCall);
-      if (_isListening) await drainPendingEvents();
     }
   }
 
-  /// Events older than this are dropped when replaying the native queue.
-  static const Duration pendingEventMaxAge = Duration(days: 1);
-
   /// Replays events the Android side queued while the Flutter engine was not
-  /// running, oldest first, through the same path as live events. Also tells
-  /// the native side that Dart is ready, so later events are sent directly.
+  /// running, oldest first, through the same path as live events. The caller
+  /// must already be subscribed to [notificationsStream], because that stream
+  /// drops events with no listener. After the events are handed over, the
+  /// native side is told to delete them and is told that Dart is ready.
   Future<void> drainPendingEvents({DateTime? now}) async {
+    // The native side starts sending live events once it has answered, so the
+    // handler must exist by then, even when startListening was not called.
+    _notificationChannel.setMethodCallHandler(_handleMethodCall);
     try {
       final List<dynamic>? events = await _notificationChannel
           .invokeMethod<List<dynamic>>('drainPendingEvents');
-      if (events == null || events.isEmpty) return;
+      if (events == null) return;
       final cutoff = (now ?? DateTime.now()).subtract(pendingEventMaxAge);
       for (final event in events) {
         if (event is! Map) continue;
@@ -179,6 +183,7 @@ class NotificationService {
         }
         await _handleMethodCall(MethodCall(method, data));
       }
+      await _notificationChannel.invokeMethod<void>('ackPendingEvents');
     } on PlatformException catch (e) {
       debugPrint(
         'NotificationService: Failed to drain pending events: ${e.message}',

@@ -63,6 +63,8 @@ class FakeService implements NotificationService {
   int initializeFailures = 0;
   Completer<void>? initializeGate;
   Future<void> Function()? onStartListening;
+  final queued = <AppNotification>[];
+  bool listenerAtDrain = false;
 
   @override
   Stream<AppNotification> get notificationsStream => controller.stream;
@@ -87,6 +89,16 @@ class FakeService implements NotificationService {
     calls.add('startListening');
     listenerAtStart = controller.hasListener;
     await onStartListening?.call();
+  }
+
+  @override
+  Future<void> drainPendingEvents({DateTime? now}) async {
+    calls.add('drainPendingEvents');
+    listenerAtDrain = controller.hasListener;
+    for (final n in queued) {
+      controller.add(n);
+    }
+    queued.clear();
   }
 
   @override
@@ -487,6 +499,25 @@ void main() {
       await h.provider.debugIngest(note('1', body: '60%'));
       expect(h.provider.notifications.single.body, '60%');
       expect(h.store.active['com.a|1']!.body.value, '60%');
+    });
+  });
+
+  group('native queue', () {
+    test('queued events are replayed after the first load and saved', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.service.queued.addAll([
+        note('1', title: 'first'),
+        note('2', title: 'second'),
+        note('1', isRemoved: true),
+      ]);
+      await h.provider.testInitialize();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(h.service.listenerAtDrain, isTrue);
+      expect(h.service.queued, isEmpty);
+      expect(h.provider.notifications.map((n) => n.title), ['second']);
+      expect(h.store.active.keys, ['com.a|2']);
+      expect(h.store.history.keys, ['com.a|1']);
     });
   });
 
