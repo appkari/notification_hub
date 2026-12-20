@@ -639,10 +639,9 @@ class NotificationService {
       debugPrint(
         'Sent removeSystemTrayNotification setting to native: $remove',
       );
-      if (remove) {
-        // Remove all notifications from system tray, but keep them in the app
-        await clearAllNotificationsFromSystemTrayOnly();
-      }
+      // Sweeping the tray is decided natively: only a change from off to on does
+      // it, and it saves each notification in the app first. Sending the same
+      // value again (every app start) never touches the tray.
       _removeSystemTrayNotification = remove;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('removeSystemTrayNotification', remove);

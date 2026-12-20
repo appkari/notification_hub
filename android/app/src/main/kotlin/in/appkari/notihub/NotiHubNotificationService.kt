@@ -43,7 +43,37 @@ class NotiHubNotificationService : NotificationListenerService() {
             }
         }
         var instance: NotiHubNotificationService? = null
-        var shouldRemoveSystemTrayNotification: Boolean = false // Default to false (keep)
+        // Remove captured notifications from the tray. Kept in preferences so the
+        // listener knows it after a reboot, before the app has been opened. Until a
+        // value was ever stored it stays false (keep).
+        @Volatile var shouldRemoveSystemTrayNotification: Boolean = false
+        @Volatile private var traySettingLoaded = false
+        private const val TRAY_PREFS = "notihub_tray"
+        private const val TRAY_KEY = "removeFromTray"
+
+        private fun loadTraySetting(context: Context) {
+            if (traySettingLoaded) return
+            val prefs = context.getSharedPreferences(TRAY_PREFS, Context.MODE_PRIVATE)
+            shouldRemoveSystemTrayNotification = prefs.getBoolean(TRAY_KEY, false)
+            traySettingLoaded = true
+        }
+
+        /**
+         * Stores the setting. Only a change from off to on sweeps the tray, and the
+         * sweep saves each notification in the app before it is removed. Returns
+         * true when a sweep ran.
+         */
+        fun setRemoveFromTray(context: Context, remove: Boolean): Boolean {
+            val prefs = context.getSharedPreferences(TRAY_PREFS, Context.MODE_PRIVATE)
+            val previous = if (prefs.contains(TRAY_KEY)) prefs.getBoolean(TRAY_KEY, false) else null
+            shouldRemoveSystemTrayNotification = remove
+            traySettingLoaded = true
+            prefs.edit().putBoolean(TRAY_KEY, remove).apply()
+            val service = instance
+            val sweep = TraySweepPolicy.shouldSweep(previous, remove, isListening, service != null)
+            if (sweep) service?.sweepTrayIntoApp()
+            return sweep
+        }
         var isListening: Boolean = false // Controls forwarding to Flutter
         val programmaticallyRemovedKeys = mutableSetOf<String>()
         // Store PendingIntents by notification key for later execution
@@ -226,6 +256,7 @@ class NotiHubNotificationService : NotificationListenerService() {
             return
         }
         loadExclusions(applicationContext)
+        loadTraySetting(applicationContext)
         if (isExcluded(sbn)) {
             // Excluded by the user: not saved, and not removed from the tray either.
             Log.d("NotiHubService", "Excluded app or channel, leaving it alone: ${sbn.packageName}")
@@ -408,6 +439,17 @@ class NotiHubNotificationService : NotificationListenerService() {
             moved.add(sbn.key)
         }
         return moved
+    }
+
+    // Saves everything in the notification bar into the app, then removes it from
+    // the bar (the same path as moveToApp). Used when the user turns the setting on.
+    fun sweepTrayIntoApp(): List<String> {
+        val keys = try {
+            activeNotifications?.map { it.key } ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return moveToApp(keys)
     }
 
     // Asks Android to snooze notifications that cannot be cancelled (ongoing
