@@ -1,0 +1,265 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:notihub/models/blocked_entry.dart';
+import 'package:notihub/models/notification_model.dart';
+import 'package:notihub/models/rule_model.dart';
+import 'package:notihub/services/blocked_log_store.dart';
+import 'package:notihub/services/rule_engine.dart';
+import 'package:notihub/services/rule_store.dart';
+import 'package:notihub/services/rules_controller.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+Rule ignore(String name, {List<String> words = const []}) => Rule(
+  name: name,
+  action: RuleAction.ignore,
+  packages: const ['com.shop'],
+  anyWords: words,
+);
+
+AppNotification post(String id, {String body = 'big sale today'}) =>
+    AppNotification(
+      id: id,
+      packageName: 'com.shop',
+      appName: 'Shop',
+      title: 'Deal $id',
+      body: body,
+      timestamp: DateTime.now(),
+    );
+
+/// A store whose save can be held back or made to fail.
+class _SlowStore extends RuleStore {
+  Completer<void>? gate;
+  bool failSave = false;
+  int saves = 0;
+
+  @override
+  Future<void> save(List<StoredRule> rules) async {
+    saves++;
+    if (gate != null) await gate!.future;
+    if (failSave) throw StateError('disk full');
+    return super.save(rules);
+  }
+}
+
+void main() {
+  late Directory dir;
+  late _SlowStore store;
+  late BlockedLogStore log;
+  late RulesController c;
+  late int changed;
+  late List<Future<void>> tracked;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    dir = Directory.systemTemp.createTempSync('rules_controller_test');
+    store = _SlowStore();
+    log = BlockedLogStore(directory: () async => dir);
+    changed = 0;
+    tracked = [];
+    c = RulesController(
+      ruleStore: store,
+      blockedLog: log,
+      clock: DateTime.now,
+      onChanged: () => changed++,
+      track: (task) {
+        final f = task();
+        tracked.add(f);
+        return f;
+      },
+    );
+  });
+
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  test('add puts the new rule first, saves it and signals once', () async {
+    expect(await c.add(ignore('a')), isTrue);
+    expect(await c.add(ignore('b')), isTrue);
+    expect(c.rules.map((r) => r.rule.name), ['b', 'a']);
+    expect(changed, 2);
+    final saved = await RuleStore().load();
+    expect(saved.map((r) => r.rule.name), ['b', 'a']);
+    expect(c.rules.every((r) => r.enabled), isTrue);
+  });
+
+  test('add refuses at the limit without saving or signalling', () async {
+    for (var i = 0; i < RuleStore.maxRules; i++) {
+      await c.add(ignore('r$i'));
+    }
+    final saves = store.saves;
+    final signals = changed;
+    expect(await c.add(ignore('extra')), isFalse);
+    expect(c.rules.length, RuleStore.maxRules);
+    expect(store.saves, saves);
+    expect(changed, signals);
+  });
+
+  test('update keeps place and enabled switch; unknown id is false', () async {
+    await c.add(ignore('a'));
+    await c.add(ignore('b'));
+    final idA = c.rules.last.id;
+    await c.setEnabled(idA, false);
+    final signals = changed;
+    expect(await c.update(idA, ignore('a2')), isTrue);
+    expect(c.rules.map((r) => r.rule.name), ['b', 'a2']);
+    expect(c.rules.last.id, idA);
+    expect(c.rules.last.enabled, isFalse);
+    expect(await c.update('nope', ignore('x')), isFalse);
+    expect(changed, signals + 1);
+  });
+
+  test('remove and setEnabled change only the named rule', () async {
+    await c.add(ignore('a'));
+    await c.add(ignore('b'));
+    final idB = c.rules.first.id;
+    await c.setEnabled(idB, false);
+    expect(c.rules.map((r) => r.enabled), [false, true]);
+    await c.remove(idB);
+    expect(c.rules.map((r) => r.rule.name), ['a']);
+    // Unknown ids still save and signal, as before.
+    final signals = changed;
+    await c.remove('nope');
+    await c.setEnabled('nope', false);
+    expect(changed, signals + 2);
+    expect((await RuleStore().load()).map((r) => r.rule.name), ['a']);
+  });
+
+  test('changes run one at a time, so none is lost', () async {
+    store.gate = Completer<void>();
+    final first = c.add(ignore('a'));
+    final second = c.add(ignore('b'));
+    await pumpEventQueue();
+    expect(store.saves, 1);
+    store.gate!.complete();
+    await Future.wait([first, second]);
+    expect(c.rules.map((r) => r.rule.name), ['b', 'a']);
+  });
+
+  test('a failed save leaves memory alone and the queue working', () async {
+    await c.add(ignore('a'));
+    store.failSave = true;
+    await expectLater(c.add(ignore('b')), throwsStateError);
+    expect(c.rules.map((r) => r.rule.name), ['a']);
+    final signals = changed;
+    store.failSave = false;
+    expect(await c.add(ignore('c')), isTrue);
+    expect(c.rules.map((r) => r.rule.name), ['c', 'a']);
+    expect(changed, signals + 1);
+  });
+
+  test('load replaces the list with what is saved', () async {
+    await c.add(ignore('a'));
+    final other = RulesController(
+      ruleStore: RuleStore(),
+      blockedLog: log,
+      clock: DateTime.now,
+      onChanged: () {},
+      track: (t) => t(),
+    );
+    expect(other.rules, isEmpty);
+    await other.load();
+    expect(other.rules.map((r) => r.rule.name), ['a']);
+  });
+
+  test('logBlockedByRule writes an entry naming the matching rule', () async {
+    await c.add(ignore('No promos', words: ['sale']));
+    final id = c.rules.single.id;
+    c.logBlockedByRule(post('n1'));
+    expect(tracked.length, 1);
+    await Future.wait(tracked);
+    final entries = await log.load();
+    expect(entries.single.id, 'n1');
+    expect(entries.single.ruleId, id);
+    expect(entries.single.ruleName, 'No promos');
+    expect(entries.single.reason, BlockedReason.rule);
+  });
+
+  test('logBlockedByRule does nothing when no rule matches', () async {
+    await c.add(ignore('No promos', words: ['sale']));
+    c.logBlockedByRule(post('n2', body: 'hello'));
+    expect(tracked, isEmpty);
+    expect(await log.load(), isEmpty);
+  });
+
+  test(
+    'logBlockedByRule never throws when the log cannot be written',
+    () async {
+      await c.add(ignore('No promos', words: ['sale']));
+      final broken = RulesController(
+        ruleStore: store,
+        blockedLog: BlockedLogStore(
+          directory: () async => throw StateError('no dir'),
+        ),
+        clock: DateTime.now,
+        onChanged: () {},
+        track: (t) {
+          final f = t();
+          tracked.add(f);
+          return f;
+        },
+      );
+      await broken.load();
+      broken.logBlockedByRule(post('n3'));
+      await Future.wait(tracked);
+    },
+  );
+
+  Future<BlockedEntry> blockedBy(String ruleId) async {
+    final e = BlockedEntry.fromNotification(
+      post('x'),
+      reason: BlockedReason.rule,
+      blockedAt: DateTime.now(),
+      ruleId: ruleId,
+      ruleName: 'n',
+    );
+    await log.add(e);
+    return e;
+  }
+
+  test('turnOffRuleFor switches the rule off and clears its log', () async {
+    await c.add(ignore('No promos', words: ['sale']));
+    final id = c.rules.single.id;
+    final e = await blockedBy(id);
+    final r = await c.turnOffRuleFor(e);
+    expect(r.ruleFound, isTrue);
+    expect(r.wasEnabled, isTrue);
+    expect(r.othersStillMatch, isFalse);
+    expect(r.removed, 1);
+    expect(c.rules.single.enabled, isFalse);
+    expect(await log.load(), isEmpty);
+  });
+
+  test(
+    'turnOffRuleFor reports another enabled rule that still matches',
+    () async {
+      await c.add(ignore('Other', words: ['sale']));
+      await c.add(ignore('No promos', words: ['sale']));
+      final e = await blockedBy(c.rules.first.id);
+      final r = await c.turnOffRuleFor(e);
+      expect(r.othersStillMatch, isTrue);
+    },
+  );
+
+  test('turnOffRuleFor on a rule already off does not save', () async {
+    await c.add(ignore('No promos', words: ['sale']));
+    final id = c.rules.single.id;
+    await c.setEnabled(id, false);
+    final saves = store.saves;
+    final e = await blockedBy(id);
+    final r = await c.turnOffRuleFor(e);
+    expect(r.wasEnabled, isFalse);
+    expect(r.ruleFound, isTrue);
+    expect(store.saves, saves);
+  });
+
+  test('turnOffRuleFor for a deleted rule only clears the log', () async {
+    final e = await blockedBy('gone');
+    final signals = changed;
+    final r = await c.turnOffRuleFor(e);
+    expect(r.ruleFound, isFalse);
+    expect(r.othersStillMatch, isFalse);
+    expect(r.removed, 1);
+    expect(changed, signals);
+  });
+}

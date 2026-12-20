@@ -24,14 +24,15 @@ import '../database/app_database.dart'
         legacySnoozedKey;
 import '../services/notification_store.dart'
     show DeadlineStore, DriftNotificationStore, MessageStore, NotificationStore;
-import '../models/blocked_entry.dart' show BlockedEntry, BlockedReason;
+import '../models/blocked_entry.dart' show BlockedEntry;
 import '../models/message_key.dart' show MessageKey;
 import '../models/rule_model.dart' show Rule;
 import '../services/blocked_log_store.dart' show BlockedLogStore;
-import '../services/rule_engine.dart'
-    show StoredRule, evaluateRules, firstIgnoringRule;
+import '../services/rule_engine.dart' show StoredRule, evaluateRules;
 import '../services/ingest_pipeline.dart' show IngestAction, IngestPipeline;
 import '../services/rule_store.dart' show RuleStore;
+import '../services/rules_controller.dart'
+    show RulesController, StopBlockingResult;
 import '../services/home_widget_sync.dart' show HomeWidgetSync;
 import '../utils/quiet_hours.dart'
     show DigestSummary, QuietHoursConfig, summarizeDigest;
@@ -45,30 +46,10 @@ import 'package:shared_preferences/shared_preferences.dart'
     show SharedPreferences;
 import 'package:drift/drift.dart' show Value;
 
+export '../services/rules_controller.dart' show StopBlockingResult;
+
 /// What [NotificationProvider.restoreBlocked] did.
 enum RestoreResult { restored, newerExists }
-
-/// What [NotificationProvider.turnOffRuleFor] did.
-class StopBlockingResult {
-  const StopBlockingResult({
-    required this.ruleFound,
-    this.wasEnabled = false,
-    required this.othersStillMatch,
-    required this.removed,
-  });
-
-  /// False when the rule no longer exists.
-  final bool ruleFound;
-
-  /// False when the rule was already off.
-  final bool wasEnabled;
-
-  /// Another enabled ignore rule would still hide the same notification.
-  final bool othersStillMatch;
-
-  /// How many log entries were removed.
-  final int removed;
-}
 
 class NotificationProvider with ChangeNotifier {
   NotificationProvider({
@@ -104,7 +85,16 @@ class NotificationProvider with ChangeNotifier {
   final RuleStore _ruleStore;
   final BlockedLogStore _blockedLog;
   final SuggestionStore _suggestionStore;
-  List<StoredRule> _rules = [];
+  late final RulesController _rulesController = RulesController(
+    ruleStore: _ruleStore,
+    blockedLog: _blockedLog,
+    clock: _clock,
+    onChanged: notifyListeners,
+    track: _tracked,
+  );
+
+  /// The live rule list (owned by [_rulesController]).
+  List<StoredRule> get _rules => _rulesController.rules;
 
   /// Time source for quiet hours. Replaced in tests.
   final DateTime Function() _clock;
@@ -602,7 +592,7 @@ class NotificationProvider with ChangeNotifier {
 
   Future<void> _loadRules() async {
     // Read inside the queue so a stale read cannot overwrite a change.
-    await _ruleQueue(() async => _rules = await _ruleStore.load());
+    await _rulesController.load();
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = _store is DeadlineStore ? null : prefs.getString(_snoozedKey);
@@ -651,45 +641,21 @@ class NotificationProvider with ChangeNotifier {
     );
   }
 
-  Future<void> _ruleTail = Future<void>.value();
+  /// Rule changes run one at a time (see [RulesController.enqueue]).
+  Future<T> _ruleQueue<T>(Future<T> Function() task) =>
+      _rulesController.enqueue(task);
 
-  /// Runs rule changes one at a time. Each task reads the current rules when
-  /// it starts, saves, and only then assigns, so no change is lost to another
-  /// one that ran while a save was waiting. A failed task does not stop the
-  /// queue.
-  Future<T> _ruleQueue<T>(Future<T> Function() task) {
-    final run = _ruleTail.then((_) => task());
-    _ruleTail = run.then((_) {}, onError: (Object _) {});
-    return run;
-  }
-
-  /// Saves [next], then makes it the current list. Memory is untouched when
-  /// the save throws.
-  Future<void> _commitRules(List<StoredRule> next) async {
-    await _ruleStore.save(next);
-    _rules = next;
-    notifyListeners();
-  }
+  Future<void> _commitRules(List<StoredRule> next) =>
+      _rulesController.commit(next);
 
   /// Adds a rule. Returns false when the limit is reached (extra rules would be
   /// dropped from disk on the next start).
-  Future<bool> addRule(Rule rule) => _ruleQueue(() async {
-    if (_rules.length >= RuleStore.maxRules) return false;
-    final id = DateTime.now().microsecondsSinceEpoch.toString();
-    await _commitRules([StoredRule(id: id, rule: rule), ..._rules]);
-    return true;
-  });
+  Future<bool> addRule(Rule rule) => _rulesController.add(rule);
 
   /// Replaces the rule with [id], keeping its place in the list and its
   /// enabled switch. Returns false when no rule has that id.
-  Future<bool> updateRule(String id, Rule rule) => _ruleQueue(() async {
-    if (!_rules.any((r) => r.id == id)) return false;
-    await _commitRules([
-      for (final r in _rules)
-        r.id == id ? StoredRule(id: id, rule: rule, enabled: r.enabled) : r,
-    ]);
-    return true;
-  });
+  Future<bool> updateRule(String id, Rule rule) =>
+      _rulesController.update(id, rule);
 
   /// Rules worth offering, worked out on this phone from the archived history.
   /// Read-only: it changes nothing, and any failure gives an empty list.
@@ -720,14 +686,10 @@ class NotificationProvider with ChangeNotifier {
     }
   }
 
-  Future<void> removeRule(String id) =>
-      _ruleQueue(() => _commitRules(_rules.where((r) => r.id != id).toList()));
+  Future<void> removeRule(String id) => _rulesController.remove(id);
 
-  Future<void> setRuleEnabled(String id, bool enabled) => _ruleQueue(
-    () => _commitRules([
-      for (final r in _rules) r.id == id ? r.copyWith(enabled: enabled) : r,
-    ]),
-  );
+  Future<void> setRuleEnabled(String id, bool enabled) =>
+      _rulesController.setEnabled(id, enabled);
 
   void _scheduleNotifyListeners() {
     if (_disposed) return;
@@ -1094,11 +1056,6 @@ class NotificationProvider with ChangeNotifier {
     });
   }
 
-  /// The time a rule's hours are judged at. A replayed event (from the Android
-  /// queue) is judged at the time it was posted, never in the future; a live
-  /// one at now.
-  DateTime _ruleTime(AppNotification n) => IngestPipeline.ruleTime(n, _clock());
-
   /// Saves one new or updated notification, after the rules had their say.
   /// Returns whether the app now holds it (a row stored, updated or folded);
   /// false when a rule ignored it, so the caller leaves it in the tray.
@@ -1263,45 +1220,8 @@ class NotificationProvider with ChangeNotifier {
     return true;
   }
 
-  /// Notes a rule-ignored notification in the blocked log. It does not wait for
-  /// the write and never throws: the log is best effort and must not slow or
-  /// stop capture.
-  void _logBlockedByRule(AppNotification notification) {
-    final now = DateTime.now();
-    // Judged at the same time as the decision to ignore it: a replayed post
-    // matched its rule's hours at the time it was posted.
-    final stored = firstIgnoringRule(
-      _rules,
-      notification,
-      _ruleTime(notification),
-    );
-    // No matching rule to name: nothing honest to log.
-    if (stored == null) return;
-    try {
-      unawaited(
-        _tracked(
-          () => _blockedLog
-              .add(
-                BlockedEntry.fromNotification(
-                  notification,
-                  reason: BlockedReason.rule,
-                  blockedAt: now,
-                  ruleId: stored.id,
-                  ruleName: stored.rule.name,
-                ),
-                now: now,
-              )
-              .catchError((Object e) {
-                debugPrint(
-                  'NotificationProvider: could not write blocked log: $e',
-                );
-              }),
-        ),
-      );
-    } catch (e) {
-      debugPrint('NotificationProvider: could not write blocked log: $e');
-    }
-  }
+  void _logBlockedByRule(AppNotification notification) =>
+      _rulesController.logBlockedByRule(notification);
 
   /// Puts a blocked notification back among the visible ones. It is saved like
   /// any other notification; rules are not applied again, or the rule that hid
@@ -1327,38 +1247,8 @@ class NotificationProvider with ChangeNotifier {
 
   /// Turns off the rule that hid [entry], so the change can be undone from the
   /// Rules screen, then removes every log entry of that rule.
-  Future<StopBlockingResult> turnOffRuleFor(BlockedEntry entry) async {
-    final ruleId = entry.ruleId;
-    final now = DateTime.now();
-    StoredRule? rule;
-    for (final r in _rules) {
-      if (r.id == ruleId) rule = r;
-    }
-    if (rule == null) {
-      final removed = await _blockedLog.removeWhere((e) => e.ruleId == ruleId);
-      return StopBlockingResult(
-        ruleFound: false,
-        othersStillMatch: false,
-        removed: removed,
-      );
-    }
-    final wasEnabled = rule.enabled;
-    if (wasEnabled) await setRuleEnabled(rule.id, false);
-    final othersStillMatch =
-        firstIgnoringRule(
-          _rules.where((r) => r.id != rule!.id),
-          entry.toNotification(),
-          now,
-        ) !=
-        null;
-    final removed = await _blockedLog.removeWhere((e) => e.ruleId == ruleId);
-    return StopBlockingResult(
-      ruleFound: true,
-      wasEnabled: wasEnabled,
-      othersStillMatch: othersStillMatch,
-      removed: removed,
-    );
-  }
+  Future<StopBlockingResult> turnOffRuleFor(BlockedEntry entry) =>
+      _rulesController.turnOffRuleFor(entry);
 
   /// Runs the same path as a notification arriving from the listener.
   @visibleForTesting
