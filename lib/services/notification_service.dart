@@ -652,21 +652,6 @@ class NotificationService {
     }
   }
 
-  /// Removes all notifications from the system tray, but keeps them in the app list
-  Future<void> clearAllNotificationsFromSystemTrayOnly() async {
-    try {
-      // Instead, just call the platform to clear all notifications
-      await _notificationChannel.invokeMethod('clearAllNotifications');
-      debugPrint(
-        'NotificationService: Cleared all notifications from system tray only.',
-      );
-    } catch (e) {
-      debugPrint(
-        'NotificationService: Failed to clear all notifications from system tray: $e',
-      );
-    }
-  }
-
   // This is a singleton: its broadcast controller must outlive any provider,
   // or a provider created later would get a closed stream.
   void dispose() {

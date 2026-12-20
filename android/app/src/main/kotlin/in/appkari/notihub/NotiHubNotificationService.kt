@@ -433,7 +433,14 @@ class NotiHubNotificationService : NotificationListenerService() {
             // time when the removal arrives. This call saves the notification now.
             pendingRunnables.remove(sbn.key)?.let { debounceHandler.removeCallbacks(it) }
             pendingPostedNotifications.remove(sbn.key)
-            forwardPostedNotification(sbn)
+            try {
+                forwardPostedNotification(sbn)
+            } catch (e: Exception) {
+                // One bad notification must not keep the rest in the tray, and it
+                // is not removed because it was not saved.
+                Log.e("NotiHubService", "Could not save ${sbn.key} before removing it: ${e.message}")
+                continue
+            }
             programmaticallyRemovedKeys.add(sbn.key)
             cancelNotification(sbn.key)
             moved.add(sbn.key)
