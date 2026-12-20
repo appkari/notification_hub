@@ -62,6 +62,8 @@ class FakeService implements NotificationService {
   final controller = StreamController<AppNotification>.broadcast();
   final calls = <String>[];
   final trayRemovals = <String?>[];
+  final savedTrayRemovals = <String?>[];
+  bool removeFromShade = true;
   bool listenerAtStart = false;
   int initializeFailures = 0;
   Completer<void>? initializeGate;
@@ -131,8 +133,17 @@ class FakeService implements NotificationService {
   @override
   Future<void> clearAllNotifications() async {}
   @override
+  bool get removeSystemTrayNotification => removeFromShade;
+  @override
   Future<void> removeNotificationFromSystemTray(String? key) async {
     trayRemovals.add(key);
+  }
+
+  void Function()? onSavedRemoval;
+  @override
+  Future<void> removeSavedFromSystemTray(String? key) async {
+    onSavedRemoval?.call();
+    savedTrayRemovals.add(key);
   }
 
   @override
@@ -841,6 +852,84 @@ void main() {
       await until(() => h.provider.notifications.isNotEmpty);
       await settle(h.provider);
       expect(h.provider.notifications.single.iconData, 'ICON64');
+    });
+  });
+
+  group('shade removal follows the keep decision', () {
+    AppNotification keyed(String id, {String title = 'hello'}) =>
+        note(id, title: title).copyWith(key: 'k$id');
+
+    test('a kept post is removed from the shade after it was stored', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      Set<String>? storedAtRemoval;
+      h.service.onSavedRemoval =
+          () => storedAtRemoval = h.store.active.keys.toSet();
+      h.service.controller.add(keyed('1'));
+      await settle(h.provider);
+      expect(h.service.savedTrayRemovals, ['k1']);
+      expect(storedAtRemoval, {'com.a|1'});
+      expect(h.provider.notifications, hasLength(1));
+    });
+
+    test(
+      'a post a rule ignores stays in the shade and is not stored',
+      () async {
+        final h = Harness();
+        addTearDown(h.provider.dispose);
+        await h.provider.addRule(
+          rule({
+            'action': 'ignore',
+            'anyWords': ['spam'],
+          }),
+        );
+        await h.provider.testInitialize();
+        h.service.controller.add(keyed('1', title: 'spam'));
+        await settle(h.provider);
+        expect(h.service.savedTrayRemovals, isEmpty);
+        expect(h.provider.notifications, isEmpty);
+        expect(h.store.active, isEmpty);
+      },
+    );
+
+    test('an update that a rule now ignores is not removed', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.addRule(
+        rule({
+          'action': 'ignore',
+          'anyWords': ['spam'],
+        }),
+      );
+      await h.provider.testInitialize();
+      h.service.controller.add(keyed('1', title: 'fine'));
+      h.service.controller.add(keyed('1', title: 'spam now'));
+      await settle(h.provider);
+      // Only the first, kept, version was taken out of the shade.
+      expect(h.service.savedTrayRemovals, ['k1']);
+      expect(h.store.active, isEmpty);
+    });
+
+    test('with the setting off nothing is removed', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.service.removeFromShade = false;
+      await h.provider.testInitialize();
+      h.service.controller.add(keyed('1'));
+      await settle(h.provider);
+      expect(h.service.savedTrayRemovals, isEmpty);
+      expect(h.provider.notifications, hasLength(1));
+    });
+
+    test('a post without a tray key asks for no removal', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      h.service.controller.add(note('1'));
+      await settle(h.provider);
+      expect(h.service.savedTrayRemovals, isEmpty);
+      expect(h.provider.notifications, hasLength(1));
     });
   });
 

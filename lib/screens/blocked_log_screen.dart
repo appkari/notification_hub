@@ -167,6 +167,7 @@ class _BlockedLogScreenState extends State<BlockedLogScreen> {
         title: 'Nothing blocked',
         message:
             'Notifications hidden by your rules show up here for 7 days. '
+            'They are not saved and stay in the notification shade. '
             'Apps and channels you excluded are handled by Android and are '
             'not listed.',
       );

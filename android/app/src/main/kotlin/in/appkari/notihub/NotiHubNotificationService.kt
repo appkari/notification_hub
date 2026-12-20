@@ -70,31 +70,22 @@ class NotiHubNotificationService : NotificationListenerService() {
             }
         }
         var instance: NotiHubNotificationService? = null
-        // Remove captured notifications from the tray. Kept in preferences so the
-        // listener knows it after a reboot, before the app has been opened. Until a
-        // value was ever stored it stays false (keep).
-        @Volatile var shouldRemoveSystemTrayNotification: Boolean = false
-        @Volatile private var traySettingLoaded = false
+        // The "remove from the shade" setting. The app decides what to remove: it
+        // asks for a removal (removeSavedFromTray) after it stored a notification, so
+        // the listener never cancels on its own. The value is kept here only to tell a
+        // real change from off to on from the app re-sending the same value at every
+        // start. Until a value was ever stored there is none.
         private const val TRAY_PREFS = "notihub_tray"
         private const val TRAY_KEY = "removeFromTray"
 
-        private fun loadTraySetting(context: Context) {
-            if (traySettingLoaded) return
-            val prefs = context.getSharedPreferences(TRAY_PREFS, Context.MODE_PRIVATE)
-            shouldRemoveSystemTrayNotification = prefs.getBoolean(TRAY_KEY, false)
-            traySettingLoaded = true
-        }
-
         /**
-         * Stores the setting. Only a change from off to on sweeps the tray, and the
-         * sweep saves each notification in the app before it is removed. Returns
-         * true when a sweep ran.
+         * Stores the setting. Only a change from off to on sweeps the tray: every
+         * notification in it is queued for the app, which saves them and then
+         * removes the ones it kept. Returns true when a sweep ran.
          */
         fun setRemoveFromTray(context: Context, remove: Boolean): Boolean {
             val prefs = context.getSharedPreferences(TRAY_PREFS, Context.MODE_PRIVATE)
             val previous = if (prefs.contains(TRAY_KEY)) prefs.getBoolean(TRAY_KEY, false) else null
-            shouldRemoveSystemTrayNotification = remove
-            traySettingLoaded = true
             prefs.edit().putBoolean(TRAY_KEY, remove).apply()
             val service = instance
             val sweep = TraySweepPolicy.shouldSweep(previous, remove, isListening, service != null)
@@ -148,6 +139,31 @@ class NotiHubNotificationService : NotificationListenerService() {
                 if (channelId != null && excludedChannels.contains("${sbn.packageName}|$channelId")) return true
             }
             return false
+        }
+
+        /**
+         * Removes a notification from the tray after the app saved it. Unlike
+         * [removeNotificationByKey] it keeps the stored tap action (tapping the saved
+         * item still opens the source app), and it does nothing for a notification
+         * that is no longer in the tray or that Android does not let us remove, so no
+         * key is left marked as removed by us. Returns whether it was removed.
+         */
+        fun removeSavedFromTray(key: String): Boolean {
+            val service = instance ?: return false
+            val sbn = try {
+                service.activeNotifications?.firstOrNull { it.key == key }
+            } catch (e: Exception) {
+                null
+            } ?: return false
+            if (!service.canRemove(sbn)) return false
+            programmaticallyRemovedKeys.add(key)
+            try {
+                service.cancelNotification(key)
+            } catch (e: Exception) {
+                programmaticallyRemovedKeys.remove(key)
+                return false
+            }
+            return true
         }
 
         fun removeNotificationByKey(key: String) {
@@ -284,7 +300,6 @@ class NotiHubNotificationService : NotificationListenerService() {
             return
         }
         loadExclusions(applicationContext)
-        loadTraySetting(applicationContext)
         if (isExcluded(sbn)) {
             // Excluded by the user: not saved, and not removed from the tray either.
             Log.d("NotiHubService", "Excluded app or channel, leaving it alone: ${sbn.packageName}")
@@ -310,14 +325,8 @@ class NotiHubNotificationService : NotificationListenerService() {
             debounceHandler.postDelayed(runnable, DEBOUNCE_MS)
         }
 
-
-        Log.d("NotiHubService", "shouldRemoveSystemTrayNotification: $shouldRemoveSystemTrayNotification")
-        // Remove the notification from the system tray if needed and the setting is enabled
-        if (shouldRemoveSystemTrayNotification && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            val key = sbn.key
-            programmaticallyRemovedKeys.add(key)
-            cancelNotification(key)
-        }
+        // The notification stays in the tray. The app removes it (when the setting is
+        // on) after it stored it; one a rule hides is not saved and stays here.
     }
 
     private fun forwardSafely(sbn: StatusBarNotification) {
@@ -453,8 +462,13 @@ class NotiHubNotificationService : NotificationListenerService() {
 
     // Saves each notification into the app through the normal capture path
     // (so title, body, icon and tap action are kept), then removes it from the
-    // notification bar. Returns the keys that were moved.
-    fun moveToApp(keys: List<String>): List<String> {
+    // notification bar. Returns the keys that were moved. This is the user's
+    // explicit "move to the app", so it removes right after queueing.
+    fun moveToApp(keys: List<String>): List<String> = forwardActive(keys, cancel = true)
+
+    // Queues the notifications with the given keys for the app. With [cancel] it
+    // also removes each from the bar once it is queued (durably, see deliver).
+    private fun forwardActive(keys: List<String>, cancel: Boolean): List<String> {
         val wanted = keys.toSet()
         val moved = mutableListOf<String>()
         val active = try {
@@ -474,27 +488,30 @@ class NotiHubNotificationService : NotificationListenerService() {
             try {
                 forwardPostedNotification(sbn)
             } catch (e: Exception) {
-                // One bad notification must not keep the rest in the tray, and it
-                // is not removed because it was not saved.
-                Log.e("NotiHubService", "Could not save ${sbn.key} before removing it: ${e.message}")
+                // One bad notification must not stop the rest, and it is not removed
+                // because it was not queued.
+                Log.e("NotiHubService", "Could not queue ${sbn.key}: ${e.message}")
                 continue
             }
-            programmaticallyRemovedKeys.add(sbn.key)
-            cancelNotification(sbn.key)
+            if (cancel) {
+                programmaticallyRemovedKeys.add(sbn.key)
+                cancelNotification(sbn.key)
+            }
             moved.add(sbn.key)
         }
         return moved
     }
 
-    // Saves everything in the notification bar into the app, then removes it from
-    // the bar (the same path as moveToApp). Used when the user turns the setting on.
+    // Queues everything in the notification bar for the app. Used when the user
+    // turns the setting on. Nothing is cancelled here: the app saves what it keeps
+    // and removes exactly those (a notification a rule hides stays in the bar).
     fun sweepTrayIntoApp(): List<String> {
         val keys = try {
             activeNotifications?.map { it.key } ?: emptyList()
         } catch (e: Exception) {
             emptyList()
         }
-        return moveToApp(keys)
+        return forwardActive(keys, cancel = false)
     }
 
     // Asks Android to snooze notifications that cannot be cancelled (ongoing

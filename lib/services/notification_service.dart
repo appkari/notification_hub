@@ -785,6 +785,22 @@ class NotificationService {
     );
   }
 
+  /// Takes a notification out of the shade after the app stored it. The native
+  /// side keeps the stored tap action and ignores one that is gone or that
+  /// Android does not let us remove.
+  Future<void> removeSavedFromSystemTray(String? key) async {
+    if (key == null) return;
+    try {
+      await _notificationChannel.invokeMethod('removeSavedNotification', {
+        'key': key,
+      });
+    } catch (e) {
+      debugPrint(
+        'NotificationService: Failed to remove saved notification: \\$e',
+      );
+    }
+  }
+
   Future<void> removeNotificationFromSystemTray(String? key) async {
     if (key == null) return;
     try {

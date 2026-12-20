@@ -81,7 +81,7 @@ One optional feature talks to a server: the AI rule helper turns a typed sentenc
 5. Never silently drop. Held, snoozed and rule-hidden items are either kept or logged; destructive actions confirm or offer undo.
 6. User choices reach both layers. A setting that changes what is captured must be applied in Dart and in Kotlin (rule in `AGENTS.md`).
 7. Premium switches change together. The app switch and the Worker switch are turned on together, never one (`AGENTS.md`). Installed builds must already send the purchase token before either is turned on (#134, section 15).
-8. Never remove what was not saved. A notification is removed from the system tray only after the app has stored it. Notifications the app does not keep (excluded apps and channels, notifications an ignore rule matches) stay in the tray. Decision 2026-12-20; not built yet (#120, #123, #124).
+8. Never remove what was not saved. A notification is removed from the system tray only after the app has stored it. Notifications the app does not keep (excluded apps and channels, notifications an ignore rule matches) stay in the tray. Decision 2026-12-20; built in #120, #123 and #124.
 9. Upgrades keep data. From schema 9 onward a database upgrade must keep notifications, history and bookmarks (#129).
 
 ## 5. Platform, flavors, distribution and release process
@@ -134,7 +134,7 @@ Behavior
 - Posts for the same tray key are debounced for 300 ms so fast progress updates do not flood Dart (issue #8).
 - Title falls back through title, big title, conversation title and ticker; text falls back through text, big text, text lines, last message, sub text, summary text and ticker.
 - Each event carries package, app name, id (a tag becomes part of the id), tray key, timestamps, channel id and name, an icon, and whether the notification has a content intent.
-- With "Remove Notifications from Shade" on (default true, setting `removeSystemTrayNotification`), the captured notification is cancelled from the shade. Excluded notifications are never cancelled.
+- With "Remove Notifications from Shade" on (default true, setting `removeSystemTrayNotification`), the app removes a notification from the shade after it stored it (Dart asks Android to remove that key). Notifications a rule ignores and excluded notifications are never removed.
 - Removal sync: with "Remove from app if source app removes notification" on (`removeIfSourceAppRemoves`, default off), when the source app removes a notification the matching active row is dismissed into history. Updates and removals match by package, id and tray key only (section 7.4).
 - If the Flutter engine is not running, events are appended to a durable on-disk queue (6.1.1) and replayed on next start.
 - Capture can be switched off by the user (`captureUserPaused`); the app then never starts listening on its own until it is switched on again.
@@ -223,7 +223,7 @@ Model (`lib/models/rule_model.dart`)
 Evaluation (`rule_engine.dart`)
 - All enabled matching rules combine. Ignore wins over everything. The longest snooze wins. Important can combine with snooze.
 - Rules are evaluated on new posts and on in-place updates (new text may match). With no rules the path is skipped.
-- Ignore: the notification is not saved; if it was an update of a stored row, that row is deleted. A blocked-log entry is written (6.6). As built, the Android side has already removed it from the system tray, so it is gone from both places. Target (decision 2026-12-20, #124): an ignored notification stays in the system tray; only the app does not keep it.
+- Ignore: the notification is not saved; if it was an update of a stored row, that row is deleted. A blocked-log entry is written (6.6). An ignored notification stays in the system tray (decision 2026-12-20, #124); only the app does not keep it.
 - Snooze: saved but hidden until the deadline.
 - Important: marks the item as important, and it is not held by quiet hours (6.7).
 
@@ -251,7 +251,7 @@ Edge cases
 - Backup import re-parses every rule and skips invalid or duplicate ones (cap 1000 in a file, then the 50 local limit applies).
 
 Acceptance criteria
-- An enabled ignore rule prevents a matching notification from showing up in the inbox and creates one blocked-log entry. Target (#124): it also stays in the system tray.
+- An enabled ignore rule prevents a matching notification from showing up in the inbox and creates one blocked-log entry. It also stays in the system tray.
 - A snooze rule for 60 minutes hides the item and it returns at the deadline.
 - An important rule on a low-priority app inside quiet hours keeps the item in the inbox.
 - Disabling a rule makes it inert without deleting it.

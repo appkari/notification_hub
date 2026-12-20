@@ -397,7 +397,7 @@ class SettingsScreenState extends State<SettingsScreen>
               SwitchListTile(
                 title: const Text('Remove Notifications from Shade'),
                 subtitle: const Text(
-                  'Disable to keep notifications in the shade after they are captured.',
+                  'Saved notifications leave the shade. Ones a rule hides, and ones from excluded apps, stay there. Turn off to keep every notification in the shade.',
                 ),
                 value: _removeSystemTrayNotification,
                 onChanged: (value) async {
@@ -846,8 +846,8 @@ class SettingsScreenState extends State<SettingsScreen>
                     children: const [
                       SizedBox(height: AppSpace.l),
                       Text(
-                        'This app captures notifications from your device and hides them from the system. '
-                        'Notifications will only appear in this app, grouped by individual apps.',
+                        'This app captures notifications from your device and, once saved, removes them from the notification shade '
+                        '(you can turn that off in Settings). Notifications will appear in this app, grouped by individual apps.',
                       ),
                     ],
                   );
