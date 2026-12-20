@@ -536,6 +536,16 @@ void main() {
       expect(await retry.getAllHistory(), hasLength(3));
     });
 
+    test('a preferences key of the wrong type is ignored', () async {
+      SharedPreferences.setMockInitialValues({
+        db.legacySnoozedKey: 5,
+        db.legacyHeldKey: '{"p|a#1": 99}',
+      });
+      final read = await const db.PrefsLegacyDeadlineSource().read();
+      expect(read.snoozed, isEmpty);
+      expect(read.held, {'p|a#1': 99});
+    });
+
     test('a failure inside the copy rolls everything back', () async {
       final schema = await verifier.schemaAt(9);
       final old = GeneratedHelper().databaseForVersion(

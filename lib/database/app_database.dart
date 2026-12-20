@@ -131,6 +131,10 @@ class AppDatabase extends _$AppDatabase {
         } else if (from == 9) {
           await _migrateFrom9(m, legacy!);
         }
+        // LOAD-BEARING: without this line a kill between the commit and
+        // drift's own version write would leave schema 10 tables under
+        // user_version 9, and the next start would try to migrate again from
+        // tables that are gone.
         // Same transaction as the copy: the new shape and its version number
         // are committed together or not at all (drift writes the number again
         // after this callback, which then changes nothing).
@@ -507,13 +511,11 @@ class AppDatabase extends _$AppDatabase {
                 )
                 ..limit(1))
               .getSingleOrNull();
-      if (same != null) {
-        await (update(messages)..where(
-          (t) => t.rowId.equals(same.rowId),
-        )).write(fields.copyWith(archivedAt: archivedAt));
-        return;
-      }
       if (entry.rowId.present) {
+        // The dismissed active row becomes the archived row, so its id stays
+        // the one the app holds (an undo restores that same id). An older
+        // archived copy of the identical message is folded into it: it is
+        // removed and its bookmark is kept.
         final changed = await (update(messages)..where(
           (t) =>
               t.rowId.equals(entry.rowId.value) &
@@ -526,7 +528,34 @@ class AppDatabase extends _$AppDatabase {
             heldUntil: const Value(null),
           ),
         );
-        if (changed > 0) return;
+        if (changed > 0) {
+          final copies =
+              await (select(messages)..where(
+                (t) =>
+                    t.state.equals(messageStateArchived) &
+                    _sameMessage(t, key) &
+                    t.rowId.equals(entry.rowId.value).not(),
+              )).get();
+          if (copies.isNotEmpty) {
+            await (delete(messages)..where(
+              (t) =>
+                  t.rowId.isIn(copies.map((r) => r.rowId)) &
+                  t.state.equals(messageStateArchived),
+            )).go();
+            if (copies.any((r) => r.saved)) {
+              await (update(messages)..where(
+                (t) => t.rowId.equals(entry.rowId.value),
+              )).write(const MessagesCompanion(saved: Value(true)));
+            }
+          }
+          return;
+        }
+      }
+      if (same != null) {
+        await (update(messages)..where(
+          (t) => t.rowId.equals(same.rowId),
+        )).write(fields.copyWith(archivedAt: archivedAt));
+        return;
       }
       await into(messages).insert(
         fields.copyWith(

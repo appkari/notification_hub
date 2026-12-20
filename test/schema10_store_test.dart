@@ -168,6 +168,67 @@ void main() {
       },
     );
 
+    test(
+      'dismissing a message already in history keeps the active id',
+      () async {
+        final d = memory();
+        final store = DriftNotificationStore(d);
+        db.NotificationsCompanion active(int rowId) =>
+            db.NotificationsCompanion.insert(
+              rowId: Value(rowId),
+              id: '1',
+              packageName: 'com.a',
+              appName: 'A',
+              title: 't',
+              body: 'b',
+              timestamp: DateTime(2026, 1, 1),
+            );
+        db.NotificationHistoryCompanion entry(int rowId) =>
+            db.NotificationHistoryCompanion.insert(
+              rowId: Value(rowId),
+              id: '1',
+              packageName: 'com.a',
+              appName: 'A',
+              title: 't',
+              body: 'b',
+              timestamp: DateTime(2026, 1, 1),
+              archivedAt: Value(DateTime(2026, 1, 2)),
+            );
+        // The same message is archived (row 1, bookmarked) and active (row 10).
+        await store.insertNotification(active(1));
+        await store.insertHistory(entry(1));
+        await store.setSaved('com.a', '1', true);
+        await store.insertNotification(active(10));
+
+        await store.insertHistory(entry(10));
+        var stored = await rows(d);
+        expect(stored, hasLength(1), reason: 'one message, one row');
+        expect(stored.single.rowId, 10);
+        expect(stored.single.state, 'archived');
+        expect(stored.single.saved, isTrue, reason: 'the bookmark is kept');
+
+        // Undo restores the row the app holds, and a second dismissal finds it.
+        await store.restoreFromHistory([
+          db.NotificationsCompanion.insert(
+            rowId: const Value(10),
+            id: '1',
+            packageName: 'com.a',
+            appName: 'A',
+            title: 't',
+            body: 'b',
+            timestamp: DateTime(2026, 1, 1),
+          ),
+        ]);
+        stored = await rows(d);
+        expect(stored.single.rowId, 10);
+        expect(stored.single.state, 'active');
+        await store.insertHistory(entry(10));
+        stored = await rows(d);
+        expect(stored, hasLength(1));
+        expect(stored.single.state, 'archived');
+      },
+    );
+
     test('history retention and clear leave active rows alone', () async {
       final d = memory();
       final store = DriftNotificationStore(d);
