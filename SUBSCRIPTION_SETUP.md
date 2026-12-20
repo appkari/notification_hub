@@ -40,7 +40,10 @@ worker/                                  # Cloudflare Worker: AI rule helper, Pl
 - The app never stores the Play purchase token. The stored record
   (`subscription_data` in SharedPreferences) has only status, product and order
   ids, dates and price. The token is held in memory and read again from Play
-  Billing (restore) at app start and on resume. If Play cannot be reached, the
+  Billing (restore) at app start and on resume, but only when
+  `kAiRulesRequirePremium` is on or the stored status is premium (with the
+  switch off and no premium record there are no extra Play Billing calls).
+  Resume restores run at most once per 5 minutes and never run twice at once. If Play cannot be reached, the
   stored status still shows in the UI, but there is no token, so an AI call that
   needs one (only when `kAiRulesRequirePremium` is on) says the subscription
   could not be verified and asks the user to try again online. Records written
