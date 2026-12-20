@@ -475,7 +475,9 @@ class SettingsScreenState extends State<SettingsScreen>
                     if (context.mounted) {
                       messenger.showSnackBar(
                         const SnackBar(
-                          content: Text('Test notification sent successfully!'),
+                          content: Text(
+                            'Test notification posted. It should appear in your list in a moment.',
+                          ),
                           duration: Duration(seconds: 2),
                         ),
                       );

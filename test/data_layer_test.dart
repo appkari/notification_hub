@@ -123,8 +123,9 @@ class FakeService implements NotificationService {
     onAck?.call();
   }
 
+  Set<String> excludedApps = {};
   @override
-  Future<Set<String>> getExcludedApps() async => {};
+  Future<Set<String>> getExcludedApps() async => {...excludedApps};
   @override
   Future<Set<String>> getExcludedChannelKeys() async => {};
   @override
@@ -1054,6 +1055,35 @@ void main() {
         expect(h.provider.loadError, isNull);
       },
     );
+  });
+
+  group('test notification', () {
+    // The app's own packages are always in the excluded apps.
+    const own = 'in.appkari.notihub';
+
+    test('is saved and still listed after a reload', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.service.excludedApps = {own, 'com.blocked'};
+      await h.provider.testInitialize();
+      h.service.controller.add(note('t', pkg: own, title: 'Test Notification'));
+      await settle(h.provider);
+      expect(h.provider.notifications.map((n) => n.packageName), [own]);
+      expect(h.store.active, hasLength(1));
+
+      await h.provider.loadNotifications();
+      expect(h.provider.notifications.map((n) => n.packageName), [own]);
+    });
+
+    test('an excluded app\'s stored rows are still hidden on reload', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.service.excludedApps = {own, 'com.blocked'};
+      await h.provider.testInitialize();
+      await h.provider.debugIngest(note('1', pkg: 'com.blocked'));
+      await h.provider.loadNotifications();
+      expect(h.provider.notifications, isEmpty);
+    });
   });
 
   group('snooze bookkeeping', () {

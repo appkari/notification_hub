@@ -2100,7 +2100,10 @@ class NotificationProvider with ChangeNotifier {
     Set<String> excludedApps,
     Set<String> excludedChannels,
   ) {
-    if (excludedApps.contains(notification.packageName)) {
+    // This app's own packages are always in the excluded apps, but the only own
+    // notification that is ever saved is the test one, so it must stay listed.
+    if (excludedApps.contains(notification.packageName) &&
+        !NotificationService.ownPackages.contains(notification.packageName)) {
       return false;
     }
     final channelId = notification.channelId;

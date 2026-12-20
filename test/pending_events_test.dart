@@ -91,6 +91,38 @@ void main() {
     expect(received.first.timestamp, now.subtract(const Duration(hours: 3)));
   });
 
+  test('only this app\'s marked test notification gets through', () async {
+    Map<String, dynamic> own(String key, String title, {bool test = false}) => {
+      ...event('onNotificationReceived', key, now, seq: 1),
+      'packageName': 'in.appkari.notihub',
+      'title': title,
+      if (test) 'extra_is_test_notification': 'true',
+    };
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          return {
+            'ready': true,
+            'events': [
+              own('test', 'Test: hello', test: true),
+              // Looks like a test by its title, but is not the marked one.
+              own('lookalike', 'Test: hello'),
+              own('summary', 'Notification Hub Summary'),
+              {
+                ...own('dev', 'Test', test: true),
+                'packageName': 'in.appkari.notihub.dev',
+              },
+            ],
+          };
+        });
+    final service = NotificationService();
+    final received = <AppNotification>[];
+    final sub = service.notificationsStream.listen(received.add);
+    await service.drainPendingEvents(now: now);
+    await Future<void>.delayed(Duration.zero);
+    await sub.cancel();
+    expect(received.map((n) => n.key).toList(), ['test', 'dev']);
+  });
+
   test('an empty queue does nothing', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
