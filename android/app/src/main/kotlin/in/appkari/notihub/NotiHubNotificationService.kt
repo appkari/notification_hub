@@ -49,10 +49,11 @@ class NotiHubNotificationService : NotificationListenerService() {
         // Store PendingIntents by notification key for later execution
         private val pendingIntents = mutableMapOf<String, android.app.PendingIntent?>()
 
-        // Debounce support: pending runnables keyed by notification key
+        // Debounce support. The first post of a tray key is sent at once; later
+        // updates of it wait for a timer and the newest one is sent. See PostDebouncer.
         private val debounceHandler = Handler(Looper.getMainLooper())
         private val pendingRunnables = mutableMapOf<String, Runnable>()
-        private val pendingPostedNotifications = mutableMapOf<String, StatusBarNotification>()
+        private val debouncer = PostDebouncer<StatusBarNotification>()
         private const val DEBOUNCE_MS = 300L
         private const val MAX_PENDING_INTENTS = 300
         private const val ICON_PX = 96
@@ -232,30 +233,40 @@ class NotiHubNotificationService : NotificationListenerService() {
             return
         }
 
-        // Debounce: cancel any pending send for this key and schedule a fresh one.
-        // This prevents rapid-fire updates (e.g. download/install progress) from
+        // The first post of a key is sent at once, so an app that posts and removes
+        // a notification within the debounce window (an OTP or call app) is still
+        // saved. Later updates of the same key are debounced and the newest wins.
+        // This keeps rapid-fire updates (e.g. download/install progress) from
         // flooding the Flutter side and causing UI jank.
         val notifKey = sbn.key
-        pendingPostedNotifications[notifKey] = sbn
         pendingRunnables.remove(notifKey)?.let { debounceHandler.removeCallbacks(it) }
-        val runnable = Runnable {
-            pendingRunnables.remove(notifKey)
-            val latestSbn = pendingPostedNotifications.remove(notifKey) ?: return@Runnable
-            try {
-                forwardPostedNotification(latestSbn)
-            } catch (e: Exception) {
-                Log.e("NotiHubService", "Could not forward a notification: ${e.message}")
+        if (debouncer.onPost(notifKey, sbn)) {
+            forwardSafely(sbn)
+        } else {
+            val runnable = Runnable {
+                pendingRunnables.remove(notifKey)
+                val latestSbn = debouncer.onTimer(notifKey) ?: return@Runnable
+                forwardSafely(latestSbn)
             }
+            pendingRunnables[notifKey] = runnable
+            debounceHandler.postDelayed(runnable, DEBOUNCE_MS)
         }
-        pendingRunnables[notifKey] = runnable
-        debounceHandler.postDelayed(runnable, DEBOUNCE_MS)
-        
+
+
         Log.d("NotiHubService", "shouldRemoveSystemTrayNotification: $shouldRemoveSystemTrayNotification")
         // Remove the notification from the system tray if needed and the setting is enabled
         if (shouldRemoveSystemTrayNotification && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             val key = sbn.key
             programmaticallyRemovedKeys.add(key)
             cancelNotification(key)
+        }
+    }
+
+    private fun forwardSafely(sbn: StatusBarNotification) {
+        try {
+            forwardPostedNotification(sbn)
+        } catch (e: Exception) {
+            Log.e("NotiHubService", "Could not forward a notification: ${e.message}")
         }
     }
 
@@ -398,10 +409,10 @@ class NotiHubNotificationService : NotificationListenerService() {
             if (sbn.key !in wanted || !canRemove(sbn)) continue
             // Dart drops excluded sources, so cancelling here would lose the text.
             if (isExcluded(sbn)) continue
-            // A post still waiting for its debounce would be forwarded a second
-            // time when the removal arrives. This call saves the notification now.
+            // An update still waiting for its debounce would be forwarded a second
+            // time later. This call saves the notification now.
             pendingRunnables.remove(sbn.key)?.let { debounceHandler.removeCallbacks(it) }
-            pendingPostedNotifications.remove(sbn.key)
+            debouncer.take(sbn.key)
             forwardPostedNotification(sbn)
             programmaticallyRemovedKeys.add(sbn.key)
             cancelNotification(sbn.key)
@@ -532,16 +543,13 @@ class NotiHubNotificationService : NotificationListenerService() {
         // Dart side now ignores programmatic removals using a key tracking set.
         Log.d("NotiHubService", "Notification removed: \\${sbn.key}")
 
-        // Cancel any pending debounced post for this key so a stale "new"
-        // notification is never forwarded to Flutter after the removal.
-        // Exception: when this service removed it from the tray itself, the
-        // removal arrives within milliseconds, before the debounce fires.
-        // Dropping the post then would mean the notification is never saved,
-        // so it is forwarded right away instead.
+        // An update still waiting for its debounce is forwarded first, whoever
+        // removed the notification (the user, the source app or this service), so
+        // the last state is saved and a stale "new" post never follows the removal.
         val key = sbn.key
         pendingRunnables.remove(key)?.let { debounceHandler.removeCallbacks(it) }
-        val pendingPost = pendingPostedNotifications.remove(key)
-        if (pendingPost != null && programmaticallyRemovedKeys.contains(key) && isListening) {
+        val pendingPost = debouncer.onRemoved(key)
+        if (pendingPost != null && isListening) {
             forwardPostedNotification(pendingPost)
         }
 
