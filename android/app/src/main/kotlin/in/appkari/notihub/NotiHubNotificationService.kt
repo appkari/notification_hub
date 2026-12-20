@@ -5,6 +5,7 @@ import android.service.notification.StatusBarNotification
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -113,7 +114,11 @@ class NotiHubNotificationService : NotificationListenerService() {
             if (sweep) service?.sweepTrayIntoApp()
             return sweep
         }
-        // The "stopped" notice waits for the listener to stay away for a while. The
+        // The "stopped" notice waits for the listener to stay away for a while. The policy
+        // runs on SystemClock.elapsedRealtime(), the same clock Handler.postDelayed uses, so
+        // a wall-clock change cannot make it forget a stop. A process kill inside the wait
+        // loses the notice (the state is in memory), as a kill never ran onDestroy before.
+        // The
         // handler and policy live here, not on the instance, because the system
         // destroys the service and a new instance reconnects.
         private val stoppedNoticePolicy = StoppedNoticePolicy()
@@ -129,12 +134,12 @@ class NotiHubNotificationService : NotificationListenerService() {
 
         private fun scheduleStoppedNotice(context: Context) {
             val appContext = context.applicationContext
-            stoppedNoticePolicy.onStopped(System.currentTimeMillis())
+            stoppedNoticePolicy.onStopped(SystemClock.elapsedRealtime())
             stoppedNoticeRunnable?.let { noticeHandler.removeCallbacks(it) }
             val runnable = Runnable {
                 stoppedNoticeRunnable = null
                 // Access may have been turned off during the wait.
-                if (stoppedNoticePolicy.shouldShow(System.currentTimeMillis()) &&
+                if (stoppedNoticePolicy.shouldShow(SystemClock.elapsedRealtime()) &&
                     ListenerAccess.isEnabled(appContext)
                 ) {
                     stoppedNoticePolicy.onShown()
