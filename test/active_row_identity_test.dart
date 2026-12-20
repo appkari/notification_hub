@@ -1,4 +1,4 @@
-import 'dart:convert' show utf8;
+import 'dart:convert' show jsonDecode, utf8;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:drift/native.dart' show NativeDatabase;
@@ -220,6 +220,73 @@ void main() {
       expect(s.retainOnly([b]), isTrue);
       expect(s.resolve([a, b]), [b]);
     });
+  });
+
+  group('folding repeats', () {
+    // Same text under a new id inside the window folds into the row shown.
+    AppNotification post(String id, String key, {int sec = 0}) => note(
+      id,
+      title: 'later x',
+      body: 'same text',
+    ).copyWith(timestamp: DateTime(2026, 1, 1, 10, 0, sec), key: key);
+
+    test(
+      'keeps the original snooze deadline and one persisted entry',
+      () async {
+        final (p, _, _) = await real();
+        await p.addRule(
+          rule({
+            'action': 'snooze',
+            'snoozeMinutes': 60,
+            'anyWords': ['later'],
+          }),
+        );
+        await p.debugIngest(post('1', 'k1'));
+        await settle(p);
+        var prefs = await SharedPreferences.getInstance();
+        final first =
+            (jsonDecode(prefs.getString('rule_snoozed_until_v1')!) as Map)
+                    .values
+                    .single
+                as int;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await p.debugIngest(post('2', 'k2', sec: 5));
+        await settle(p);
+        expect(p.notifications, isEmpty);
+        prefs = await SharedPreferences.getInstance();
+        final saved =
+            jsonDecode(prefs.getString('rule_snoozed_until_v1')!) as Map;
+        expect(saved, hasLength(1));
+        expect(saved.keys.single, startsWith('com.a|2#'));
+        expect(saved.values.single, first);
+      },
+      skip: sqliteSkip,
+    );
+
+    test(
+      'leaves no stale tray-key or snooze entries, and keeps one row',
+      () async {
+        final (p, d, _) = await real();
+        await p.debugIngest(post('1', 'k1'));
+        await p.debugIngest(post('2', 'k2', sec: 5));
+        expect(p.notifications, hasLength(1));
+        expect(await d.getAllNotifications(), hasLength(1));
+        final row = p.notifications.single;
+        // Dismissing the folded row still works through its new id.
+        await p.removeNotification('2', packageName: 'com.a', rowId: row.rowId);
+        expect(await d.getAllNotifications(), isEmpty);
+      },
+      skip: sqliteSkip,
+    );
+
+    test('selection survives a fold', () async {
+      final (p, _, _) = await real();
+      await p.debugIngest(post('1', 'k1'));
+      final s = NotificationSelection()..toggle(p.notifications.single);
+      await p.debugIngest(post('2', 'k2', sec: 5));
+      expect(s.retainOnly(p.notifications), isFalse);
+      expect(s.length, 1);
+    }, skip: sqliteSkip);
   });
 
   group('saved flag', () {

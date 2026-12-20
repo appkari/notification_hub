@@ -66,6 +66,22 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  group('folding a held repeat', () {
+    test('the folded row stays held and leaves no old entry', () async {
+      final h = await _armed(night);
+      addTearDown(h.provider.dispose);
+      AppNotification same(String id) =>
+          _n(id, at: night).copyWith(title: 'Sale', body: 'same text');
+      await h.post(same('1'));
+      await h.post(same('2'));
+      expect(h.visible, isEmpty);
+      expect(h.held, ['2']);
+      expect(h.provider.heldNotifications, hasLength(1));
+      // One hold only: the wake time is the end of the window.
+      expect(h.provider.digestReleaseAt, isNotNull);
+    });
+  });
+
   group('feature off changes nothing', () {
     test('default: low priority marks alone hold nothing', () async {
       final h = _H(night);
