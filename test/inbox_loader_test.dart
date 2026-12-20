@@ -1,3 +1,8 @@
+import 'dart:async';
+
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show debugPrint, DebugPrintCallback;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -74,6 +79,7 @@ class _Store implements NotificationStore {
   int historyReads = 0;
   final pageCalls = <(int, int)>[];
   int prunes = 0;
+  Completer<void>? historyGate;
 
   @override
   Future<List<db.Notification>> getAllNotifications() async {
@@ -88,6 +94,7 @@ class _Store implements NotificationStore {
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async {
     historyReads++;
+    await historyGate?.future;
     if (historyFailures > 0) {
       historyFailures--;
       throw StateError('locked');
@@ -156,7 +163,7 @@ class _Harness {
       isDisposed: () => disposed,
       retryDelay: () {
         retryAsks++;
-        return Duration.zero;
+        return retryDelay;
       },
       onActiveLoaded: () => events.add('summary'),
       onChanged: () => events.add('changed'),
@@ -176,6 +183,7 @@ class _Harness {
   final events = <String>[];
   bool disposed = false;
   int retryAsks = 0;
+  Duration retryDelay = Duration.zero;
 
   List<String> get ids => [for (final n in active) n.id];
 }
@@ -472,5 +480,121 @@ void main() {
         expect(h.events, isEmpty);
       },
     );
+  });
+
+  group('remaining mutations', () {
+    late DebugPrintCallback oldPrint;
+    late List<String> printed;
+
+    setUp(() {
+      oldPrint = debugPrint;
+      printed = [];
+      debugPrint = (message, {wrapWidth}) => printed.add(message ?? '');
+    });
+
+    tearDown(() => debugPrint = oldPrint);
+
+    test('hasMore stays true at exactly one page and ends one short', () async {
+      h.store.pages = [for (var i = 1; i <= 20; i++) _row(i)];
+      expect(await h.loader.loadMoreNotifications(), isTrue);
+      expect(h.loader.hasMoreData, isTrue);
+
+      final short = _Harness();
+      short.store.pages = [for (var i = 1; i <= 19; i++) _row(i)];
+      expect(await short.loader.loadMoreNotifications(), isFalse);
+      expect(short.loader.hasMoreData, isFalse);
+    });
+
+    test('the history retry waits for the retry delay', () {
+      fakeAsync((async) {
+        h.retryDelay = const Duration(seconds: 5);
+        h.store.historyFailures = 1;
+        h.store.history = [_hist(1, minute: 0)];
+        var done = false;
+        h.loader.loadHistory().then((_) => done = true);
+        async.flushMicrotasks();
+        expect(h.store.historyReads, 1);
+        async.elapse(const Duration(seconds: 4));
+        expect(h.store.historyReads, 1);
+        expect(done, isFalse);
+        async.elapse(const Duration(seconds: 1));
+        expect(h.store.historyReads, 2);
+        expect(done, isTrue);
+        expect(h.history.single.id, 'h1');
+      });
+    });
+
+    test('disposed during the active retry delay stops before the retry', () {
+      fakeAsync((async) {
+        h.retryDelay = const Duration(seconds: 5);
+        h.store.activeFailures = 1;
+        h.store.active = [_row(1)];
+        h.active = [_app('keep')];
+        var done = false;
+        h.loader.loadNotifications().then((_) => done = true);
+        async.flushMicrotasks();
+        expect(h.store.activeReads, 1);
+        h.disposed = true;
+        async.elapse(const Duration(seconds: 5));
+        expect(done, isTrue);
+        expect(h.store.activeReads, 1);
+        expect(h.ids, ['keep']);
+        expect(h.events, isEmpty);
+        expect(h.adopted, isEmpty);
+        expect(h.loader.notificationsLoadError, isNull);
+      });
+    });
+
+    test('disposed while the history read is pending replaces nothing', () {
+      fakeAsync((async) {
+        h.store.historyGate = Completer<void>();
+        h.store.history = [_hist(1, minute: 0)];
+        h.history = [_app('keep')];
+        var done = false;
+        h.loader.loadHistory().then((_) => done = true);
+        async.flushMicrotasks();
+        expect(h.store.historyReads, 1);
+        h.disposed = true;
+        h.store.historyGate!.complete();
+        async.flushMicrotasks();
+        expect(done, isTrue);
+        expect(h.history.single.id, 'keep');
+        expect(h.noted, isEmpty);
+        expect(h.events, isEmpty);
+        expect(h.loader.historyLoadError, isNull);
+      });
+    });
+
+    test('logs how many notifications loaded and how many were filtered', () async {
+      h.excluded = {'x'};
+      h.store.active = [_row(1, pkg: 'x'), _row(2), _row(3, pkg: 'x')];
+      await h.loader.loadNotifications();
+      expect(printed, [
+        'NotificationProvider: Loading notifications from database...',
+        'NotificationProvider: Loaded 1 notifications from database (2 filtered by exclusion).',
+      ]);
+
+      printed.clear();
+      h.excluded = {};
+      h.store.active = [_row(1), _row(2)];
+      await h.loader.loadNotifications();
+      expect(
+        printed.last,
+        'NotificationProvider: Loaded 2 notifications from database (0 filtered by exclusion).',
+      );
+    });
+
+    test('logs how many history entries loaded', () async {
+      h.store.history = [
+        _hist(1, minute: 0),
+        _hist(2, minute: 1),
+        _hist(3, minute: 2),
+      ];
+      await h.loader.loadHistory();
+      expect(printed, [
+        'NotificationProvider: Loading history from database...',
+        'NotificationProvider: Loaded 3 history entries from database.',
+      ]);
+    });
   });
 }
