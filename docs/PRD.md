@@ -392,7 +392,7 @@ Acceptance: every capture-affecting switch takes effect without an app restart a
 
 Status: code shipped 1.4.0 onward (billing PR #35, readiness PR #79); gate currently OFF.
 
-- Product: Play subscription `notihub_monthly_premium` (`SubscriptionService.monthlySubscriptionId`, Worker var `PLAY_PRODUCT_ID`). `SUBSCRIPTION_SETUP.md` suggests base plan id `monthly-premium` and a price of 1 INR; the real Play Console product state is not verified and `SUBSCRIPTION_SETUP.md` was not rechecked line by line (its feature list is stale; see 12).
+- Product: Play subscription `notihub_monthly_premium` (`SubscriptionService.monthlySubscriptionId`, Worker var `PLAY_PRODUCT_ID`). `SUBSCRIPTION_SETUP.md` suggests base plan id `monthly-premium`; the real Play Console product state is not verified.
 - App side: `in_app_purchase` with Play Billing 9.1.0, `SubscriptionService` (singleton, purchase stream, restore), `SubscriptionProvider`, Premium screen (price from the store, status, a feature list that currently names AI rules). The record kept in SharedPreferences (`subscription_data`) holds status, product id, order id, dates and price, and never the purchase token. The token is held in memory only (`SubscriptionService.purchaseToken`) and comes back from Play Billing (restore) at app start, on resume and when the user taps Restore purchases on the Premium screen; `refreshSubscriptionStatus` restores too (resume restores are throttled to once per 5 minutes, never run concurrently, and do not touch the provider loading state). A restore that completes and reports no purchase for `notihub_monthly_premium` drops the in-memory token and clears the stored premium record (refund, revocation); a restore that cannot reach the store or reports an error changes nothing. Every purchase Play marks as needing acknowledgement is acknowledged (`completePurchase`) even when saving the record failed, because Play refunds unacknowledged purchases after 3 days; the next restore saves the record. An older record that still has a `purchaseToken` is rewritten without it on first load (idempotent; a failed rewrite keeps the status and is retried next load). Local expiry is an estimate; a restored order Play still reports gets a 3 day grace.
 - Offline: when Play cannot be reached the stored status and expiry still drive the UI, but there is no token. When premium is required, an AI call then stops before sending and shows "Your subscription could not be verified. Try again online." (after one more restore attempt). With the switch off nothing prompts, and the token is still sent when there is one.
 - Switches (must be changed together):
@@ -580,7 +580,6 @@ The Play purchase token is never stored on the device; it exists in memory while
 - Kotlin: one unit test file, `PendingEventQueueTest.kt`. It is not run by Codemagic or GitHub Actions (neither runs `gradlew test`).
 - CI: analyze, format check, Dart tests, Worker tests on every push and PR to the listed branches; Codemagic reruns `flutter test` per tag.
 - Not covered: the `NotificationListenerService` itself, `MainActivity` channel methods, the widget provider, the keepalive service, boot receiver, real Play Billing, real biometrics, the live Worker with OpenAI and Play, and any on-device or UI integration test.
-- `AGENTS.md` still says "6 widget tests exist"; that figure is stale.
 
 ---
 
