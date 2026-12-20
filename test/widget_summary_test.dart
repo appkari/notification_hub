@@ -128,6 +128,74 @@ void main() {
     });
   });
 
+  group('HomeWidgetSync retry', () {
+    test('keeps the summary after an error and retries, bounded', () async {
+      var calls = 0;
+      final sent = <String>[];
+      final sync = HomeWidgetSync(
+        send: (j) async {
+          calls++;
+          if (calls <= 2) throw Exception('channel down');
+          sent.add(j);
+        },
+        delay: const Duration(milliseconds: 5),
+      );
+      sync.schedule(const WidgetSummary(count: 1));
+      await sync.flush();
+      expect(calls, 1);
+      // No further schedule: the retry timer alone delivers it.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(calls, 3);
+      expect(sent, hasLength(1));
+      expect(jsonDecode(sent.single)['count'], 1);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(calls, 3);
+      sync.dispose();
+    });
+
+    test('a failing channel is not retried forever', () async {
+      var calls = 0;
+      final sync = HomeWidgetSync(
+        send: (j) async {
+          calls++;
+          throw Exception('channel down');
+        },
+        delay: const Duration(milliseconds: 2),
+        maxRetries: 2,
+      );
+      sync.schedule(const WidgetSummary(count: 1));
+      await sync.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(calls, 3);
+      // The next flush still has the summary.
+      await sync.flush();
+      expect(calls, 4);
+      sync.dispose();
+    });
+
+    test('a newer summary is not replaced by the failed one', () async {
+      final sent = <String>[];
+      var fail = true;
+      late HomeWidgetSync sync;
+      sync = HomeWidgetSync(
+        send: (j) async {
+          if (fail) {
+            fail = false;
+            sync.schedule(const WidgetSummary(count: 9));
+            throw Exception('channel down');
+          }
+          sent.add(j);
+        },
+        delay: const Duration(milliseconds: 5),
+      );
+      sync.schedule(const WidgetSummary(count: 1));
+      await sync.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(sent.map((j) => jsonDecode(j)['count']), [9]);
+      sync.dispose();
+    });
+  });
+
   group('NotificationProvider widget opt-in', () {
     test('turning it off sends a count-only summary without waiting', () async {
       SharedPreferences.setMockInitialValues({});

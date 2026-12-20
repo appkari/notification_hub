@@ -129,6 +129,7 @@ class FakeService implements NotificationService {
   Future<void> removeNotificationFromSystemTray(String? key) async {
     trayRemovals.add(key);
   }
+
   @override
   Future<void> updateSummaryNotification({
     required int count,
