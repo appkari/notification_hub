@@ -138,7 +138,7 @@ Behavior
 - Removal sync: with "Remove from app if source app removes notification" on (`removeIfSourceAppRemoves`, default off), when the source app removes a notification the matching active row is dismissed into history. Updates and removals match by package, id and tray key only (section 7.4).
 - If the Flutter engine is not running, events are appended to a durable on-disk queue (6.1.1) and replayed on next start.
 - Capture can be switched off by the user (`captureUserPaused`); the app then never starts listening on its own until it is switched on again.
-- The listener asks Android to rebind when the system drops it, restores the saved listening choice after a reboot or process restart, and posts a "stopped" notice if the system killed the service while access is still on.
+- The listener asks Android to rebind when the system drops it, restores the saved listening choice after a reboot or process restart, and posts a "stopped" notice only if the system destroyed the service while access is still on and the listener has not reconnected within 60 seconds (a normal unbind and rebind shows nothing).
 
 6.1.1 Pending event queue
 - `PendingEventQueue.kt`: JSON lines in `notihub_pending_events.jsonl`, each with an increasing `seq`. Max 500 events (trimmed to 400), max age 24 hours, strings capped at 2000 characters, corrupt lines skipped, one background thread for all file work.
@@ -359,7 +359,7 @@ Status: export 1.4.7 (PR #88); backup and import 1.4.8 (PRs #92, #94).
 
 Status: shipped (updated 1.4.5, PR #52).
 
-- A persistent ongoing foreground notification titled "Notification Hub" (channel "Notification Hub Active"; keepalive service, `specialUse` foreground service type, notification id 9998) shows a custom view with up to 8 app icons of the latest saved apps and the saved count. It keeps the app process and listener alive and survives restarts (count and icons persisted in `notihub_prefs`).
+- Optional, off by default (Settings, "Keep App Running in Background"; stored as `keepaliveService` in the app preferences and `pref_keepalive_enabled` in `notihub_prefs`). When it is on and listening is on, a persistent ongoing foreground notification titled "Notification Hub" (channel "Notification Hub Active"; keepalive service, `specialUse` foreground service type, notification id 9998) shows a custom view with up to 8 app icons of the latest saved apps and the saved count. It helps keep the app process and listener alive and survives restarts (count and icons persisted in `notihub_prefs`; the boot receiver restarts it only when listening and the setting were both on). The new-app notice (see "New apps") is posted by this service, so it also needs the setting on. With the setting off, nothing is shown and capture still works.
 - Held and snoozed items are left out. Tapping opens the app.
 - Acceptance: the count equals the visible inbox count after capture, dismissal and a process restart.
 
@@ -534,7 +534,7 @@ Notification titles, bodies and channel text are never sent by the app. Message 
 
 ### 10.2 Permissions (manifest)
 
-`BIND_NOTIFICATION_LISTENER_SERVICE` (the service), `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_SPECIAL_USE` (status notification), `RECEIVE_BOOT_COMPLETED`, `QUERY_ALL_PACKAGES` (app list, new-app detection, icons), `USE_BIOMETRIC`, `INTERNET`, and legacy storage permissions limited by `maxSdkVersion` (32 and 29) for icon saving. `QUERY_ALL_PACKAGES` is a Play-policy sensitive permission; whether a Play declaration was accepted is not verified.
+`BIND_NOTIFICATION_LISTENER_SERVICE` (the service), `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_SPECIAL_USE` (optional keepalive status notification), `RECEIVE_BOOT_COMPLETED`, `QUERY_ALL_PACKAGES` (app list, new-app detection, icons), `USE_BIOMETRIC`, `INTERNET`, and no storage permissions (the legacy read and write ones were removed: export and import use the share sheet and the system file picker, and all app files are in app-private storage). `QUERY_ALL_PACKAGES` is a Play-policy sensitive permission; whether a Play declaration was accepted is not verified.
 
 ### 10.3 Requirements
 

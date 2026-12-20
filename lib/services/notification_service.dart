@@ -70,6 +70,13 @@ class NotificationService {
   bool _removeSystemTrayNotification = true;
   bool get removeSystemTrayNotification => _removeSystemTrayNotification;
 
+  /// SharedPreferences key of the optional keepalive (persistent notification) setting.
+  static const String keepaliveKey = 'keepaliveService';
+  bool _keepaliveEnabled = false;
+
+  /// Whether the persistent "keep the app alive" notification is wanted. Off by default.
+  bool get keepaliveEnabled => _keepaliveEnabled;
+
   // New setting: remove notification from app if source app removes it
   static const String _removeIfSourceAppRemovesKey = 'removeIfSourceAppRemoves';
   bool _removeIfSourceAppRemoves = false;
@@ -128,6 +135,8 @@ class NotificationService {
         prefs.getBool(_removeIfSourceAppRemovesKey) ?? false;
     // Sync the setting to the Android service on app start
     await updateRemoveSystemTraySetting(_removeSystemTrayNotification);
+    _keepaliveEnabled = prefs.getBool(keepaliveKey) ?? false;
+    await updateKeepaliveSetting(_keepaliveEnabled);
     debugPrint(
       'NotificationService: Initialized. Excluded apps loaded: $_excludedApps',
     );
@@ -679,6 +688,24 @@ class NotificationService {
       debugPrint(
         'Failed to send removeSystemTrayNotification setting: ${e.message}',
       );
+    }
+  }
+
+  /// Stores the keepalive setting and tells the Android side, which starts or
+  /// stops the foreground service to match (and uses it after a reboot). Sending
+  /// the same value again at every start is harmless.
+  Future<void> updateKeepaliveSetting(bool enabled) async {
+    final previous = _keepaliveEnabled;
+    _keepaliveEnabled = enabled;
+    try {
+      await _notificationChannel.invokeMethod('updateKeepaliveSetting', {
+        'enabled': enabled,
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(keepaliveKey, enabled);
+    } on PlatformException catch (e) {
+      _keepaliveEnabled = previous;
+      debugPrint('Failed to send the keepalive setting: ${e.message}');
     }
   }
 

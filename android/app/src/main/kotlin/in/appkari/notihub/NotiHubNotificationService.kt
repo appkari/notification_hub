@@ -113,6 +113,64 @@ class NotiHubNotificationService : NotificationListenerService() {
             if (sweep) service?.sweepTrayIntoApp()
             return sweep
         }
+        // The "stopped" notice waits for the listener to stay away for a while. The
+        // handler and policy live here, not on the instance, because the system
+        // destroys the service and a new instance reconnects.
+        private val stoppedNoticePolicy = StoppedNoticePolicy()
+        private val noticeHandler = Handler(Looper.getMainLooper())
+        private var stoppedNoticeRunnable: Runnable? = null
+        private const val STOPPED_NOTICE_ID = 1001
+
+        private fun cancelStoppedNotice() {
+            stoppedNoticePolicy.onConnected()
+            stoppedNoticeRunnable?.let { noticeHandler.removeCallbacks(it) }
+            stoppedNoticeRunnable = null
+        }
+
+        private fun scheduleStoppedNotice(context: Context) {
+            val appContext = context.applicationContext
+            stoppedNoticePolicy.onStopped(System.currentTimeMillis())
+            stoppedNoticeRunnable?.let { noticeHandler.removeCallbacks(it) }
+            val runnable = Runnable {
+                stoppedNoticeRunnable = null
+                // Access may have been turned off during the wait.
+                if (stoppedNoticePolicy.shouldShow(System.currentTimeMillis()) &&
+                    ListenerAccess.isEnabled(appContext)
+                ) {
+                    stoppedNoticePolicy.onShown()
+                    postStoppedNotice(appContext)
+                } else {
+                    stoppedNoticePolicy.onConnected()
+                }
+            }
+            stoppedNoticeRunnable = runnable
+            noticeHandler.postDelayed(runnable, stoppedNoticePolicy.delayMs)
+        }
+
+        private fun postStoppedNotice(context: Context) {
+            try {
+                val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val channelId = "notihub_service_channel"
+                val channelName = context.getString(R.string.service_channel_name)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val channel = NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_DEFAULT)
+                    notificationManager.createNotificationChannel(channel)
+                }
+                val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Notification.Builder(context, channelId)
+                } else {
+                    Notification.Builder(context)
+                }
+                builder.setContentTitle(context.getString(R.string.service_stopped_title))
+                    .setContentText(context.getString(R.string.service_stopped_message))
+                    .setSmallIcon(android.R.drawable.ic_dialog_alert) // Use a generic system icon for now
+                    .setAutoCancel(true)
+                notificationManager.notify(STOPPED_NOTICE_ID, builder.build())
+            } catch (e: Exception) {
+                Log.e("NotiHubService", "Could not post the stopped notice: ${e.message}")
+            }
+        }
+
         @Volatile var isListening: Boolean = false // Controls forwarding to Flutter
         // Removals this service starts. See ProgrammaticRemovals for why a key is only
         // tracked when the notification can really be removed, and why it expires.
@@ -260,7 +318,19 @@ class NotiHubNotificationService : NotificationListenerService() {
             return if (pendingIntent != null) {
                 try {
                     Log.d("NotiHubService", "PendingIntent found, executing...")
-                    pendingIntent.send()
+                    // Android 14+ blocks an activity start from a PendingIntent sent
+                    // by a background app unless the sender opts in. The user just
+                    // tapped a saved notification, so opening the source app is wanted.
+                    val sender = instance?.applicationContext
+                    if (sender != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val options = android.app.ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                            )
+                        pendingIntent.send(sender, 0, null, null, null, null, options.toBundle())
+                    } else {
+                        pendingIntent.send()
+                    }
                     Log.d("NotiHubService", "PendingIntent executed successfully for key: $key")
                     true
                 } catch (e: Exception) {
@@ -292,8 +362,9 @@ class NotiHubNotificationService : NotificationListenerService() {
         super.onListenerConnected()
         instance = this
         // Access is on and working, so any "stopped" notice is out of date.
+        cancelStoppedNotice()
         try {
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(1001)
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(STOPPED_NOTICE_ID)
         } catch (e: Exception) {
             Log.e("NotiHubService", "Could not clear the stopped notice: ${e.message}")
         }
@@ -323,23 +394,9 @@ class NotiHubNotificationService : NotificationListenerService() {
         // was not a failure and no notice is shown.
         val stillEnabled = ListenerAccess.isEnabled(this)
         if (!stillEnabled) return
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "notihub_service_channel"
-        val channelName = getString(R.string.service_channel_name)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_DEFAULT)
-            notificationManager.createNotificationChannel(channel)
-        }
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, channelId)
-        } else {
-            Notification.Builder(this)
-        }
-        builder.setContentTitle(getString(R.string.service_stopped_title))
-            .setContentText(getString(R.string.service_stopped_message))
-            .setSmallIcon(android.R.drawable.ic_dialog_alert) // Use a generic system icon for now
-            .setAutoCancel(true)
-        notificationManager.notify(1001, builder.build())
+        // A normal unbind and rebind is not a failure: the notice is shown only if
+        // the listener has not reconnected within the grace period.
+        scheduleStoppedNotice(this)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
