@@ -1,51 +1,62 @@
 import { askOpenAI, cleanApps, cleanText } from "./rules.js";
 import { verifySubscription } from "./play.js";
+import {
+  add,
+  cacheVerification,
+  cachedVerification,
+  callerKey,
+  globalKey,
+  int,
+  ipKey,
+  ipLimitKey,
+  isOver,
+  sameSecret,
+  validToken,
+} from "./limits.js";
 
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
 
-async function sha256(s) {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+// Testing helpers (`/v1/models`, error `detail`) need the switch off AND the
+// secret DEBUG_TOKEN in the `x-debug-token` header. Without a DEBUG_TOKEN
+// secret they are never available.
+function debugAllowed(request, env) {
+  return env.REQUIRE_SUBSCRIPTION === "false" && sameSecret(request.headers.get("x-debug-token"), env.DEBUG_TOKEN);
 }
 
-// Daily use per caller, kept in KV when it is bound. A use is reserved before
-// the AI call and given back if it fails. KV is eventually consistent, so the
-// limit is still approximate under many parallel requests.
-async function limitKey(env, who) {
-  return `u:${await sha256(who)}:${new Date().toISOString().slice(0, 10)}`;
+// Daily use. A use is reserved before the AI call and given back if it fails.
+// Counted per caller and across all callers; KV is eventually consistent, so
+// the limits are approximate under many parallel requests.
+async function reserve(env, who) {
+  await add(env, await callerKey(env, who), 1);
+  await add(env, globalKey(), 1);
 }
 
-// A KV read problem lets the request through, like countUse: a storage hiccup
-// must not turn into an error for a paying subscriber.
-async function overLimit(env, who) {
-  if (!env.RATE) return false;
-  try {
-    const used = parseInt((await env.RATE.get(await limitKey(env, who))) || "0", 10);
-    return used >= parseInt(env.DAILY_LIMIT || "30", 10);
-  } catch {
-    return false;
-  }
+async function giveBack(env, who) {
+  await add(env, await callerKey(env, who), -1);
+  await add(env, globalKey(), -1);
 }
 
-// Adds delta (1 to reserve, -1 to give back). Never throws: a KV problem must
-// not turn a good answer into an error.
-async function countUse(env, who, delta = 1) {
-  if (!env.RATE) return;
-  try {
-    const key = await limitKey(env, who);
-    const used = parseInt((await env.RATE.get(key)) || "0", 10);
-    await env.RATE.put(key, String(Math.max(0, used + delta)), { expirationTtl: 172800 });
-  } catch {
-    // ignore
-  }
+// With the subscription check on, decides whether the purchase token is a live
+// subscription. Returns true or false, or throws when Play cannot be asked.
+// The per-address limit is checked first and only a real Play call counts
+// against it, so made-up tokens cannot use up the Play quota that real
+// subscribers need, and a cached answer costs nothing.
+async function subscribed(env, token, ip, fetchFn) {
+  const ipKeyName = await ipLimitKey(env, ip);
+  if (await isOver(env, ipKeyName, int(env.VERIFY_IP_LIMIT, 60))) return "limit";
+  const cached = await cachedVerification(env, token);
+  if (cached !== null) return cached;
+  await add(env, ipKeyName, 1);
+  const ok = await verifySubscription(env, token, fetchFn);
+  await cacheVerification(env, token, ok);
+  return ok;
 }
 
 export async function handle(request, env, fetchFn = fetch) {
   const url = new URL(request.url);
-  // Testing helper: lists the model ids the OpenAI key can use. Only while the
-  // subscription check is off.
-  if (request.method === "GET" && url.pathname === "/v1/models" && env.REQUIRE_SUBSCRIPTION === "false") {
+  // Testing helper: lists the model ids the OpenAI key can use.
+  if (request.method === "GET" && url.pathname === "/v1/models" && debugAllowed(request, env)) {
     const res = await fetchFn("https://api.openai.com/v1/models", {
       headers: { authorization: `Bearer ${env.OPENAI_API_KEY}` },
     });
@@ -65,35 +76,42 @@ export async function handle(request, env, fetchFn = fetch) {
   const text = cleanText(body?.text);
   if (!text) return json({ error: "bad_text" }, 400);
 
+  const ip = ipKey(request.headers.get("cf-connecting-ip"));
+  const needsSubscription = env.REQUIRE_SUBSCRIPTION !== "false";
   const purchaseToken = typeof body?.purchaseToken === "string" ? body.purchaseToken : "";
-  if (env.REQUIRE_SUBSCRIPTION !== "false") {
+  if (needsSubscription) {
     if (!purchaseToken) return json({ error: "subscription_required" }, 402);
-    let ok = false;
+    if (!validToken(purchaseToken)) return json({ error: "bad_token" }, 400);
+    let ok;
     try {
-      ok = await verifySubscription(env, purchaseToken, fetchFn);
+      ok = await subscribed(env, purchaseToken, ip, fetchFn);
     } catch {
       return json({ error: "verify_failed" }, 502);
     }
+    if (ok === "limit") return json({ error: "daily_limit" }, 429);
     if (!ok) return json({ error: "subscription_required" }, 402);
   }
   // With the subscription check on, the verified token identifies the caller.
-  // With it off, a client-chosen token means nothing, so use the address.
-  const who =
-    env.REQUIRE_SUBSCRIPTION !== "false"
-      ? `t:${purchaseToken}`
-      : `ip:${request.headers.get("cf-connecting-ip") || "unknown"}`;
-  if (await overLimit(env, who)) return json({ error: "daily_limit" }, 429);
+  // With it off, a client-chosen token means nothing, so use the address (the
+  // /64 for IPv6).
+  const who = needsSubscription ? `t:${purchaseToken}` : `ip:${ip}`;
+  if (await isOver(env, await callerKey(env, who), int(env.DAILY_LIMIT, 30))) {
+    return json({ error: "daily_limit" }, 429);
+  }
+  if (await isOver(env, globalKey(), int(env.GLOBAL_DAILY_LIMIT, 300))) {
+    return json({ error: "daily_limit" }, 429);
+  }
 
   // Reserve the use before the slow AI call, so parallel requests cannot all
   // slip under the limit, and give it back if the call fails.
-  await countUse(env, who, 1);
+  await reserve(env, who);
   try {
     const rule = await askOpenAI(env, text, cleanApps(body?.apps), fetchFn);
     return json({ rule });
   } catch (e) {
-    await countUse(env, who, -1);
-    // Details only while the subscription check is off (testing).
-    const detail = env.REQUIRE_SUBSCRIPTION === "false" ? String(e?.message || e).slice(0, 400) : undefined;
+    await giveBack(env, who);
+    // Details only for a caller with the debug token while the check is off.
+    const detail = debugAllowed(request, env) ? String(e?.message || e).slice(0, 400) : undefined;
     return json({ error: "ai_failed", detail }, 502);
   }
 }
