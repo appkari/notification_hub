@@ -19,7 +19,6 @@ SubscriptionModel sub({
   DateTime? endDate,
   DateTime? nextBillingDate,
   bool trial = false,
-  String? token,
 }) => SubscriptionModel(
   id: 'GPA.1',
   productId: 'notihub_monthly_premium',
@@ -29,7 +28,6 @@ SubscriptionModel sub({
   price: 1,
   currency: 'INR',
   isTrialPeriod: trial,
-  purchaseToken: token,
 );
 
 class _Store implements NotificationStore {
@@ -61,6 +59,9 @@ class FakeGateway extends ChangeNotifier implements SubscriptionGateway {
   bool purchasePending = false;
   @override
   String? priceLabel;
+  @override
+  String? purchaseToken;
+  int refreshCount = 0;
 
   void push(SubscriptionModel s) {
     currentSubscription = s;
@@ -70,7 +71,10 @@ class FakeGateway extends ChangeNotifier implements SubscriptionGateway {
   @override
   Future<void> initialize() async {}
   @override
-  Future<void> refreshSubscriptionStatus() async {}
+  Future<void> refreshSubscriptionStatus() async {
+    refreshCount++;
+  }
+
   @override
   Future<bool> purchaseSubscription() async => true;
 }
@@ -132,19 +136,17 @@ void main() {
         'price': 1.0,
         'currency': 'INR',
       });
-      expect(s.purchaseToken, isNull);
       expect(s.endDate, isNull);
       expect(s.isPremium, isTrue);
     });
 
-    test('purchase token survives JSON and copyWith', () {
-      final s = sub(token: 'tok');
-      final back = SubscriptionModel.fromJson(
-        jsonDecode(jsonEncode(s.toJson())) as Map<String, dynamic>,
-      );
-      expect(back.purchaseToken, 'tok');
-      expect(s.copyWith(currency: 'USD').purchaseToken, 'tok');
-      expect(SubscriptionModel.fromJson({'id': 'x'}).purchaseToken, isNull);
+    test('JSON never holds a purchase token and a legacy one is ignored', () {
+      expect(sub().toJson().containsKey('purchaseToken'), isFalse);
+      final back = SubscriptionModel.fromJson({
+        ...sub().toJson(),
+        'purchaseToken': 'legacy-tok',
+      });
+      expect(jsonEncode(back.toJson()), isNot(contains('legacy-tok')));
     });
   });
 
@@ -158,12 +160,8 @@ void main() {
       expect(p.isPremium, isFalse);
       expect(p.purchaseToken, isNull);
 
-      gateway.push(
-        sub(
-          endDate: DateTime.now().add(const Duration(days: 30)),
-          token: 'tok',
-        ),
-      );
+      gateway.purchaseToken = 'tok';
+      gateway.push(sub(endDate: DateTime.now().add(const Duration(days: 30))));
       expect(notified, 1);
       expect(p.isPremium, isTrue);
       expect(p.purchaseToken, 'tok');
@@ -235,12 +233,12 @@ void main() {
       return bodies;
     }
 
-    testWidgets('sends the stored purchase token', (tester) async {
+    testWidgets('sends the in-memory purchase token', (tester) async {
       final gateway =
           FakeGateway()
+            ..purchaseToken = 'play-token'
             ..currentSubscription = sub(
               endDate: DateTime.now().add(const Duration(days: 3)),
-              token: 'play-token',
             );
       final bodies = await pumpAndCreate(
         tester,
@@ -256,9 +254,9 @@ void main() {
     ) async {
       final gateway =
           FakeGateway()
+            ..purchaseToken = 'play-token'
             ..currentSubscription = sub(
               endDate: DateTime.now().add(const Duration(days: 3)),
-              token: 'play-token',
             );
       final bodies = await pumpAndCreate(
         tester,
@@ -268,6 +266,7 @@ void main() {
       expect(bodies, hasLength(1));
       expect(jsonDecode(bodies.single).containsKey('purchaseToken'), isFalse);
       expect(find.text('Upgrade'), findsNothing);
+      expect(gateway.refreshCount, 0);
     });
 
     testWidgets('shows the banner on subscription_required even if premium', (
@@ -275,9 +274,9 @@ void main() {
     ) async {
       final gateway =
           FakeGateway()
+            ..purchaseToken = 'play-token'
             ..currentSubscription = sub(
               endDate: DateTime.now().add(const Duration(days: 3)),
-              token: 'play-token',
             );
       await pumpAndCreate(
         tester,
@@ -286,6 +285,41 @@ void main() {
         response: (402, jsonEncode({'error': 'subscription_required'})),
       );
       expect(find.text('Upgrade'), findsOneWidget);
+    });
+
+    testWidgets('offline start: premium status but no token fails clearly', (
+      tester,
+    ) async {
+      final gateway =
+          FakeGateway()
+            ..currentSubscription = sub(
+              endDate: DateTime.now().add(const Duration(days: 3)),
+            );
+      final bodies = await pumpAndCreate(
+        tester,
+        gateway: gateway,
+        requirePremium: true,
+      );
+      expect(bodies, isEmpty);
+      expect(gateway.refreshCount, 1);
+      expect(find.text(kUnverifiedMessage), findsOneWidget);
+      expect(find.text('Upgrade'), findsNothing);
+    });
+
+    testWidgets('asks Play again and uses the token it returns', (
+      tester,
+    ) async {
+      final gateway =
+          _RefreshingGateway()
+            ..currentSubscription = sub(
+              endDate: DateTime.now().add(const Duration(days: 3)),
+            );
+      final bodies = await pumpAndCreate(
+        tester,
+        gateway: gateway,
+        requirePremium: true,
+      );
+      expect(jsonDecode(bodies.single)['purchaseToken'], 'fresh-token');
     });
 
     testWidgets('offers the subscription page when not premium', (
@@ -343,7 +377,7 @@ void main() {
       await settle();
       expect(writes, hasLength(1));
       expect(iap.completed, [purchase]);
-      expect(service.currentSubscription.purchaseToken, 'token-GPA.1');
+      expect(service.purchaseToken, 'token-GPA.1');
       expect(service.currentSubscription.isPremium, isTrue);
       expect(service.currentSubscription.price, 1.0);
       expect(service.currentSubscription.currency, 'INR');
@@ -429,7 +463,6 @@ void main() {
               status: SubscriptionStatus.active,
               endDate: oldEnd,
               nextBillingDate: oldEnd,
-              token: 'old',
             ).toJson(),
           ),
         });
@@ -445,7 +478,7 @@ void main() {
         final left = s.endDate!.difference(DateTime.now());
         expect(left, lessThanOrEqualTo(SubscriptionService.graceAfterExpiry));
         expect(left, greaterThan(const Duration(days: 2)));
-        expect(s.purchaseToken, 'token-GPA.1');
+        expect(service.purchaseToken, 'token-GPA.1');
       },
     );
 
@@ -453,14 +486,208 @@ void main() {
       final end = DateTime.now().add(const Duration(days: 5));
       SharedPreferences.setMockInitialValues({
         'subscription_data': jsonEncode(
-          sub(endDate: end, nextBillingDate: end, token: 'old').toJson(),
+          sub(endDate: end, nextBillingDate: end).toJson(),
         ),
       });
       iap.onListen = () => expect(service.currentSubscription.id, 'GPA.1');
       await service.initialize();
       expect(iap.listened, isTrue);
     });
+
+    group('purchase token is memory only', () {
+      Map<String, dynamic> legacyRecord(DateTime end) => {
+        ...sub(endDate: end, nextBillingDate: end).toJson(),
+        'purchaseToken': 'legacy-secret',
+      };
+
+      test('persisted JSON never contains the token', () async {
+        await service.initialize();
+        iap.emit([iap.purchase('GPA.1', PurchaseStatus.purchased)]);
+        await settle();
+        iap.emit([iap.purchase('GPA.1', PurchaseStatus.restored)]);
+        await settle();
+        expect(writes, isNotEmpty);
+        expect(service.purchaseToken, 'token-GPA.1');
+        for (final json in writes) {
+          expect(json, isNot(contains('token-GPA.1')));
+          expect(
+            (jsonDecode(json) as Map<String, dynamic>).containsKey(
+              'purchaseToken',
+            ),
+            isFalse,
+          );
+        }
+      });
+
+      test('a legacy record is rewritten without the token', () async {
+        final end = DateTime.now().add(const Duration(days: 5));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(legacyRecord(end)),
+        });
+        iap.available = false;
+        await service.initialize();
+
+        expect(writes, hasLength(1));
+        expect(writes.single, isNot(contains('legacy-secret')));
+        final saved = jsonDecode(writes.single) as Map<String, dynamic>;
+        expect(saved.containsKey('purchaseToken'), isFalse);
+        final back = SubscriptionModel.fromJson(saved);
+        expect(back.status, SubscriptionStatus.active);
+        expect(back.id, 'GPA.1');
+        expect(
+          back.endDate!.millisecondsSinceEpoch,
+          end.millisecondsSinceEpoch,
+        );
+        expect(service.currentSubscription.isPremium, isTrue);
+        expect(service.purchaseToken, isNull);
+
+        // Loading the cleaned record again changes nothing.
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': writes.single,
+        });
+        await service.refreshSubscriptionStatus();
+        expect(writes, hasLength(1));
+      });
+
+      test('a legacy record is cleaned in real SharedPreferences', () async {
+        final end = DateTime.now().add(const Duration(days: 5));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(legacyRecord(end)),
+        });
+        final real = SubscriptionService.forTesting(
+          FakeIap()..available = false,
+        );
+        addTearDown(real.detach);
+        await real.initialize();
+        final prefs = await SharedPreferences.getInstance();
+        final stored = prefs.getString('subscription_data')!;
+        expect(stored, isNot(contains('legacy-secret')));
+        expect(stored, isNot(contains('purchaseToken')));
+        expect(real.currentSubscription.isPremium, isTrue);
+      });
+
+      test('a failed rewrite keeps the status and never throws', () async {
+        final end = DateTime.now().add(const Duration(days: 5));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(legacyRecord(end)),
+        });
+        failWrites = true;
+        iap.available = false;
+        await service.initialize();
+        expect(service.currentSubscription.isPremium, isTrue);
+        expect(service.purchaseToken, isNull);
+      });
+
+      test('an expired legacy record is cleaned and marked expired', () async {
+        final past = DateTime.now().subtract(const Duration(days: 2));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(legacyRecord(past)),
+        });
+        iap.available = false;
+        await service.initialize();
+        expect(service.currentSubscription.status, SubscriptionStatus.expired);
+        expect(writes.single, isNot(contains('legacy-secret')));
+      });
+
+      test('a garbage record falls back to free without throwing', () async {
+        SharedPreferences.setMockInitialValues({'subscription_data': '{oops'});
+        iap.available = false;
+        await service.initialize();
+        expect(service.currentSubscription.status, SubscriptionStatus.free);
+        expect(writes, isEmpty);
+      });
+
+      test('the token is in memory after the restore at start', () async {
+        final end = DateTime.now().add(const Duration(days: 5));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(legacyRecord(end)),
+        });
+        iap.owned = [iap.purchase('GPA.1', PurchaseStatus.restored)];
+        await service.initialize();
+        await settle();
+        expect(service.purchaseToken, 'token-GPA.1');
+        expect(service.currentSubscription.isPremium, isTrue);
+        for (final json in writes) {
+          expect(json, isNot(contains('token-GPA.1')));
+          expect(json, isNot(contains('legacy-secret')));
+        }
+      });
+
+      test('offline start keeps the status and gives no token', () async {
+        final end = DateTime.now().add(const Duration(days: 5));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(
+            sub(endDate: end, nextBillingDate: end).toJson(),
+          ),
+        });
+        iap.available = false;
+        await service.initialize();
+        expect(service.currentSubscription.isPremium, isTrue);
+        expect(service.purchaseToken, isNull);
+
+        iap.available = true;
+        iap.restoreThrows = true;
+        await service.refreshSubscriptionStatus();
+        expect(service.currentSubscription.isPremium, isTrue);
+        expect(service.purchaseToken, isNull);
+      });
+
+      test('refresh asks Play again and picks up the token', () async {
+        final end = DateTime.now().add(const Duration(days: 5));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(
+            sub(endDate: end, nextBillingDate: end).toJson(),
+          ),
+        });
+        iap.available = false;
+        await service.initialize();
+        expect(service.purchaseToken, isNull);
+
+        iap.available = true;
+        iap.owned = [iap.purchase('GPA.1', PurchaseStatus.restored)];
+        await service.refreshSubscriptionStatus();
+        expect(service.purchaseToken, 'token-GPA.1');
+      });
+
+      test('a restart clears the token until the restore runs', () async {
+        await service.initialize();
+        iap.emit([iap.purchase('GPA.1', PurchaseStatus.purchased)]);
+        await settle();
+        expect(service.purchaseToken, 'token-GPA.1');
+        final saved = writes.last;
+
+        // New process: same stored record, new service, nothing in memory.
+        SharedPreferences.setMockInitialValues({'subscription_data': saved});
+        final secondIap = FakeIap()..available = false;
+        final restarted = SubscriptionService.forTesting(
+          secondIap,
+          write: (_) async {},
+        );
+        addTearDown(() async {
+          restarted.detach();
+          await secondIap.close();
+        });
+        await restarted.initialize();
+        expect(restarted.currentSubscription.isPremium, isTrue);
+        expect(restarted.purchaseToken, isNull);
+
+        secondIap.available = true;
+        secondIap.owned = [
+          secondIap.purchase('GPA.1', PurchaseStatus.restored),
+        ];
+        await restarted.refreshSubscriptionStatus();
+        expect(restarted.purchaseToken, 'token-GPA.1');
+      });
+    });
   });
+}
+
+class _RefreshingGateway extends FakeGateway {
+  @override
+  Future<void> refreshSubscriptionStatus() async {
+    refreshCount++;
+    purchaseToken = 'fresh-token';
+  }
 }
 
 class FakeIap implements InAppPurchase {
@@ -469,6 +696,11 @@ class FakeIap implements InAppPurchase {
   final List<PurchaseDetails> completed = [];
   void Function()? onListen;
   bool listened = false;
+  bool available = true;
+  bool restoreThrows = false;
+
+  /// What Play reports as owned; delivered on the stream by a restore.
+  List<PurchaseDetails> owned = [];
 
   PurchaseDetails purchase(String id, PurchaseStatus status) {
     return PurchaseDetails(
@@ -495,7 +727,7 @@ class FakeIap implements InAppPurchase {
   }
 
   @override
-  Future<bool> isAvailable() async => true;
+  Future<bool> isAvailable() async => available;
 
   @override
   Future<ProductDetailsResponse> queryProductDetails(
@@ -515,7 +747,10 @@ class FakeIap implements InAppPurchase {
   );
 
   @override
-  Future<void> restorePurchases({String? applicationUserName}) async {}
+  Future<void> restorePurchases({String? applicationUserName}) async {
+    if (restoreThrows) throw StateError('play unreachable');
+    if (owned.isNotEmpty) _controller.add(owned);
+  }
 
   @override
   Future<void> completePurchase(PurchaseDetails purchase) async {

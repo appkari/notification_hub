@@ -1,5 +1,8 @@
 enum SubscriptionStatus { free, active, expired, cancelled, pending }
 
+/// The persisted subscription record. It never holds the Google Play purchase
+/// token: the token lives in memory only (see `SubscriptionService`), and
+/// [fromJson] ignores a `purchaseToken` key left by older app versions.
 class SubscriptionModel {
   final String id;
   final String productId;
@@ -12,10 +15,6 @@ class SubscriptionModel {
   final bool isTrialPeriod;
   final int trialDaysRemaining;
 
-  /// Google Play purchase token, sent to the Worker so it can verify the
-  /// subscription with Google. Null until a purchase or restore is received.
-  final String? purchaseToken;
-
   const SubscriptionModel({
     required this.id,
     required this.productId,
@@ -27,7 +26,6 @@ class SubscriptionModel {
     required this.currency,
     this.isTrialPeriod = false,
     this.trialDaysRemaining = 0,
-    this.purchaseToken,
   });
 
   bool get isActive => status == SubscriptionStatus.active;
@@ -58,7 +56,6 @@ class SubscriptionModel {
     String? currency,
     bool? isTrialPeriod,
     int? trialDaysRemaining,
-    String? purchaseToken,
   }) {
     return SubscriptionModel(
       id: id ?? this.id,
@@ -71,7 +68,6 @@ class SubscriptionModel {
       currency: currency ?? this.currency,
       isTrialPeriod: isTrialPeriod ?? this.isTrialPeriod,
       trialDaysRemaining: trialDaysRemaining ?? this.trialDaysRemaining,
-      purchaseToken: purchaseToken ?? this.purchaseToken,
     );
   }
 
@@ -87,7 +83,6 @@ class SubscriptionModel {
       'currency': currency,
       'isTrialPeriod': isTrialPeriod,
       'trialDaysRemaining': trialDaysRemaining,
-      'purchaseToken': purchaseToken,
     };
   }
 
@@ -115,7 +110,6 @@ class SubscriptionModel {
       currency: json['currency'] as String? ?? 'INR',
       isTrialPeriod: json['isTrialPeriod'] as bool? ?? false,
       trialDaysRemaining: json['trialDaysRemaining'] as int? ?? 0,
-      purchaseToken: json['purchaseToken'] as String?,
     );
   }
 

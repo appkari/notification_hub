@@ -393,13 +393,14 @@ Acceptance: every capture-affecting switch takes effect without an app restart a
 Status: code shipped 1.4.0 onward (billing PR #35, readiness PR #79); gate currently OFF.
 
 - Product: Play subscription `notihub_monthly_premium` (`SubscriptionService.monthlySubscriptionId`, Worker var `PLAY_PRODUCT_ID`). `SUBSCRIPTION_SETUP.md` suggests base plan id `monthly-premium` and a price of 1 INR; the real Play Console product state is not verified and `SUBSCRIPTION_SETUP.md` was not rechecked line by line (its feature list is stale; see 12).
-- App side: `in_app_purchase` with Play Billing 9.1.0, `SubscriptionService` (singleton, purchase stream, restore), `SubscriptionProvider`, Premium screen (price from the store, status, a feature list that currently names AI rules). The record is kept in SharedPreferences (`subscription_data`) and includes the purchase token. Local expiry is an estimate; a restored order Play still reports gets a 3 day grace.
+- App side: `in_app_purchase` with Play Billing 9.1.0, `SubscriptionService` (singleton, purchase stream, restore), `SubscriptionProvider`, Premium screen (price from the store, status, a feature list that currently names AI rules). The record kept in SharedPreferences (`subscription_data`) holds status, product id, order id, dates and price, and never the purchase token. The token is held in memory only (`SubscriptionService.purchaseToken`) and comes back from Play Billing (restore) at app start and on resume. An older record that still has a `purchaseToken` is rewritten without it on first load (idempotent; a failed rewrite keeps the status and is retried next load). Local expiry is an estimate; a restored order Play still reports gets a 3 day grace.
+- Offline: when Play cannot be reached the stored status and expiry still drive the UI, but there is no token. When premium is required, an AI call then stops before sending and shows "Your subscription could not be verified. Try again online." (after one more restore attempt). With the switch off nothing changes: no token is sent and nothing prompts.
 - Switches (must be changed together):
   - App: `kAiRulesRequirePremium` in `lib/services/ai_rule_client.dart` is `false`. Also gates the suggestions section and the Rules screen AI box.
   - Worker: `REQUIRE_SUBSCRIPTION = "false"` in `worker/wrangler.toml`.
   - Tests lock both off: `test/release_switches_test.dart` and `worker/test/release_switch.test.js`.
 - While off: AI rules are free and rate-limited per IP (section 9), the app sends no purchase token, `/v1/models` is open and error details are returned.
-- When on: AI rules and suggestions need an active subscription; the app sends the purchase token; the Worker verifies it with the Play Developer API and rate-limits per token.
+- When on: AI rules and suggestions need an active subscription; the app sends the in-memory purchase token (read at request time, never from storage); the Worker verifies it with the Play Developer API and rate-limits per token.
 - Premium launch plan: see section 13.
 - Acceptance: with both switches on, a user without an active subscription sees the premium banner and gets 402 from the Worker; with an active subscription a rule is created; with both off, anyone can use the helper.
 
@@ -548,7 +549,7 @@ Notification titles, bodies and channel text are never sent by the app. Message 
 - P8. Exports are not encrypted; the user is responsible for where they share them.
 - P9. The in-app Privacy Policy text and README privacy line must match this section when behavior changes (PR #103 made them accurate).
 
-Known gap: a code comment in `subscription_service.dart` still says Android auto backup includes the stored purchase token and that backup is left on. Since PR #103 backup is off; the comment is stale.
+The Play purchase token is never stored on the device; it exists in memory while the app runs (see 6.22).
 
 ---
 
@@ -596,7 +597,6 @@ Known gap: a code comment in `subscription_service.dart` still says Android auto
 - Ongoing notifications cannot be removed by any app; snoozing them relies on Android and may be refused.
 - Some apps cannot be opened by `launchApp` even with the 3-step fallback (platform limit; `TODO.md` lists this as the top bug).
 - The blocked log covers rules only, not exclusions.
-- The purchase token is stored in plain SharedPreferences.
 - Stale or misleading documentation: `SUBSCRIPTION_SETUP.md` lists premium features that do not exist (cloud backup, custom themes, priority support, analytics); `CODEBASE_REVIEW.md` and `APP_EXCLUSION_AND_CODEBASE_REVIEW.md` are point-in-time reviews (Flutter 3.32 era) and several findings have been fixed since (for example PRs #12 to #31, #80, #108); `TODO.md` still lists shipped items as open (search, bulk select, snooze rules, widget, duplicate detection, lock mode, auto cleanup); the `AGENTS.md` test count is stale, and `README.md` still advertises "Dashmon Integration" while no Dashmon code exists in `lib/` (the Dashboard screen is the nearest feature).
 - `scripts/release.sh` pushes to `main` directly, which a protected branch workflow cannot use (#137).
 - Defects found in the 2026-12-20 review are listed in section 15 with their issues.
@@ -606,7 +606,7 @@ Known gap: a code comment in `subscription_service.dart` still says Android auto
 ### 13.1 Premium launch (in order)
 
 1. Promote the alpha release to production (manual promote workflow, staged rollout); wait for it to be live. Before that: the P0 capture fixes, the data-keeping upgrade rule and the Play policy items in section 15.
-   - Ship a build that always sends the stored purchase token (#134) and the restore and acknowledgement fixes (#135); wait until most installs have it.
+   - Ship a build that always sends the in-memory purchase token (#134) and the restore and acknowledgement fixes (#135); wait until most installs have it.
 2. Create the Play subscription product `notihub_monthly_premium` with a monthly base plan in the Play Console and grant the service account access to read subscriptions.
 3. Set the Worker secrets `OPENAI_API_KEY` and `GOOGLE_SERVICE_ACCOUNT_JSON` (already required for AI today) and confirm the `RATE` KV binding is on the deployed Worker (no binding means no limit).
 4. With the Worker guards in place (#132, #133), flip both switches in the same release: `kAiRulesRequirePremium = true` in the app and `REQUIRE_SUBSCRIPTION = "true"` in `worker/wrangler.toml`; update the two switch tests. Deploy the Worker and ship the app together.
@@ -615,7 +615,7 @@ Known gap: a code comment in `subscription_service.dart` still says Android auto
 Open questions
 - Price and free tier: `SUBSCRIPTION_SETUP.md` mentions 1 INR; is that the intended price, and what remains free (manual rules, blocked log, suggestions are gated by the same switch)?
 - Should rule suggestions stay behind premium? They currently share the AI switch.
-- Should the purchase token be moved out of SharedPreferences or verified server side at app start rather than estimating expiry locally?
+- The purchase token is no longer stored (memory only, re-read from Play). Should expiry be verified server side at app start rather than estimated locally?
 - Is Play Billing the only way to unlock, and is a restore path needed outside Play?
 - Does the `QUERY_ALL_PACKAGES` justification pass Play review?
 - Should the stale docs in section 12 be refreshed or removed?
