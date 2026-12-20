@@ -264,17 +264,27 @@ void main() {
     );
 
     test(
-      'leaves no stale tray-key or snooze entries, and keeps one row',
+      'moves the tray keys to the new row key and clears them on dismiss',
       () async {
-        final (p, d, _) = await real();
+        final (p, d, service) = await real();
         await p.debugIngest(post('1', 'k1'));
         await p.debugIngest(post('2', 'k2', sec: 5));
         expect(p.notifications, hasLength(1));
         expect(await d.getAllNotifications(), hasLength(1));
         final row = p.notifications.single;
-        // Dismissing the folded row still works through its new id.
+        // One entry, under the folded row's new key: the old key is gone and
+        // the earlier post's tray key waits there.
+        final folded = p.foldedTrayKeysForTest;
+        expect(folded.keys.single, startsWith('com.a|2#'));
+        expect(folded.keys.single, endsWith('#${row.rowId}'));
+        expect(folded.values.single, {'k1'});
+        // Dismissing the folded row still works through its new id, cancels
+        // both tray entries and leaves nothing behind.
         await p.removeNotification('2', packageName: 'com.a', rowId: row.rowId);
         expect(await d.getAllNotifications(), isEmpty);
+        expect(service.trayRemovals, unorderedEquals(['k2', 'k1']));
+        expect(p.foldedTrayKeysForTest, isEmpty);
+        expect(p.heldKeysForTest, isEmpty);
       },
       skip: sqliteSkip,
     );
@@ -286,6 +296,19 @@ void main() {
       await p.debugIngest(post('2', 'k2', sec: 5));
       expect(s.retainOnly(p.notifications), isFalse);
       expect(s.length, 1);
+    }, skip: sqliteSkip);
+  });
+
+  group('removeNotification without a row id', () {
+    test('takes the newest matching row', () async {
+      final (p, d, _) = await real();
+      await p.debugIngest(msg('A', key: 'kA'));
+      await p.debugIngest(msg('B', minute: 5, key: 'kB'));
+      expect(p.notifications, hasLength(2));
+      await p.removeNotification('7', packageName: 'com.a');
+      expect(await activeTitles(d), ['A']);
+      expect([for (final n in p.notifications) n.title], ['A']);
+      expect(p.notificationHistory.single.title, 'B');
     }, skip: sqliteSkip);
   });
 
