@@ -30,6 +30,7 @@ class NotiHubNotificationService : NotificationListenerService() {
         fun pendingQueue(context: Context): PendingEventQueue = synchronized(queueLock) {
             queue ?: PendingEventQueue(
                 java.io.File(context.applicationContext.filesDir, PendingEventQueue.FILE_NAME),
+                onDropped = { n -> Log.w("NotiHubService", "Pending queue is full: dropped $n queued events") },
             ).also { queue = it }
         }
 

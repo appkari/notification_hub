@@ -18,12 +18,20 @@ import java.util.concurrent.atomic.AtomicLong
  * listener callbacks never wait on the disk. Only a fixed set of fields is
  * stored, strings are capped, and events older than [maxAgeMs] are dropped.
  * Corrupt or torn lines are skipped. A failed read never rewrites the file.
+ *
+ * One line is kept per tray key while a post is still waiting: a newer post of
+ * the same key replaces the older one (a download or timer notification updates
+ * every second and must not push real notifications out of the queue). A post
+ * that comes after a removal of its key is a new notification and is kept as
+ * well. When the cap is hit anyway, superseded posts go first, then removals,
+ * and distinct posts last; [onDropped] gets the number of lines lost that way.
  */
 class PendingEventQueue(
     private val file: File,
     private val maxEvents: Int = DEFAULT_MAX_EVENTS,
     private val trimTo: Int = DEFAULT_TRIM_TO,
     private val maxAgeMs: Long = DEFAULT_MAX_AGE_MS,
+    private val onDropped: (Int) -> Unit = {},
 ) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "notihub-pending-queue").apply { isDaemon = true }
@@ -37,6 +45,10 @@ class PendingEventQueue(
     // Only touched on the executor thread. -1 means not counted yet.
     private var lineCount = -1
     private var nextSeq = -1L
+
+    // Tray key -> the last line queued for it. Only touched on the executor thread.
+    private class Last(val seq: Long, val post: Boolean)
+    private val lastByKey = HashMap<String, Last>()
 
     // Highest seq already handed out by [drain] in this process.
     private var deliveredSeq = 0L
@@ -115,6 +127,7 @@ class PendingEventQueue(
                 if (file.exists()) file.delete()
                 lineCount = 0
                 deliveredSeq = 0
+                lastByKey.clear()
             }
         } catch (e: Exception) {
         }
@@ -138,17 +151,22 @@ class PendingEventQueue(
             json.put("fromQueue", true)
             json.put("seq", nextSeq)
             val line = json.toString()
+            val key = event["key"] as? String
+            val isPost = method == POST_METHOD
+            val replaced = if (isPost && key != null) lastByKey[key]?.takeIf { it.post } else null
             file.parentFile?.mkdirs()
-            if (lineCount >= maxEvents) {
+            if (replaced != null) {
+                // The older post of this key never reached Dart: the new one replaces it.
+                writeLines(readLines().filter { seqOf(it) != replaced.seq } + line)
+            } else if (lineCount >= maxEvents) {
                 // Trim in one go, so the file is not rewritten on every append.
-                val lines = readLines()
-                val fresh = lines.filter { !isStale(it, queuedAtMs) }
-                writeLines(fresh.takeLast(trimTo - 1) + line)
+                writeLines(trim(readLines(), queuedAtMs) + line)
             } else {
                 // A torn last line must not swallow this record.
                 val prefix = if (endsWithoutNewline()) "\n" else ""
                 file.appendText(prefix + line + "\n")
                 lineCount += 1
+                if (key != null) lastByKey[key] = Last(nextSeq, isPost)
             }
             nextSeq += 1
         } catch (e: Exception) {
@@ -160,6 +178,7 @@ class PendingEventQueue(
         if (lineCount >= 0 && nextSeq >= 0) return
         val lines = readLines()
         lineCount = lines.size
+        rebuildIndex(lines)
         var max = 0L
         for (l in lines) {
             try { max = maxOf(max, JSONObject(l).optLong("seq", 0)) } catch (e: Exception) { }
@@ -194,6 +213,54 @@ class PendingEventQueue(
         }
     }
 
+    private fun seqOf(line: String): Long? = try {
+        JSONObject(line).takeIf { it.has("seq") }?.getLong("seq")
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun rebuildIndex(lines: List<String>) {
+        lastByKey.clear()
+        for (l in lines) {
+            try {
+                val j = JSONObject(l)
+                val key = j.optString("key", "").takeIf { j.has("key") && !j.isNull("key") && it.isNotEmpty() } ?: continue
+                lastByKey[key] = Last(j.optLong("seq", 0), j.optString(METHOD_KEY) == POST_METHOD)
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Makes room for one more line: drops stale and corrupt lines, then, when
+     * still over [trimTo] - 1, superseded posts, removals and distinct posts in
+     * that order, oldest first.
+     */
+    private fun trim(lines: List<String>, now: Long): List<String> {
+        val fresh = lines.filter { !isStale(it, now) }
+        val room = trimTo - 1
+        if (fresh.size <= room) return fresh
+        // Class 0: a post with a later post of the same key and no removal between.
+        // Class 1: a removal. Class 2: any other post.
+        val classes = IntArray(fresh.size)
+        val laterPost = HashSet<String>()
+        for (i in fresh.indices.reversed()) {
+            val j = try { JSONObject(fresh[i]) } catch (e: Exception) { null } ?: continue
+            val key = if (j.has("key") && !j.isNull("key")) j.optString("key") else null
+            val post = j.optString(METHOD_KEY) == POST_METHOD
+            classes[i] = when {
+                !post -> 1
+                key != null && key in laterPost -> 0
+                else -> 2
+            }
+            if (key != null) { if (post) laterPost.add(key) else laterPost.remove(key) }
+        }
+        val drop = fresh.indices.sortedWith(compareBy({ classes[it] }, { it }))
+            .take(fresh.size - room).toSet()
+        onDropped(drop.size)
+        return fresh.filterIndexed { i, _ -> i !in drop }
+    }
+
     private fun isStale(line: String, now: Long): Boolean = try {
         now - JSONObject(line).optLong("timestamp", now) > maxAgeMs
     } catch (e: Exception) {
@@ -217,6 +284,7 @@ class PendingEventQueue(
         if (lines.isEmpty()) {
             if (file.exists()) file.delete()
             lineCount = 0
+            lastByKey.clear()
             return
         }
         val text = lines.joinToString("\n") + "\n"
@@ -227,9 +295,11 @@ class PendingEventQueue(
             tmp.delete()
         }
         lineCount = lines.size
+        rebuildIndex(lines)
     }
 
     companion object {
+        const val POST_METHOD = "onNotificationReceived"
         const val DEFAULT_MAX_EVENTS = 500
         const val DEFAULT_TRIM_TO = 400
         const val DEFAULT_MAX_AGE_MS = 24L * 60 * 60 * 1000
