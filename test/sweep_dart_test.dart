@@ -142,7 +142,8 @@ void main() {
           ),
         );
         expect(p.notifications, isEmpty);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        // The log is written in the background; wait for that write.
+        await p.debugFlushEvents();
         expect((await log.load()).map((e) => e.id), ['7']);
       },
     );
