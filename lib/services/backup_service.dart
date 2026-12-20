@@ -143,23 +143,16 @@ class FilePickerImportDelegate implements ImportDelegate {
 
   @override
   Future<PickedBackupFile?> pickFile() async {
-    final result = await FilePicker.pickFiles(
-      type: FileType.any,
-      withReadStream: true,
-    );
+    final file = await FilePicker.pickFile(type: FileType.any);
     try {
-      final file = result?.files.single;
       if (file == null) return null;
-      final stream = file.readStream;
-      if (stream == null) {
-        throw const BackupFormatException('Could not read the chosen file');
-      }
-      if (file.size > BackupService.maxFileBytes) {
+      final size = await file.length();
+      if (size != null && size > BackupService.maxFileBytes) {
         throw const BackupFormatException(tooLargeMessage);
       }
       return PickedBackupFile(
         file.name,
-        await BackupService.readCapped(stream),
+        await BackupService.readCapped(file.readAsByteStream()),
       );
     } finally {
       // The picker copies the file to the app cache; it holds OTPs, so remove it.
