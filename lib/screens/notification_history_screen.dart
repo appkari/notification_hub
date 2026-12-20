@@ -6,7 +6,9 @@ import 'package:provider/provider.dart' show Consumer;
 import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../theme/app_theme.dart';
-import '../utils/notification_search.dart' show notificationMatches;
+import '../utils/notification_search.dart'
+    show bodyMaskedWith, notificationMatches;
+import '../widgets/privacy/privacy_lock_gate.dart' show PrivacyScope;
 import '../widgets/home/notification_item_widget.dart';
 
 class NotificationHistoryScreen extends StatefulWidget {
@@ -75,7 +77,17 @@ class _NotificationHistoryScreenState extends State<NotificationHistoryScreen> {
             );
           }
           final history =
-              allHistory.where((n) => notificationMatches(n, _query)).toList();
+              allHistory
+                  .where(
+                    (n) => notificationMatches(
+                      n,
+                      _query,
+                      bodyMasked: bodyMaskedWith(
+                        PrivacyScope.maybeOf(context)?.isMasked,
+                      ),
+                    ),
+                  )
+                  .toList();
           // Group by package to avoid merging separate apps with the same label.
           final Map<String, List<AppNotification>> grouped = {};
           for (final n in history) {

@@ -1,8 +1,26 @@
 import '../models/notification_model.dart' show AppNotification;
+import 'message_masking.dart' show revealKeyFor;
+
+/// Tells whether the body of a notification is hidden right now. The search
+/// must not look into a hidden body: matching it would let anyone who holds
+/// the phone probe the hidden text one query at a time.
+typedef BodyMasked = bool Function(AppNotification n);
+
+/// A [BodyMasked] for a privacy controller's `isMasked`, using the same key
+/// the list rows use to hide and reveal a body. Null means nothing is hidden.
+BodyMasked? bodyMaskedWith(bool Function(String key)? isMasked) =>
+    isMasked == null
+        ? null
+        : (n) => isMasked(revealKeyFor(n.packageName, n.id, n.body));
 
 /// True when every word of [query] appears in the notification's title, body,
 /// app name or channel name, ignoring case. An empty query matches everything.
-bool notificationMatches(AppNotification n, String query) {
+/// The body is left out when [bodyMasked] says it is hidden.
+bool notificationMatches(
+  AppNotification n,
+  String query, {
+  BodyMasked? bodyMasked,
+}) {
   final terms =
       query
           .toLowerCase()
@@ -13,7 +31,7 @@ bool notificationMatches(AppNotification n, String query) {
   final haystack =
       [
         n.title,
-        n.body,
+        if (bodyMasked == null || !bodyMasked(n)) n.body,
         n.appName,
         n.channelName ?? '',
         n.channelId ?? '',
@@ -26,12 +44,16 @@ bool notificationMatches(AppNotification n, String query) {
 /// An empty (or blank) query returns [groups] unchanged.
 Map<String, List<AppNotification>> filterGroupedNotifications(
   Map<String, List<AppNotification>> groups,
-  String query,
-) {
+  String query, {
+  BodyMasked? bodyMasked,
+}) {
   if (query.trim().isEmpty) return groups;
   final result = <String, List<AppNotification>>{};
   groups.forEach((package, items) {
-    final matches = items.where((n) => notificationMatches(n, query)).toList();
+    final matches =
+        items
+            .where((n) => notificationMatches(n, query, bodyMasked: bodyMasked))
+            .toList();
     if (matches.isNotEmpty) result[package] = matches;
   });
   return result;
