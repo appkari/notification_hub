@@ -76,6 +76,18 @@ jobs:
       - name: Get Flutter dependencies
         run: flutter pub get
 
+      # android/gradlew and the wrapper jar are not tracked (android/.gitignore;
+      # Flutter injects them during flutter build), so use the Gradle that
+      # setup-gradle installs. The version must match
+      # android/gradle/wrapper/gradle-wrapper.properties (checked below).
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Check Gradle version matches the wrapper
+        run: grep -q 'gradle-9.5.0-' android/gradle/wrapper/gradle-wrapper.properties
+
       - name: Run Kotlin unit tests
         working-directory: android
-        run: ./gradlew testDevelopmentDebugUnitTest
+        run: gradle testDevelopmentDebugUnitTest
