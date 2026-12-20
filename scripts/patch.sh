@@ -20,7 +20,7 @@ if [ -z "$FLAVOR" ]; then
   echo "  1) development  — dev app ID"
   echo "  2) production   — production app ID"
   echo ""
-  read -p "Enter flavor (development/production): " FLAVOR
+  read -r -p "Enter flavor (development/production): " FLAVOR
 fi
 
 if [[ "$FLAVOR" != "development" && "$FLAVOR" != "production" ]]; then
@@ -39,7 +39,7 @@ echo "Choose action:"
 echo "  1) patch  — quick Dart-only update (incremental)"
 echo "  2) release — new baseline (native changes, Flutter upgrade, etc.)"
 echo ""
-read -p "Action (patch/release): " ACTION
+read -r -p "Action (patch/release): " ACTION
 
 if [[ "$ACTION" != "patch" && "$ACTION" != "release" ]]; then
   echo -e "${RED}❌ Invalid action. Use 'patch' or 'release'${NC}"
@@ -47,7 +47,7 @@ if [[ "$ACTION" != "patch" && "$ACTION" != "release" ]]; then
 fi
 
 echo ""
-read -p "Proceed with shorebird $ACTION? (Y/n) " -n 1 -r
+read -r -p "Proceed with shorebird $ACTION? (Y/n) " -n 1
 echo
 if [[ $REPLY =~ ^[Nn]$ ]]; then
   echo -e "${RED}❌ Cancelled${NC}"

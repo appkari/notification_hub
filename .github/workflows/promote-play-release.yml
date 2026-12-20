@@ -70,6 +70,12 @@ jobs:
 
           # A tag run promotes the build number of the tagged commit.
           if [ "$EVENT_NAME" = "push" ]; then
+            TAG_VERSION="${GITHUB_REF_NAME#prod@}"
+            PUBSPEC_VERSION="$(sed -n 's/^version: *\([^+[:space:]]*\).*/\1/p' pubspec.yaml | head -1)"
+            if [ "$TAG_VERSION" != "$PUBSPEC_VERSION" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME says version $TAG_VERSION but pubspec.yaml at this commit has $PUBSPEC_VERSION. Nothing promoted. Fix the version or tag the right commit."
+              exit 1
+            fi
             VERSION_CODE="$(sed -n 's/^version: .*+\([0-9][0-9]*\).*/\1/p' pubspec.yaml | head -1)"
             [ -n "$VERSION_CODE" ] || { echo "No build number in pubspec.yaml"; exit 1; }
           fi

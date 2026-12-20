@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Inert while android:allowBackup="false" in AndroidManifest.xml.
+  If allowBackup is ever turned on, the rules below must be reviewed: the notification
+  database (app_flutter/app_db.sqlite in the root domain, from getApplicationDocumentsDirectory)
+  is excluded here, but SharedPreferences settings and rules would be backed up.
+-->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="root" path="app_flutter/app_db.sqlite" />
+        <exclude domain="root" path="app_flutter/app_db.sqlite-wal" />
+        <exclude domain="root" path="app_flutter/app_db.sqlite-shm" />
+        <exclude domain="root" path="app_flutter/app_db.sqlite-journal" />
         <exclude domain="file" path="notihub_pending_events.jsonl" />
         <exclude domain="file" path="notihub_pending_events.jsonl.tmp" />
         <exclude domain="file" path="notihub_blocked_log.json" />
@@ -8,6 +18,10 @@
         <exclude domain="sharedpref" path="notihub_widget.xml" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="root" path="app_flutter/app_db.sqlite" />
+        <exclude domain="root" path="app_flutter/app_db.sqlite-wal" />
+        <exclude domain="root" path="app_flutter/app_db.sqlite-shm" />
+        <exclude domain="root" path="app_flutter/app_db.sqlite-journal" />
         <exclude domain="file" path="notihub_pending_events.jsonl" />
         <exclude domain="file" path="notihub_pending_events.jsonl.tmp" />
         <exclude domain="file" path="notihub_blocked_log.json" />
