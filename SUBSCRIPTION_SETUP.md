@@ -1,127 +1,82 @@
-# Google Play Subscription Setup Guide
+# Premium Subscription Setup
 
-This guide will help you set up the monthly ₹1 subscription feature using Google Play Console.
+The app has one premium feature: the AI rule helper (and the rule suggestions
+that share its switch). Everything else is free. See `docs/PRD.md` section 6.22
+for the behavior as built.
 
-## Prerequisites
+## Current state: premium is OFF
 
-1. Google Play Console account
-2. App uploaded to Google Play Console (at least as internal testing)
-3. Google Play Developer account with payment profile set up
+While the app is in testing, premium is switched off in two places:
 
-## Step 1: Create Subscription Product in Google Play Console
+- App: `kAiRulesRequirePremium = false` in `lib/services/ai_rule_client.dart`.
+  The Premium entry is hidden in Settings, AI rules are free and the app sends
+  no purchase token.
+- Worker: `REQUIRE_SUBSCRIPTION = "false"` in `worker/wrangler.toml`. The Worker
+  does not check Play, limits use per IP address, `/v1/models` is open and error
+  details are returned.
 
-1. Go to [Google Play Console](https://play.google.com/console)
-2. Select your app
-3. Navigate to **Monetize** > **Products** > **Subscriptions**
-4. Click **Create subscription**
-5. Fill in the details:
-   - **Product ID**: `notihub_monthly_premium` (must match the ID in the code)
-   - **Name**: Premium Monthly Subscription
-   - **Description**: Unlock all premium features for advanced notification management
-   - **Billing period**: 1 Month
-   - **Price**: ₹1.00 (Indian Rupee)
-   - **Free trial**: Optional (you can set 7 days free trial)
-   - **Grace period**: 3 days (recommended)
+The two switches must always change together, never one. If only one is flipped,
+the app and the Worker disagree (for example the app sends no token and the
+Worker answers 402).
 
-## Step 2: Configure Base Plans
+The Play product `notihub_monthly_premium` cannot be created until the app is in
+production on Google Play, so purchases cannot be tested end to end yet.
 
-1. In the subscription product, create a base plan:
-   - **Base plan ID**: `monthly-premium`
-   - **Billing period**: 1 Month
-   - **Price**: ₹1.00
-   - **Renewal type**: Auto-renewing
-
-## Step 3: App Configuration
-
-The app is already configured with the necessary code. Key files:
-
-- `lib/models/subscription_model.dart` - Subscription data model
-- `lib/services/subscription_service.dart` - Google Play billing integration
-- `lib/providers/subscription_provider.dart` - State management
-- `lib/screens/subscription_screen.dart` - Subscription UI
-- `pubspec.yaml` - Dependencies added
-
-## Step 4: Testing
-
-### Internal Testing
-1. Upload your app to Google Play Console as internal testing
-2. Add test accounts in **Setup** > **License testing**
-3. Install the app from Play Store (internal testing track)
-4. Test the subscription flow
-
-### Test Cards
-Google Play provides test payment methods for testing subscriptions without actual charges.
-
-## Step 5: Features Included
-
-### Premium Features Available:
-- ✅ Advanced notification management
-- ✅ Detailed analytics
-- ✅ Cloud backup
-- ✅ Custom themes
-- ✅ Priority filtering
-- ✅ Priority support
-
-### UI Components:
-- Premium badge on notification cards
-- Subscription screen with feature list
-- Settings integration
-- Premium banner widget
-
-## Step 6: Revenue and Analytics
-
-1. Monitor subscription metrics in Google Play Console
-2. Track conversion rates and churn
-3. Use Google Play Billing Library for real-time subscription status
-
-## Important Notes
-
-1. **Product ID**: The product ID `notihub_monthly_premium` in the code must exactly match the one in Google Play Console
-2. **Testing**: Always test with internal testing before releasing
-3. **Pricing**: ₹1 is the minimum price for subscriptions in India
-4. **Compliance**: Ensure your app complies with Google Play policies for subscriptions
-5. **Cancellation**: Users can cancel subscriptions through Google Play Store
-
-## Code Structure
+## What exists in the code
 
 ```
 lib/
-├── models/
-│   └── subscription_model.dart          # Subscription data model
-├── services/
-│   └── subscription_service.dart        # Google Play billing
-├── providers/
-│   └── subscription_provider.dart       # State management
-├── screens/
-│   └── subscription_screen.dart         # Subscription UI
-└── widgets/
-    └── premium_banner.dart              # Promotional banner
+├── models/subscription_model.dart       # Subscription record
+├── services/subscription_service.dart   # Play Billing (in_app_purchase), restore, local expiry estimate
+├── providers/subscription_provider.dart # State management
+├── screens/subscription_screen.dart     # Premium screen (price from the store, status, AI rules)
+└── widgets/premium_banner.dart          # Banner shown to non-premium users when the switch is on
+worker/                                  # Cloudflare Worker: AI rule helper, Play verification, daily limit
 ```
+
+- Product ID: `notihub_monthly_premium` (`SubscriptionService.monthlySubscriptionId`
+  and the Worker variable `PLAY_PRODUCT_ID`). It must match the Play Console.
+- The price shown to the user comes from the store, not from the code.
+- The subscription record, including the purchase token, is kept in
+  SharedPreferences (`subscription_data`). Android cloud backup is off.
+
+## Launch steps (in order)
+
+1. Promote the alpha release to production and wait for it to be live
+   (`Promote Play release` workflow, target `production`, preferably as a draft
+   or a small staged rollout).
+2. In the Play Console, go to **Monetize** > **Products** > **Subscriptions** and
+   create the subscription:
+   - **Product ID**: `notihub_monthly_premium`
+   - **Base plan**: monthly, auto-renewing (for example base plan ID
+     `monthly-premium`)
+   - **Price**: to be decided (see the open questions in `docs/PRD.md` 13.1)
+   - Optional: free trial and a grace period
+3. Give the Google service account that the Worker uses read access to
+   subscriptions (Play Console > Users and permissions).
+4. Check that the Worker has the secrets `OPENAI_API_KEY` and
+   `GOOGLE_SERVICE_ACCOUNT_JSON`, and that the `RATE` KV binding is present on
+   the deployed Worker. Without `RATE` there is no daily limit. The binding is in
+   `worker/wrangler.toml` now.
+5. Flip both switches in the same release: `kAiRulesRequirePremium = true` in the
+   app and `REQUIRE_SUBSCRIPTION = "true"` in `worker/wrangler.toml`. Update the
+   two tests that check the switches. Deploy the Worker and ship the app together.
+6. Test the purchase flow with a license tester account before announcing
+   (**Setup** > **License testing** in the Play Console; install the app from a
+   Play testing track).
 
 ## Troubleshooting
 
-### Common Issues:
-1. **Product not found**: Ensure product ID matches exactly
-2. **Billing not available**: Check if Google Play Services is installed
-3. **Purchase failed**: Verify app is signed and uploaded to Play Console
-4. **Test purchases**: Use test accounts and ensure app is from Play Store
+- **Product not found**: the product ID differs from the Play Console, or the
+  product does not exist yet, or the app is not installed from a Play track.
+- **Billing not available**: Google Play Services is missing or outdated.
+- **Purchase failed**: the app must be signed and uploaded to Play; use a test
+  account.
+- **402 `subscription_required` from the Worker**: the Worker switch is on and
+  the app did not send a valid token. Check that both switches match.
+- **No daily limit**: the `RATE` KV binding is missing on the deployed Worker.
 
-### Debug Steps:
-1. Check device logs for billing errors
-2. Verify product ID in Google Play Console
-3. Ensure app signature matches Play Console
-4. Test with different Google accounts
+## References
 
-## Next Steps
-
-1. Upload app to Google Play Console
-2. Create subscription product with ID `notihub_monthly_premium`
-3. Test with internal testing
-4. Release to production
-5. Monitor subscription metrics
-
-## Support
-
-For Google Play billing issues, refer to:
-- [Google Play Billing Documentation](https://developer.android.com/google/play/billing)
-- [In-App Purchase Flutter Plugin](https://pub.dev/packages/in_app_purchase) 
+- [Google Play Billing](https://developer.android.com/google/play/billing)
+- [in_app_purchase plugin](https://pub.dev/packages/in_app_purchase)

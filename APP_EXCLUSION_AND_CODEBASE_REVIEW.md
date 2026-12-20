@@ -1,3 +1,5 @@
+> **Historical document.** Written before 1.4.x; many findings below have been fixed since. See [docs/PRD.md](docs/PRD.md) for the current state.
+
 # App Exclusion and Codebase Review
 
 ## Executive Summary

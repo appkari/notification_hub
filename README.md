@@ -14,7 +14,6 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 - **One-tap Code Copy**: A "Copy code" chip appears on notifications that carry a one-time code (OTP, login, password and similar)
 - **Channel Controls**: Long press a notification to stop saving its channel or open the system channel settings. Settings lists every channel, and excluded apps have a Remove button; apps that are no longer installed are dropped from that list
 - **Single Status Notification**: One persistent notification shows icons of the latest apps and how many notifications are saved
-- **Dashmon Integration**: View notification statistics and patterns with Dashmon integration
 - **AI Rules (free while the app is in testing, premium later)**: Type a sentence and the Rules screen turns it into a notification rule that you confirm before it is saved. `worker/` holds the Cloudflare Worker that does this for premium subscribers
 - **Privacy Focused**: Notifications stay on your device. Nothing leaves it unless you export or back up, share a notification, or use the AI rule helper (it sends the sentence you type, your app names and, once premium is on, your Play subscription token to the Worker and on to OpenAI, never notification text). Android cloud backup is off
 
@@ -50,7 +49,7 @@ For what the app does as built at 1.4.9 (requirements, data model, backend, priv
 2. **Viewing Notifications**: All notifications are grouped by app in the main screen
 3. **Excluding Apps**: Long press on an app name to exclude it from notification capture
 4. **Managing Excluded Apps**: Go to settings to view and restore excluded apps
-5. **Dashmon Integration**: View notification metrics and patterns through the Dashmon feature
+5. **Dashboard**: Open Settings > Dashboard to see notifications per app, per day and by hour
 
 ### How to Exclude an App
 
