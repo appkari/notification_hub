@@ -59,9 +59,21 @@ class PrefsLegacyDeadlineSource implements LegacyDeadlineSource {
   @override
   Future<LegacyDeadlines> read() async {
     final prefs = await SharedPreferences.getInstance();
+    // A key holding something that is not a string (it can only come from a
+    // damaged file) is unreadable data like bad JSON: its deadlines are
+    // dropped, the upgrade goes on. Failing to open the preferences at all
+    // still stops the upgrade, which is retried at the next start.
+    String? text(String key) {
+      try {
+        return prefs.getString(key);
+      } catch (_) {
+        return null;
+      }
+    }
+
     return LegacyDeadlines(
-      snoozed: _map(prefs.getString(legacySnoozedKey)),
-      held: _map(prefs.getString(legacyHeldKey)),
+      snoozed: _map(text(legacySnoozedKey)),
+      held: _map(text(legacyHeldKey)),
     );
   }
 
