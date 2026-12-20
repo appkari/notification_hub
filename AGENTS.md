@@ -146,6 +146,10 @@ The script bumps `pubspec.yaml` version, commits, creates a tag (`prod@X.Y.Z` or
 
 See [TODO.md](TODO.md) for the feature roadmap, bug tracker, and tech debt backlog.
 
+## Product Requirements
+
+See [docs/PRD.md](docs/PRD.md) for the product as built at 1.4.9 (features, data model, Worker contract, privacy, known limitations).
+
 ## Review guidelines
 
 - Use `.agents/skills/pr-review/SKILL.md` for pull request reviews, together with
