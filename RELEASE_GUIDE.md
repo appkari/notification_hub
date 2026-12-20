@@ -81,6 +81,21 @@ Builds are defined in `codemagic.yaml`. In Codemagic, open the app, Settings, an
 
 4. **Toolchain upgrades:** change `.fvmrc`, the Gradle wrapper, the Android Gradle Plugin and the NDK in one PR. Change `flutter_pin` in `codemagic.yaml` together with `.fvmrc`. The release build needs JDK 21 (`java: 21` in `codemagic.yaml`). Play also requires an up-to-date Play Billing library (currently 9.1.0 through `in_app_purchase_android`).
 
+### CI checks and Worker deploy (GitHub Actions)
+
+**Checks** (`.github/workflows/android-test.yml`, on push and pull request to `main`, `dev`, `develop` and `improve`):
+- `test`: `flutter analyze`, format check and `flutter test`.
+- `worker-test`: `npm test` in `worker/`.
+- `kotlin-test`: JDK 21 (Temurin) and Flutter 3.50.3 (same pin as `.fvmrc`), `flutter pub get`, then `cd android && ./gradlew testDevelopmentDebugUnitTest`. It runs the JVM unit tests in `android/app/src/test/` (for example `PendingEventQueueTest`). Locally, run the same command from `android/` (needs the Android SDK).
+
+**Worker deploy** (`.github/workflows/worker-deploy.yml`): the Cloudflare Worker in `worker/` is deployed from CI so that `worker/wrangler.toml` (including `REQUIRE_SUBSCRIPTION`) cannot drift from production.
+- A push to `main` that touches `worker/**` runs `npm test` and then `npx wrangler deploy` (working directory `worker/`). The Worker has no npm dependencies and no lockfile, so there is no `npm ci` step.
+- It can also be started by hand: Actions, "Deploy Worker", Run workflow. A manual run always runs the tests, but the deploy job only runs when the workflow was started on `main`; started on any other branch it tests only, so a feature branch cannot reach production by accident.
+- Runs are serialized (concurrency group `worker-deploy`, never cancelled midway) and the token is only exposed to the deploy step. The step fails with a clear message if the secret is empty.
+- Releases reach `main` by merging from `dev`, so a Worker change goes live when it is merged to `main`, not when it lands on `dev`.
+- **One-time setup, by the repository owner:** create the repository secret `CLOUDFLARE_API_TOKEN` (Settings, Secrets and variables, Actions, New repository secret). Create the token in the Cloudflare dashboard (My Profile, API Tokens) from the "Edit Cloudflare Workers" template, limited to the account that hosts `notihub-rules`. `wrangler.toml` has no `account_id`: with a single-account token wrangler picks the account itself; otherwise add `account_id` to `wrangler.toml`. Worker secrets (`OPENAI_API_KEY` and so on) are not touched by a deploy and stay as set in Cloudflare.
+- Manual deploy from a laptop still works: `cd worker && npx wrangler deploy`.
+
 ---
 
 ## 2. Code Push (Shorebird) — Instant Updates
