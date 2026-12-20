@@ -36,7 +36,6 @@ questions.
 - [ ] **Kotlin tests in CI** - `PendingEventQueueTest.kt` is not run by GitHub Actions or Codemagic (add `gradlew test`)
 - [ ] **More tests** - capture, launch and filtering flows; the listener service, `MainActivity` channel methods and the widget provider are not covered
 - [ ] **Surface `sendTestNotification` failures** to the user
-- [ ] **Purchase token storage** - it is kept in plain SharedPreferences; consider other storage or server-side checks at app start
 - [ ] **Release script** - `scripts/release.sh` pushes to `main` directly, which a protected branch cannot accept
 - [ ] **Keep the target SDK current** with Play requirements
 - [ ] **On-device test checklist** - write one and record the results
