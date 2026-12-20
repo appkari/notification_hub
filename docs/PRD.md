@@ -134,7 +134,7 @@ Behavior
 - Posts for the same tray key are debounced for 300 ms so fast progress updates do not flood Dart (issue #8).
 - Title falls back through title, big title, conversation title and ticker; text falls back through text, big text, text lines, last message, sub text, summary text and ticker.
 - Each event carries package, app name, id (a tag becomes part of the id), tray key, timestamps, channel id and name, an icon, and whether the notification has a content intent.
-- With "Remove Notifications from Shade" on (default true, setting `removeSystemTrayNotification`), the app removes a notification from the shade after it stored it (Dart asks Android to remove that key). Notifications a rule ignores and excluded notifications are never removed.
+- With "Remove Notifications from Shade" on (default true, setting `removeSystemTrayNotification`), the app removes a notification from the shade after it stored it (Dart asks Android to remove that key). Notifications a rule ignores, excluded notifications and ongoing ones Android does not let us remove are never removed. A notification that arrives while the app is not running waits in the shade until the app starts and drains the queue.
 - Removal sync: with "Remove from app if source app removes notification" on (`removeIfSourceAppRemoves`, default off), when the source app removes a notification the matching active row is dismissed into history. Updates and removals match by package, id and tray key only (section 7.4).
 - If the Flutter engine is not running, events are appended to a durable on-disk queue (6.1.1) and replayed on next start.
 - Capture can be switched off by the user (`captureUserPaused`); the app then never starts listening on its own until it is switched on again.

@@ -660,6 +660,10 @@ class NotificationService {
 
   // Send the remove system tray notification setting to the native side
   Future<void> updateRemoveSystemTraySetting(bool remove) async {
+    // Set before the call: turning the setting on makes the native side queue
+    // the shade at once, and those events must already see the new value.
+    final previous = _removeSystemTrayNotification;
+    _removeSystemTrayNotification = remove;
     try {
       await _notificationChannel.invokeMethod('updateRemoveSystemTraySetting', {
         'remove': remove,
@@ -670,10 +674,10 @@ class NotificationService {
       // Sweeping the tray is decided natively: only a change from off to on does
       // it, and it saves each notification in the app first. Sending the same
       // value again (every app start) never touches the tray.
-      _removeSystemTrayNotification = remove;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('removeSystemTrayNotification', remove);
     } on PlatformException catch (e) {
+      _removeSystemTrayNotification = previous;
       debugPrint(
         'Failed to send removeSystemTrayNotification setting: ${e.message}',
       );
