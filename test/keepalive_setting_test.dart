@@ -29,7 +29,7 @@ void main() {
         .setMockMethodCallHandler(channel, null),
   );
 
-  test('the keepalive is off by default', () async {
+  test('turning it off stores false and tells the native side', () async {
     SharedPreferences.setMockInitialValues({});
     await NotificationService().updateKeepaliveSetting(false);
     expect(NotificationService().keepaliveEnabled, isFalse);
@@ -40,6 +40,41 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  Future<void> startUp() async {
+    try {
+      await NotificationService().initialize();
+    } catch (_) {
+      // Local notification plugins are not available in unit tests; the
+      // keepalive push happens before that step.
+    }
+  }
+
+  Map<dynamic, dynamic> lastKeepalivePush() =>
+      calls.lastWhere((c) => c.method == 'updateKeepaliveSetting').arguments
+          as Map;
+
+  test('on start the keepalive is off when nothing is stored', () async {
+    final service = NotificationService();
+    await service.updateKeepaliveSetting(true);
+    calls.clear();
+    SharedPreferences.setMockInitialValues({});
+    await startUp();
+    expect(service.keepaliveEnabled, isFalse);
+    expect(lastKeepalivePush()['enabled'], isFalse);
+  });
+
+  test('on start the stored keepalive choice is pushed to native', () async {
+    final service = NotificationService();
+    await service.updateKeepaliveSetting(false);
+    calls.clear();
+    SharedPreferences.setMockInitialValues({
+      NotificationService.keepaliveKey: true,
+    });
+    await startUp();
+    expect(service.keepaliveEnabled, isTrue);
+    expect(lastKeepalivePush()['enabled'], isTrue);
   });
 
   test('turning it on and off reaches the native side and is stored', () async {
