@@ -54,9 +54,10 @@ class PostDebouncer<T>(private val maxKnownKeys: Int = DEFAULT_MAX_KNOWN_KEYS) {
     private fun remember(key: String) {
         known.add(key)
         while (known.size > maxKnownKeys) {
+            // Only the "already sent" mark is forgotten. An update still held for
+            // that key stays: its timer is running and must still deliver it.
             val eldest = known.iterator().next()
             known.remove(eldest)
-            held.remove(eldest)
         }
     }
 
