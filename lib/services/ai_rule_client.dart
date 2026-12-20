@@ -8,8 +8,8 @@ const String kRulesApiUrl =
     'https://notihub-rules.sudhansh-42c.workers.dev/v1/rules';
 
 /// While true the app asks only premium subscribers. Keep it in step with
-/// REQUIRE_SUBSCRIPTION on the Worker: both are off while testing and both must
-/// be turned on before production.
+/// REQUIRE_SUBSCRIPTION on the Worker: both off while the app is in testing
+/// (AI rules are free), both on when premium launches.
 const bool kAiRulesRequirePremium = false;
 
 class AiRuleException implements Exception {

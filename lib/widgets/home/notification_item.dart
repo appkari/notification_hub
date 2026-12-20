@@ -17,21 +17,27 @@ import 'package:material_ui/material_ui.dart'
         Container,
         Alignment,
         SizedBox,
-        DismissDirection;
+        DismissDirection,
+        ListenableBuilder;
 import 'package:provider/provider.dart' show Provider;
 
 import '../../models/notification_model.dart' show AppNotification;
 import '../../providers/notification_provider.dart' show NotificationProvider;
+import '../../utils/notification_selection.dart' show NotificationSelection;
 import 'notification_item_widget.dart' show NotificationItemWidget;
 
 class DismissibleNotificationItem extends StatefulWidget {
   final AppNotification notification;
   final Function(String) onDismissed;
 
+  /// Swiping is off while the user is selecting rows.
+  final NotificationSelection? selection;
+
   const DismissibleNotificationItem({
     super.key,
     required this.notification,
     required this.onDismissed,
+    this.selection,
   });
 
   @override
@@ -51,13 +57,23 @@ class _DismissibleNotificationItemState
       return const SizedBox.shrink();
     }
 
-    return Dismissible(
-      key: ValueKey(widget.notification.id),
-      direction: DismissDirection.horizontal,
+    final selection = widget.selection;
+    Widget build(bool selecting) => Dismissible(
+      key: ValueKey(widget.notification.rowKey),
+      direction:
+          selecting ? DismissDirection.none : DismissDirection.horizontal,
       background: _swipeBackground(context, Alignment.centerLeft),
       secondaryBackground: _swipeBackground(context, Alignment.centerRight),
       onDismissed: (direction) => _handleDismiss(),
-      child: NotificationItemWidget(notification: widget.notification),
+      child: NotificationItemWidget(
+        notification: widget.notification,
+        selection: selection,
+      ),
+    );
+    if (selection == null) return build(false);
+    return ListenableBuilder(
+      listenable: selection,
+      builder: (context, _) => build(selection.isActive),
     );
   }
 
@@ -90,6 +106,7 @@ class _DismissibleNotificationItemState
     await provider.removeNotification(
       widget.notification.id,
       packageName: widget.notification.packageName,
+      rowId: widget.notification.rowId,
     );
 
     if (mounted) {

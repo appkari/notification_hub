@@ -8,4 +8,9 @@
     <string name="test_channel_description">Channel for test notifications</string>
     <string name="test_notification_title">Test Notification</string>
     <string name="test_notification_body">This is a test notification</string>
+    <string name="widget_description">Number of notifications in your inbox</string>
+    <plurals name="widget_notifications">
+        <item quantity="one">notification</item>
+        <item quantity="other">notifications</item>
+    </plurals>
 </resources> 

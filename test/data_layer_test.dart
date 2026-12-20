@@ -7,6 +7,7 @@ import 'package:drift/native.dart' show NativeDatabase;
 import 'package:flutter/widgets.dart' show WidgetsFlutterBinding;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notihub/database/app_database.dart' as db;
+import 'package:notihub/models/message_key.dart' show MessageKey;
 import 'package:notihub/models/notification_model.dart';
 import 'package:notihub/models/rule_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
@@ -40,7 +41,7 @@ AppNotification note(
   String id, {
   String pkg = 'com.a',
   String title = 'hello',
-  String body = 'x',
+  String? body,
   String? iconData,
   bool isRemoved = false,
 }) => AppNotification(
@@ -48,7 +49,8 @@ AppNotification note(
   packageName: pkg,
   appName: pkg,
   title: title,
-  body: body,
+  // Distinct per id by default, so fixtures are not repeats of each other.
+  body: body ?? 'x$id',
   timestamp: DateTime(2026, 1, 1),
   iconData: iconData,
   isRemoved: isRemoved,
@@ -144,8 +146,11 @@ class FakeIcons implements IconCacheService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// In-memory store keyed by package and id, like the real tables.
-class MemStore implements NotificationStore {
+/// In-memory store like the real tables: both tables keep one row per message,
+/// so a second message under the same package and id is stored under
+/// `pkg|id#2` (and so on). The first one keeps the plain `pkg|id` key. Active
+/// rows are told apart by row id, as in the database.
+class MemStore implements NotificationStore, MessageStore {
   final active = <String, db.NotificationsCompanion>{};
   final history = <String, db.NotificationHistoryCompanion>{};
   final log = <String>[];
@@ -154,6 +159,57 @@ class MemStore implements NotificationStore {
   Duration historyInsertDelay = Duration.zero;
 
   static String k(String pkg, String id) => '$pkg|$id';
+
+  final _rowIds = <String, int>{};
+  int _lastRowId = 0;
+  int _lastActiveRowId = 0;
+
+  /// Where an active [entry] goes: the first free key for its package and id.
+  String _activeKeyFor(db.NotificationsCompanion entry) {
+    final base = k(entry.packageName.value, entry.id.value);
+    var key = base;
+    for (var n = 2; active.containsKey(key); n++) {
+      key = '$base#$n';
+    }
+    return key;
+  }
+
+  static MessageKey _activeMessageKey(db.NotificationsCompanion e) =>
+      MessageKey(
+        packageName: e.packageName.value,
+        id: e.id.value,
+        title: e.title.value,
+        body: e.body.value,
+        timestamp: e.timestamp.value,
+      );
+
+  static MessageKey _keyOf(db.NotificationHistoryCompanion e) => MessageKey(
+    packageName: e.packageName.value,
+    id: e.id.value,
+    title: e.title.value,
+    body: e.body.value,
+    timestamp: e.timestamp.value,
+  );
+
+  /// The history key of the stored copy of this message, if there is one.
+  String? _historyKeyOf(MessageKey m) {
+    for (final e in history.entries) {
+      if (_keyOf(e.value).dedupeKey == m.dedupeKey) return e.key;
+    }
+    return null;
+  }
+
+  /// Where [entry] goes: over the same message, else the first free key.
+  String _historyKeyFor(db.NotificationHistoryCompanion entry) {
+    final same = _historyKeyOf(_keyOf(entry));
+    if (same != null) return same;
+    final base = k(entry.packageName.value, entry.id.value);
+    var key = base;
+    for (var n = 2; history.containsKey(key); n++) {
+      key = '$base#$n';
+    }
+    return key;
+  }
 
   @override
   Future<List<db.Notification>> getAllNotifications() async {
@@ -164,6 +220,7 @@ class MemStore implements NotificationStore {
     return [
       for (final e in active.values)
         db.Notification(
+          rowId: e.rowId.value,
           id: e.id.value,
           packageName: e.packageName.value,
           appName: e.appName.value,
@@ -172,23 +229,39 @@ class MemStore implements NotificationStore {
           timestamp: e.timestamp.value,
           iconData: null,
           isRemoved: false,
-          key: null,
+          key: e.key.present ? e.key.value : null,
           hasContentIntent: false,
           channelId: null,
           channelName: null,
+          saved: e.saved.present && e.saved.value,
         ),
     ];
   }
 
   @override
   Future<void> insertNotification(db.NotificationsCompanion entry) async {
-    active[k(entry.packageName.value, entry.id.value)] = entry;
+    final stored =
+        entry.rowId.present
+            ? entry
+            : entry.copyWith(rowId: Value(++_lastActiveRowId));
+    if (stored.rowId.value > _lastActiveRowId) {
+      _lastActiveRowId = stored.rowId.value;
+    }
+    // The same row id rewrites that row, which may now have another id.
+    active.removeWhere((_, e) => e.rowId.value == stored.rowId.value);
+    active[_activeKeyFor(stored)] = stored;
   }
 
   @override
-  Future<void> deleteNotification(String packageName, String id) async {
-    log.add('deleteNotification $packageName $id');
-    active.remove(k(packageName, id));
+  Future<void> deleteNotificationRow(int rowId) async {
+    for (final e in active.entries.toList()) {
+      if (e.value.rowId.value == rowId) {
+        log.add(
+          'deleteNotification ${e.value.packageName.value} ${e.value.id.value}',
+        );
+        active.remove(e.key);
+      }
+    }
   }
 
   @override
@@ -204,8 +277,9 @@ class MemStore implements NotificationStore {
       throw StateError('database is locked');
     }
     return [
-      for (final e in history.values)
+      for (final MapEntry(key: key, value: e) in history.entries)
         db.NotificationHistoryData(
+          rowId: _rowIds.putIfAbsent(key, () => ++_lastRowId),
           id: e.id.value,
           packageName: e.packageName.value,
           appName: e.appName.value,
@@ -219,6 +293,7 @@ class MemStore implements NotificationStore {
           channelId: null,
           channelName: null,
           archivedAt: e.archivedAt.present ? e.archivedAt.value : null,
+          saved: e.saved.present && e.saved.value,
         ),
     ];
   }
@@ -226,19 +301,78 @@ class MemStore implements NotificationStore {
   @override
   Future<void> insertHistory(db.NotificationHistoryCompanion entry) async {
     await Future<void>.delayed(historyInsertDelay);
-    history[k(entry.packageName.value, entry.id.value)] = entry;
+    history[_historyKeyFor(entry)] = entry;
   }
 
   @override
   Future<void> deleteHistory(String packageName, String id) async =>
-      history.remove(k(packageName, id));
+      history.removeWhere(
+        (_, e) => e.packageName.value == packageName && e.id.value == id,
+      );
 
   @override
-  Future<void> clearHistory() async => history.clear();
+  Future<void> deleteHistoryMessage(MessageKey key) async {
+    final at = _historyKeyOf(key);
+    if (at != null) history.remove(at);
+  }
+
+  @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {
+    for (final e in active.entries.toList()) {
+      if (e.value.packageName.value == packageName && e.value.id.value == id) {
+        active[e.key] = e.value.copyWith(saved: Value(saved));
+      }
+    }
+    for (final e in history.entries.toList()) {
+      if (e.value.packageName.value == packageName && e.value.id.value == id) {
+        history[e.key] = e.value.copyWith(saved: Value(saved));
+      }
+    }
+  }
+
+  @override
+  Future<void> setMessageSaved(MessageKey key, bool saved) async {
+    for (final e in active.entries.toList()) {
+      if (_activeMessageKey(e.value).dedupeKey == key.dedupeKey) {
+        active[e.key] = e.value.copyWith(saved: Value(saved));
+      }
+    }
+    final at = _historyKeyOf(key);
+    if (at != null) history[at] = history[at]!.copyWith(saved: Value(saved));
+  }
+
+  @override
+  Future<void> clearHistory() async =>
+      history.removeWhere((_, e) => !(e.saved.present && e.saved.value));
 
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {
     log.add('prune');
+  }
+
+  /// What the last [pruneHistory] was asked to do.
+  DateTime? lastDefaultCutoff;
+  Map<String, DateTime?> lastOverrideCutoffs = {};
+
+  @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {
+    log.add('prune');
+    lastDefaultCutoff = defaultCutoff;
+    lastOverrideCutoffs = overrideCutoffs;
+    history.removeWhere((_, e) {
+      if (e.saved.present && e.saved.value) return false;
+      final pkg = e.packageName.value;
+      final cutoff =
+          overrideCutoffs.containsKey(pkg)
+              ? overrideCutoffs[pkg]
+              : defaultCutoff;
+      if (cutoff == null) return false;
+      final at = e.archivedAt.present ? e.archivedAt.value : null;
+      return (at ?? e.timestamp.value).isBefore(cutoff);
+    });
   }
 
   @override
@@ -252,8 +386,22 @@ class MemStore implements NotificationStore {
     List<db.NotificationsCompanion> entries,
   ) async {
     for (final e in entries) {
-      active[k(e.packageName.value, e.id.value)] = e;
-      history.remove(k(e.packageName.value, e.id.value));
+      final message = _activeMessageKey(e);
+      if (!active.values.any(
+        (a) => _activeMessageKey(a).dedupeKey == message.dedupeKey,
+      )) {
+        await insertNotification(e);
+      }
+      final at = _historyKeyOf(
+        MessageKey(
+          packageName: e.packageName.value,
+          id: e.id.value,
+          title: e.title.value,
+          body: e.body.value,
+          timestamp: e.timestamp.value,
+        ),
+      );
+      if (at != null) history.remove(at);
     }
   }
 }
@@ -274,7 +422,15 @@ class Harness {
   late final NotificationProvider provider;
 }
 
-Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+/// Waits until everything already sent to [provider] is done: the events in
+/// its queue and its background writes. It never sleeps for a fixed time, so a
+/// busy machine cannot make a test fail. Without a provider it only lets the
+/// event loop run, which is enough to see a stream or a timer fire.
+Future<void> settle([NotificationProvider? provider]) async {
+  await pumpEventQueue();
+  await provider?.debugFlushEvents();
+  await pumpEventQueue();
+}
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -321,8 +477,71 @@ void main() {
       h.service.controller.add(note('7', pkg: 'com.a'));
       h.service.controller.add(note('7', pkg: 'com.b'));
       h.service.controller.add(note('7', pkg: 'com.a', isRemoved: true));
-      await settle();
+      await settle(h.provider);
       expect(h.store.active.keys, ['com.b|7']);
+    });
+  });
+
+  group('an app that reuses an id', () {
+    AppNotification msg(String title, {int minute = 0}) => note(
+      '7',
+      title: title,
+      body: 'body of $title',
+    ).copyWith(timestamp: DateTime(2026, 1, 1, 10, minute));
+
+    test('keeps every dismissed message in history', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.debugIngest(msg('first'));
+      await h.provider.removeNotification('7', packageName: 'com.a');
+      await h.provider.debugIngest(msg('second', minute: 5));
+      await h.provider.removeNotification('7', packageName: 'com.a');
+
+      expect(h.provider.notificationHistory.map((n) => n.title), [
+        'second',
+        'first',
+      ]);
+      await h.provider.loadHistory();
+      expect(
+        h.provider.notificationHistory.map((n) => n.title),
+        unorderedEquals(['first', 'second']),
+      );
+    });
+
+    test('a saved flag applies to one message only', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.debugIngest(msg('first'));
+      await h.provider.removeNotification('7', packageName: 'com.a');
+      await h.provider.debugIngest(msg('second', minute: 5));
+
+      final active = h.provider.notifications.single;
+      await h.provider.toggleSavedMessage(active);
+
+      expect(h.provider.notifications.single.saved, isTrue);
+      expect(h.provider.notificationHistory.single.saved, isFalse);
+      expect(h.provider.savedNotifications.map((n) => n.title), ['second']);
+
+      // Saving the older one afterwards leaves the active one alone.
+      await h.provider.toggleSavedMessage(active);
+      await h.provider.toggleSavedMessage(
+        h.provider.notificationHistory.single,
+      );
+      expect(h.provider.notifications.single.saved, isFalse);
+      expect(h.provider.savedNotifications.map((n) => n.title), ['first']);
+    });
+
+    test('restoring one message leaves the others in history', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.debugIngest(msg('first'));
+      await h.provider.removeNotification('7', packageName: 'com.a');
+      await h.provider.debugIngest(msg('second', minute: 5));
+      await h.provider.removeNotification('7', packageName: 'com.a');
+
+      await h.provider.restoreNotification(msg('first'));
+      expect(h.provider.notifications.single.title, 'first');
+      expect(h.provider.notificationHistory.map((n) => n.title), ['second']);
     });
   });
 
@@ -340,6 +559,8 @@ void main() {
     });
 
     test('history is listed newest archived first', () async {
+      // Fixed old dates: keep forever so the fake store's pruning ignores them.
+      SharedPreferences.setMockInitialValues({'historyDays': 0});
       final h = Harness();
       addTearDown(h.provider.dispose);
       h.store.history['com.a|1'] = db.NotificationHistoryCompanion.insert(
@@ -373,7 +594,7 @@ void main() {
       await h.provider.testInitialize();
       h.service.controller.add(note('1', iconData: 'aWNvbg=='));
       h.service.controller.add(note('1', isRemoved: true));
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await settle(h.provider);
       expect(h.provider.notifications, isEmpty);
       expect(h.store.active, isEmpty);
       expect(h.store.history.keys, ['com.a|1']);
@@ -386,7 +607,7 @@ void main() {
         h.service.controller.add(note('early'));
       };
       await h.provider.testInitialize();
-      await settle();
+      await settle(h.provider);
       expect(h.service.listenerAtStart, isTrue);
       expect(h.provider.notifications.map((n) => n.id), ['early']);
     });
@@ -398,13 +619,13 @@ void main() {
       await h.provider.testInitialize();
       expect(h.provider.initError, isNotNull);
       h.service.controller.add(note('1'));
-      await settle();
+      await settle(h.provider);
       expect(h.provider.notifications, hasLength(1));
 
       await h.provider.retryInitialize();
       expect(h.provider.initError, isNull);
       h.service.controller.add(note('2'));
-      await settle();
+      await settle(h.provider);
       // One subscription only: no duplicate handling.
       expect(h.provider.notifications.map((n) => n.id).toSet(), {'1', '2'});
       expect(h.store.active, hasLength(2));
@@ -596,12 +817,12 @@ void main() {
       h.provider.dispose();
       h.service.initializeGate!.complete();
       await init;
-      await settle();
+      await settle(h.provider);
       expect(notified, 0);
       expect(h.service.calls, isNot(contains('startListening')));
       // Events after dispose are ignored without errors.
       h.service.controller.add(note('1'));
-      await settle();
+      await settle(h.provider);
       expect(h.store.active, isEmpty);
     });
 
@@ -671,12 +892,12 @@ void main() {
         }),
       );
       await h.provider.debugIngest(note('1', title: 'later'));
-      await settle();
+      await settle(h.provider);
       var prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('rule_snoozed_until_v1'), contains('com.a|1'));
 
       await h.provider.removeNotification('1', packageName: 'com.a');
-      await settle();
+      await settle(h.provider);
       prefs = await SharedPreferences.getInstance();
       expect(
         prefs.getString('rule_snoozed_until_v1') ?? '',
@@ -708,10 +929,44 @@ void main() {
       addTearDown(d.close);
       await d.insertNotification(row('com.a', '7'));
       await d.insertNotification(row('com.b', '7'));
-      expect(await d.getAllNotifications(), hasLength(2));
-      await d.deleteNotification('com.a', '7');
+      final both = await d.getAllNotifications();
+      expect(both, hasLength(2));
+      await d.deleteNotificationRow(
+        both.firstWhere((n) => n.packageName == 'com.a').rowId,
+      );
       final left = await d.getAllNotifications();
       expect(left.single.packageName, 'com.b');
+    }, skip: sqliteSkip);
+
+    test('one app can have two active rows under one id', () async {
+      final d = db.AppDatabase(executor: NativeDatabase.memory());
+      addTearDown(d.close);
+      db.NotificationsCompanion msg(
+        String title, {
+        Value<int> rowId = const Value.absent(),
+      }) => db.NotificationsCompanion.insert(
+        id: '7',
+        packageName: 'com.a',
+        appName: 'a',
+        title: title,
+        body: 'b $title',
+        timestamp: DateTime(2026, 1, 1, 10),
+      ).copyWith(rowId: rowId);
+      await d.insertNotification(msg('A'));
+      await d.insertNotification(msg('B'));
+      final rows = await d.getAllNotifications();
+      expect(rows.map((n) => n.title), unorderedEquals(['A', 'B']));
+      expect(rows.map((n) => n.rowId).toSet(), hasLength(2));
+
+      // A row id rewrites that row only; a delete removes that row only.
+      final a = rows.firstWhere((n) => n.title == 'A');
+      await d.insertNotification(msg('A2', rowId: Value(a.rowId)));
+      expect(
+        (await d.getAllNotifications()).map((n) => n.title),
+        unorderedEquals(['A2', 'B']),
+      );
+      await d.deleteNotificationRow(a.rowId);
+      expect((await d.getAllNotifications()).single.title, 'B');
     }, skip: sqliteSkip);
 
     test('history delete and restore are per app', () async {
@@ -723,7 +978,7 @@ void main() {
             id: '7',
             packageName: pkg,
             appName: pkg,
-            title: 't',
+            title: 't $pkg',
             body: 'b',
             timestamp: DateTime(2026),
           ),
@@ -774,97 +1029,312 @@ void main() {
       expect(ids, ['old-post-just-archived', 'legacy-null-new']);
     }, skip: sqliteSkip);
 
-    for (final from in [1, 2, 3, 4, 5]) {
-      test('upgrade from schema $from keeps rows and the new layout', () async {
-        final cols = [
-          'id TEXT NOT NULL',
-          'package_name TEXT NOT NULL',
-          'app_name TEXT NOT NULL',
-          'title TEXT NOT NULL',
-          'body TEXT NOT NULL',
-          'timestamp INTEGER NOT NULL',
-          'icon_data TEXT NULL',
-          'is_removed INTEGER NOT NULL DEFAULT 0',
-          if (from >= 2) 'key TEXT NULL',
-          if (from >= 3) 'has_content_intent INTEGER NOT NULL DEFAULT 0',
-          if (from >= 4) 'channel_id TEXT NULL',
-          if (from >= 4) 'channel_name TEXT NULL',
-          'PRIMARY KEY (id)',
-        ].join(', ');
-        final posted = DateTime(2025, 6, 1).millisecondsSinceEpoch ~/ 1000;
-        final d = db.AppDatabase(
-          executor: NativeDatabase.memory(
-            setup: (raw) {
-              raw.execute('CREATE TABLE notifications ($cols)');
-              raw.execute('CREATE TABLE notification_history ($cols)');
-              if (from >= 5) {
-                raw.execute(
-                  'CREATE INDEX idx_notifications_timestamp ON notifications (timestamp DESC)',
-                );
-                raw.execute(
-                  'CREATE INDEX idx_notifications_package ON notifications (package_name)',
-                );
-                raw.execute(
-                  'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
-                );
-              }
-              raw.execute(
-                "INSERT INTO notifications (id, package_name, app_name, title, body, timestamp) "
-                "VALUES ('1', 'com.a', 'A', 'first', 'b1', $posted)",
-              );
-              raw.execute(
-                "INSERT INTO notification_history (id, package_name, app_name, title, body, timestamp) "
-                "VALUES ('9', 'com.a', 'A', 'hist', 'hb', $posted)",
-              );
-              raw.execute('PRAGMA user_version = $from');
-            },
+    test('history keeps every message an app posts under one id', () async {
+      final d = db.AppDatabase(executor: NativeDatabase.memory());
+      addTearDown(d.close);
+      db.NotificationHistoryCompanion hist(String title, int minute) =>
+          db.NotificationHistoryCompanion.insert(
+            id: '7',
+            packageName: 'com.a',
+            appName: 'a',
+            title: title,
+            body: 'b $title',
+            timestamp: DateTime(2026, 1, 1, 10, minute),
+          );
+      await d.insertHistory(hist('first', 0));
+      await d.insertHistory(hist('second', 5));
+      // The same message archived twice is one row, not two.
+      await d.insertHistory(hist('second', 5));
+      final rows = await d.getAllHistory();
+      expect(rows.map((r) => r.title), unorderedEquals(['first', 'second']));
+      expect(rows.map((r) => r.rowId).toSet(), hasLength(2));
+    }, skip: sqliteSkip);
+
+    test('a saved flag, a restore and a delete act on one message', () async {
+      final d = db.AppDatabase(executor: NativeDatabase.memory());
+      addTearDown(d.close);
+      final store = DriftNotificationStore(d);
+      MessageKey keyOf(String title, int minute) => MessageKey(
+        packageName: 'com.a',
+        id: '7',
+        title: title,
+        body: 'b $title',
+        timestamp: DateTime(2026, 1, 1, 10, minute),
+      );
+      for (final (t, m) in [('first', 0), ('second', 5), ('third', 9)]) {
+        await d.insertHistory(
+          db.NotificationHistoryCompanion.insert(
+            id: '7',
+            packageName: 'com.a',
+            appName: 'a',
+            title: t,
+            body: 'b $t',
+            timestamp: DateTime(2026, 1, 1, 10, m),
           ),
         );
-        addTearDown(d.close);
+      }
+      await d.insertNotification(
+        db.NotificationsCompanion.insert(
+          id: '7',
+          packageName: 'com.a',
+          appName: 'a',
+          title: 'live',
+          body: 'b live',
+          timestamp: DateTime(2026, 1, 1, 11),
+        ),
+      );
 
-        final active = await d.getAllNotifications();
-        expect(active.single.title, 'first');
-        expect(active.single.packageName, 'com.a');
-        final history = await d.getAllHistory();
-        expect(history.single.title, 'hist');
-        expect(history.single.archivedAt, history.single.timestamp);
+      await store.setMessageSaved(keyOf('second', 5), true);
+      Future<Map<String, bool>> saved() async => {
+        for (final h in await d.getAllHistory()) h.title: h.saved,
+        for (final n in await d.getAllNotifications()) n.title: n.saved,
+      };
+      expect(await saved(), {
+        'first': false,
+        'second': true,
+        'third': false,
+        'live': false,
+      });
+      await store.setMessageSaved(keyOf('live', 60), true);
+      expect((await saved())['live'], isTrue);
+      expect((await saved())['first'], isFalse);
 
-        // The new identity: the same id in another app is a separate row.
-        await d.insertNotification(row('com.b', '1'));
-        expect(await d.getAllNotifications(), hasLength(2));
+      await store.deleteHistoryMessage(keyOf('first', 0));
+      expect(
+        (await d.getAllHistory()).map((h) => h.title),
+        unorderedEquals(['second', 'third']),
+      );
 
-        for (final table in ['notifications', 'notification_history']) {
-          final info = await d.customSelect('PRAGMA table_info($table)').get();
-          final pk =
-              info.where((r) => r.read<int>('pk') > 0).toList()..sort(
-                (a, b) => a.read<int>('pk').compareTo(b.read<int>('pk')),
-              );
-          expect(pk.map((r) => r.read<String>('name')), ['package_name', 'id']);
-        }
-        final histCols = (await d
-                .customSelect('PRAGMA table_info(notification_history)')
-                .get())
-            .map((r) => r.read<String>('name'));
-        expect(histCols, contains('archived_at'));
+      await d.restoreFromHistory([
+        db.NotificationsCompanion.insert(
+          id: '7',
+          packageName: 'com.a',
+          appName: 'a',
+          title: 'third',
+          body: 'b third',
+          timestamp: DateTime(2026, 1, 1, 10, 9),
+        ),
+      ]);
+      expect((await d.getAllHistory()).map((h) => h.title), ['second']);
+    }, skip: sqliteSkip);
 
-        final version = await d.customSelect('PRAGMA user_version').getSingle();
-        expect(version.data.values.single, 6);
-        final indexes =
-            await d
-                .customSelect(
-                  "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'",
-                )
-                .get();
-        expect(
-          indexes.map((r) => r.read<String>('name')),
-          containsAll([
-            'idx_notifications_timestamp',
-            'idx_notifications_package',
-            'idx_history_timestamp',
-            'idx_history_archived_at',
-          ]),
-        );
-      }, skip: sqliteSkip);
+    // The layout of each earlier schema version, as the app created it.
+    List<String> columnsFor(int v) => [
+      'id TEXT NOT NULL',
+      'package_name TEXT NOT NULL',
+      'app_name TEXT NOT NULL',
+      'title TEXT NOT NULL',
+      'body TEXT NOT NULL',
+      'timestamp INTEGER NOT NULL',
+      'icon_data TEXT NULL',
+      'is_removed INTEGER NOT NULL DEFAULT 0',
+      if (v >= 2) 'key TEXT NULL',
+      if (v >= 3) 'has_content_intent INTEGER NOT NULL DEFAULT 0',
+      if (v >= 4) 'channel_id TEXT NULL',
+      if (v >= 4) 'channel_name TEXT NULL',
+    ];
+
+    /// Tables and indexes of a database, as the file stores them.
+    Future<List<String>> layoutOf(db.AppDatabase d) async {
+      final rows =
+          await d
+              .customSelect(
+                "SELECT type, name, sql FROM sqlite_master "
+                "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+              )
+              .get();
+      return [
+        for (final r in rows)
+          '${r.read<String>('type')} ${r.read<String>('name')}: '
+              '${(r.read<String?>('sql') ?? '').replaceAll(RegExp(r'\s+'), ' ')}',
+      ];
     }
+
+    Future<List<String>> pkOf(db.AppDatabase d, String table) async => [
+      for (final r in await d.customSelect('PRAGMA table_info($table)').get())
+        if (r.read<int>('pk') > 0) r.read<String>('name'),
+    ];
+
+    for (final from in [1, 2, 3, 4, 5, 6, 7, 8]) {
+      test(
+        'upgrade from schema $from drops the stored notifications and the app can write',
+        () async {
+          final cols = columnsFor(from);
+          final posted = DateTime(2025, 6, 1).millisecondsSinceEpoch ~/ 1000;
+          final extra = [if (from >= 7) 'saved INTEGER NOT NULL DEFAULT 0'];
+          final histExtra = [
+            if (from >= 6) 'archived_at INTEGER NULL',
+            ...extra,
+          ];
+          final notificationsSql =
+              'CREATE TABLE notifications (${[...cols, ...extra, if (from >= 6) 'PRIMARY KEY (package_name, id)' else 'PRIMARY KEY (id)'].join(', ')})';
+          final historySql =
+              from >= 8
+                  ? 'CREATE TABLE notification_history '
+                      '(row_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, ${[...cols, ...histExtra].join(', ')})'
+                  : 'CREATE TABLE notification_history '
+                      '(${[...cols, ...histExtra, if (from >= 6) 'PRIMARY KEY (package_name, id)' else 'PRIMARY KEY (id)'].join(', ')})';
+          final d = db.AppDatabase(
+            executor: NativeDatabase.memory(
+              setup: (raw) {
+                raw.execute(notificationsSql);
+                raw.execute(historySql);
+                if (from >= 5) {
+                  raw.execute(
+                    'CREATE INDEX idx_notifications_timestamp ON notifications (timestamp DESC)',
+                  );
+                  raw.execute(
+                    'CREATE INDEX idx_notifications_package ON notifications (package_name)',
+                  );
+                  raw.execute(
+                    'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
+                  );
+                }
+                if (from >= 6) {
+                  raw.execute(
+                    'CREATE INDEX idx_history_archived_at ON notification_history (archived_at DESC)',
+                  );
+                }
+                if (from >= 8) {
+                  raw.execute(
+                    'CREATE INDEX idx_history_package_id ON notification_history (package_name, id)',
+                  );
+                }
+                raw.execute(
+                  "INSERT INTO notifications (id, package_name, app_name, title, body, timestamp) "
+                  "VALUES ('1', 'com.a', 'A', 'first', 'b1', $posted), "
+                  "('2', 'com.b', 'B', 'other app', 'b2', $posted)",
+                );
+                raw.execute(
+                  "INSERT INTO notification_history (id, package_name, app_name, title, body, timestamp) "
+                  "VALUES ('9', 'com.a', 'A', 'hist a', 'hb', $posted), "
+                  "('10', 'com.b', 'B', 'hist b', 'hb', $posted)",
+                );
+                raw.execute('PRAGMA user_version = $from');
+              },
+            ),
+          );
+          addTearDown(d.close);
+
+          // The old rows are gone, in both tables.
+          expect(await d.getAllNotifications(), isEmpty);
+          expect(await d.getAllHistory(), isEmpty);
+
+          // The file has the version 9 layout: row ids, no (package, id) key.
+          expect(await pkOf(d, 'notifications'), ['row_id']);
+          expect(await pkOf(d, 'notification_history'), ['row_id']);
+          final version =
+              await d.customSelect('PRAGMA user_version').getSingle();
+          expect(version.data.values.single, 9);
+
+          // It is the same file layout as a new install.
+          final fresh = db.AppDatabase(executor: NativeDatabase.memory());
+          addTearDown(fresh.close);
+          await fresh.getAllNotifications();
+          expect(await layoutOf(d), await layoutOf(fresh));
+
+          // The app can write afterwards, including two messages that share a
+          // package and id in both tables.
+          for (final t in ['one', 'two']) {
+            await d.insertNotification(
+              db.NotificationsCompanion.insert(
+                id: '1',
+                packageName: 'com.a',
+                appName: 'A',
+                title: t,
+                body: t,
+                timestamp: DateTime(2026),
+              ),
+            );
+            await d.insertHistory(
+              db.NotificationHistoryCompanion.insert(
+                id: '9',
+                packageName: 'com.a',
+                appName: 'A',
+                title: t,
+                body: t,
+                timestamp: DateTime(2026),
+              ),
+            );
+          }
+          expect(
+            (await d.getAllNotifications()).map((n) => n.title),
+            unorderedEquals(['one', 'two']),
+          );
+          expect(await d.getAllHistory(), hasLength(2));
+        },
+        skip: sqliteSkip,
+      );
+    }
+
+    test('a populated schema 8 file keeps its non-notification data', () async {
+      // Only the two notification tables are rebuilt; anything else in the
+      // file is left alone.
+      final d = db.AppDatabase(
+        executor: NativeDatabase.memory(
+          setup: (raw) {
+            raw.execute(
+              'CREATE TABLE notifications (id TEXT NOT NULL, package_name TEXT NOT NULL, '
+              'app_name TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, '
+              'timestamp INTEGER NOT NULL, icon_data TEXT NULL, '
+              'is_removed INTEGER NOT NULL DEFAULT 0, key TEXT NULL, '
+              'has_content_intent INTEGER NOT NULL DEFAULT 0, channel_id TEXT NULL, '
+              'channel_name TEXT NULL, saved INTEGER NOT NULL DEFAULT 0, '
+              'PRIMARY KEY (package_name, id))',
+            );
+            raw.execute(
+              'CREATE TABLE notification_history (row_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, '
+              'id TEXT NOT NULL, package_name TEXT NOT NULL, app_name TEXT NOT NULL, '
+              'title TEXT NOT NULL, body TEXT NOT NULL, timestamp INTEGER NOT NULL, '
+              'icon_data TEXT NULL, is_removed INTEGER NOT NULL DEFAULT 0, key TEXT NULL, '
+              'has_content_intent INTEGER NOT NULL DEFAULT 0, channel_id TEXT NULL, '
+              'channel_name TEXT NULL, archived_at INTEGER NULL, '
+              'saved INTEGER NOT NULL DEFAULT 0)',
+            );
+            raw.execute('CREATE TABLE side_data (v TEXT NOT NULL)');
+            raw.execute("INSERT INTO side_data VALUES ('kept')");
+            raw.execute(
+              "INSERT INTO notifications (id, package_name, app_name, title, body, timestamp) "
+              "VALUES ('1', 'com.a', 'A', 't', 'b', 1)",
+            );
+            raw.execute('PRAGMA user_version = 8');
+          },
+        ),
+      );
+      addTearDown(d.close);
+      expect(await d.getAllNotifications(), isEmpty);
+      final side = await d.customSelect('SELECT v FROM side_data').getSingle();
+      expect(side.read<String>('v'), 'kept');
+    }, skip: sqliteSkip);
+
+    test('a fresh install has the version 9 layout', () async {
+      final d = db.AppDatabase(executor: NativeDatabase.memory());
+      addTearDown(d.close);
+      await d.getAllHistory();
+      expect(await pkOf(d, 'notifications'), ['row_id']);
+      expect(await pkOf(d, 'notification_history'), ['row_id']);
+      final indexes =
+          await d
+              .customSelect(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'",
+              )
+              .get();
+      expect(
+        indexes.map((r) => r.read<String>('name')),
+        unorderedEquals([
+          'idx_notifications_timestamp',
+          'idx_notifications_package_id',
+          'idx_history_timestamp',
+          'idx_history_archived_at',
+          'idx_history_package_id',
+        ]),
+      );
+      // The lookup by package and id is an index, not a unique key.
+      for (final r in indexes) {
+        expect(r.read<String>('sql'), isNot(contains('UNIQUE')));
+      }
+      final version = await d.customSelect('PRAGMA user_version').getSingle();
+      expect(version.data.values.single, 9);
+    }, skip: sqliteSkip);
   });
 }

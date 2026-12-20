@@ -308,7 +308,11 @@ class _FakeExclusionProvider extends NotificationProvider {
   }
 
   @override
-  Future<void> removeNotification(String id, {String? packageName}) async {
+  Future<void> removeNotification(
+    String id, {
+    String? packageName,
+    int? rowId,
+  }) async {
     final index = _notifs.indexWhere(
       (n) =>
           n.id == id && (packageName == null || n.packageName == packageName),
@@ -359,6 +363,9 @@ class _ErroredProvider extends NotificationProvider {
 /// Store that throws on getAllNotifications (triggers _initialize failure).
 class _ThrowingNotificationStore implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   Future<List<db.Notification>> getAllNotifications() =>
       Future.error(Exception('db unavailable'));
 
@@ -371,7 +378,12 @@ class _ThrowingNotificationStore implements NotificationStore {
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {}
+  @override
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -392,6 +404,9 @@ class _ThrowingNotificationStore implements NotificationStore {
 /// Store that counts getAllHistory calls so we can assert it is NOT called
 /// during a single-notification removal.
 class _CountingNotificationStore implements NotificationStore {
+  @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
   int getAllHistoryCalls = 0;
 
   @override
@@ -403,7 +418,12 @@ class _CountingNotificationStore implements NotificationStore {
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {}
+  @override
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async {
     getAllHistoryCalls++;
@@ -447,6 +467,9 @@ class _ExclusionLogic {
 
 class _NoOpNotificationStore implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   Future<void> clearHistory() async {}
   @override
   Future<void> clearNotifications() async {}
@@ -455,7 +478,12 @@ class _NoOpNotificationStore implements NotificationStore {
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {}
+  @override
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override

@@ -393,8 +393,15 @@ class NotiHubNotificationService : NotificationListenerService() {
         } catch (e: Exception) {
             emptyArray()
         }
+        loadExclusions(applicationContext)
         for (sbn in active) {
             if (sbn.key !in wanted || !canRemove(sbn)) continue
+            // Dart drops excluded sources, so cancelling here would lose the text.
+            if (isExcluded(sbn)) continue
+            // A post still waiting for its debounce would be forwarded a second
+            // time when the removal arrives. This call saves the notification now.
+            pendingRunnables.remove(sbn.key)?.let { debounceHandler.removeCallbacks(it) }
+            pendingPostedNotifications.remove(sbn.key)
             forwardPostedNotification(sbn)
             programmaticallyRemovedKeys.add(sbn.key)
             cancelNotification(sbn.key)
@@ -541,6 +548,13 @@ class NotiHubNotificationService : NotificationListenerService() {
         if (!isListening) {
             Log.d("NotiHubService", "isListening is false, not forwarding removal to Flutter")
             // Still clean up programmatic tracking to keep state consistent
+            programmaticallyRemovedKeys.remove(key)
+            pendingIntents.remove(key)
+            return
+        }
+        loadExclusions(applicationContext)
+        if (isExcluded(sbn)) {
+            // Excluded by the user: its text is not queued or sent, as when posted.
             programmaticallyRemovedKeys.remove(key)
             pendingIntents.remove(key)
             return

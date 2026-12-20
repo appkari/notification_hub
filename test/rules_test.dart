@@ -35,6 +35,9 @@ StoredRule stored(Map<String, Object?> json, {bool enabled = true}) =>
 
 class _Store implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) async => null;
 }
 
@@ -353,7 +356,9 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<NotificationProvider>.value(
           value: p,
-          child: MaterialApp(home: RulesScreen(client: client)),
+          child: MaterialApp(
+            home: RulesScreen(client: client, requirePremium: false),
+          ),
         ),
       );
       expect(find.text('No rules yet.'), findsOneWidget);
@@ -379,7 +384,9 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<NotificationProvider>.value(
           value: p,
-          child: MaterialApp(home: RulesScreen(client: client)),
+          child: MaterialApp(
+            home: RulesScreen(client: client, requirePremium: false),
+          ),
         ),
       );
       await tester.enterText(find.byType(TextField), 'anything');

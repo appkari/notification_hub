@@ -16,10 +16,16 @@ async function limitKey(env, who) {
   return `u:${await sha256(who)}:${new Date().toISOString().slice(0, 10)}`;
 }
 
+// A KV read problem lets the request through, like countUse: a storage hiccup
+// must not turn into an error for a paying subscriber.
 async function overLimit(env, who) {
   if (!env.RATE) return false;
-  const used = parseInt((await env.RATE.get(await limitKey(env, who))) || "0", 10);
-  return used >= parseInt(env.DAILY_LIMIT || "30", 10);
+  try {
+    const used = parseInt((await env.RATE.get(await limitKey(env, who))) || "0", 10);
+    return used >= parseInt(env.DAILY_LIMIT || "30", 10);
+  } catch {
+    return false;
+  }
 }
 
 // Adds delta (1 to reserve, -1 to give back). Never throws: a KV problem must

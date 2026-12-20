@@ -2,12 +2,16 @@ import 'dart:convert' show base64Decode;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart' show DateFormat;
-import 'package:provider/provider.dart' show Provider;
+import 'package:provider/provider.dart' show Consumer, Provider;
 
 import '../models/notification_model.dart' show AppNotification;
 import '../providers/notification_provider.dart' show NotificationProvider;
+import '../services/share_service.dart' show ShareService;
 import '../theme/app_theme.dart';
+import '../utils/message_masking.dart' show maskMessageBody;
+import '../widgets/privacy/privacy_reveal.dart' show PrivacyReveal;
 import '../widgets/home/otp_copy_chip.dart' show OtpCopyChip;
+import '../widgets/home/smart_chips.dart' show SmartChips;
 
 class NotificationDetailScreen extends StatelessWidget {
   final AppNotification notification;
@@ -20,7 +24,26 @@ class NotificationDetailScreen extends StatelessWidget {
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: Text('Notification from ${notification.appName}')),
+      appBar: AppBar(
+        title: Text('Notification from ${notification.appName}'),
+        actions: [
+          IconButton(
+            tooltip: 'Share',
+            icon: const Icon(Icons.share_outlined),
+            onPressed: () => ShareService.share(notification),
+          ),
+          Consumer<NotificationProvider>(
+            builder: (context, provider, _) {
+              final saved = provider.isMessageSaved(notification);
+              return IconButton(
+                tooltip: saved ? 'Unsave' : 'Save',
+                icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
+                onPressed: () => provider.toggleSavedMessage(notification),
+              );
+            },
+          ),
+        ],
+      ),
       bottomNavigationBar: SafeArea(
         minimum: const EdgeInsets.all(AppSpace.m),
         child: FilledButton.icon(
@@ -90,11 +113,40 @@ class NotificationDetailScreen extends StatelessWidget {
             const SizedBox(height: AppSpace.l),
             if (notification.title.isNotEmpty)
               Text(notification.title, style: theme.textTheme.headlineSmall),
-            if (notification.body.isNotEmpty) ...[
-              const SizedBox(height: AppSpace.s),
-              Text(notification.body, style: theme.textTheme.bodyLarge),
-            ],
-            OtpCopyChip(title: notification.title, body: notification.body),
+            PrivacyReveal(
+              packageName: notification.packageName,
+              id: notification.id,
+              text: notification.body,
+              builder:
+                  (context, masked, reveal) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (notification.body.isNotEmpty) ...[
+                        const SizedBox(height: AppSpace.s),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: masked ? reveal : null,
+                          child: Text(
+                            masked
+                                ? maskMessageBody(notification.body)
+                                : notification.body,
+                            style: theme.textTheme.bodyLarge,
+                          ),
+                        ),
+                      ],
+                      if (!masked) ...[
+                        OtpCopyChip(
+                          title: notification.title,
+                          body: notification.body,
+                        ),
+                        SmartChips(
+                          title: notification.title,
+                          body: notification.body,
+                        ),
+                      ],
+                    ],
+                  ),
+            ),
             if (notification.channelId?.isNotEmpty == true) ...[
               const SizedBox(height: AppSpace.l),
               const Divider(),

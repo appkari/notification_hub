@@ -6,10 +6,11 @@ import '../models/rule_model.dart' show Rule;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../providers/subscription_provider.dart' show SubscriptionProvider;
 import '../services/ai_rule_client.dart';
-import '../services/rule_engine.dart' show describeRule;
+import '../services/rule_engine.dart' show StoredRule, describeRule;
 import '../services/rule_store.dart' show RuleStore;
 import '../theme/app_theme.dart';
 import '../widgets/premium_banner.dart' show PremiumBanner;
+import '../widgets/rule_suggestions_section.dart' show RuleSuggestionsSection;
 
 /// Lists the user's rules and creates new ones from a sentence.
 class RulesScreen extends StatefulWidget {
@@ -35,6 +36,10 @@ class _RulesScreenState extends State<RulesScreen> {
   bool _busy = false;
   String? _error;
   bool _needsPremium = false;
+
+  /// Rules swiped away whose delete is still being saved. They stay hidden so
+  /// the dismissed row is never left in the tree.
+  final _dismissed = <String>{};
 
   @override
   void dispose() {
@@ -128,6 +133,40 @@ class _RulesScreenState extends State<RulesScreen> {
     }
   }
 
+  void _delete(NotificationProvider provider, String id) {
+    setState(() => _dismissed.add(id));
+    final messenger = ScaffoldMessenger.of(context);
+    provider
+        .removeRule(id)
+        .catchError((Object _) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Could not delete the rule.')),
+          );
+        })
+        .whenComplete(() {
+          // Wait for the frame that drops the swiped row, so a fast failure
+          // cannot rebuild it while Flutter still counts it as dismissed.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _dismissed.remove(id));
+          });
+          WidgetsBinding.instance.ensureVisualUpdate();
+        });
+  }
+
+  /// Opens the manual editor. It needs no network and no subscription.
+  void _openEditor({StoredRule? existing}) {
+    if (existing == null &&
+        Provider.of<NotificationProvider>(
+              context,
+              listen: false,
+            ).rules.length >=
+            RuleStore.maxRules) {
+      setState(() => _error = 'Rule limit reached. Delete a rule first.');
+      return;
+    }
+    Navigator.pushNamed(context, '/rules/edit', arguments: existing);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -135,10 +174,16 @@ class _RulesScreenState extends State<RulesScreen> {
       appBar: AppBar(title: const Text('Rules')),
       body: Consumer<NotificationProvider>(
         builder: (context, provider, _) {
-          final rules = provider.rules;
+          final rules = [
+            for (final r in provider.rules)
+              if (!_dismissed.contains(r.id)) r,
+          ];
           return ListView(
             padding: const EdgeInsets.all(AppSpace.m),
             children: [
+              _NewRuleButton(onPressed: _openEditor),
+              const SizedBox(height: AppSpace.m),
+              RuleSuggestionsSection(requirePremium: widget.requirePremium),
               Text(
                 'Say what you want, for example "hide Swiggy promotions '
                 'between 10pm and 7am".',
@@ -173,7 +218,8 @@ class _RulesScreenState extends State<RulesScreen> {
                           ),
                 ),
               ),
-              if (_needsPremium)
+              // The suggestions teaser is the banner while the gate is locked.
+              if (_needsPremium && _allowed(context))
                 const PremiumBanner(
                   message: 'Subscribe to create rules with AI.',
                   forceShow: true,
@@ -209,18 +255,46 @@ class _RulesScreenState extends State<RulesScreen> {
                         color: theme.colorScheme.onErrorContainer,
                       ),
                     ),
-                    onDismissed: (_) => provider.removeRule(stored.id),
-                    child: SwitchListTile(
+                    onDismissed: (_) => _delete(provider, stored.id),
+                    child: ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(stored.rule.name),
                       subtitle: Text(describeRule(stored.rule)),
-                      value: stored.enabled,
-                      onChanged: (v) => provider.setRuleEnabled(stored.id, v),
+                      onTap: () => _openEditor(existing: stored),
+                      trailing: Semantics(
+                        label:
+                            '${stored.rule.name}, '
+                            '${stored.enabled ? 'on' : 'off'}',
+                        child: Switch(
+                          value: stored.enabled,
+                          onChanged:
+                              (v) => provider.setRuleEnabled(stored.id, v),
+                        ),
+                      ),
                     ),
                   ),
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// Starts the manual rule editor. Always available, with or without network.
+class _NewRuleButton extends StatelessWidget {
+  const _NewRuleButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: OutlinedButton.icon(
+        onPressed: onPressed,
+        icon: const Icon(Icons.add),
+        label: const Text('New rule'),
       ),
     );
   }

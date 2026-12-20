@@ -542,7 +542,11 @@ class FakeNotificationProvider extends NotificationProvider {
   }
 
   @override
-  Future<void> removeNotification(String id, {String? packageName}) async {
+  Future<void> removeNotification(
+    String id, {
+    String? packageName,
+    int? rowId,
+  }) async {
     final index = _notificationsValue.indexWhere(
       (n) =>
           n.id == id && (packageName == null || n.packageName == packageName),
@@ -581,6 +585,9 @@ class FakeNotificationProvider extends NotificationProvider {
 
 class _FakeNotificationStore implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   Future<void> clearHistory() async {}
   @override
   Future<void> clearNotifications() async {}
@@ -589,7 +596,12 @@ class _FakeNotificationStore implements NotificationStore {
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {}
+  @override
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -610,6 +622,9 @@ class _FakeNotificationStore implements NotificationStore {
 }
 
 class _LoadMoreNotificationStore implements NotificationStore {
+  @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
   _LoadMoreNotificationStore({
     this.shouldThrowOnPaginatedRead = false,
     this.paginatedNotifications = const {},
@@ -630,7 +645,12 @@ class _LoadMoreNotificationStore implements NotificationStore {
   @override
   Future<void> deleteHistoryOlderThan(DateTime cutoff) async {}
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) async {}
+  @override
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -657,6 +677,8 @@ class _LoadMoreNotificationStore implements NotificationStore {
   ) async {}
 }
 
+int _nextRowId = 1;
+
 db.Notification _dbNotification({
   required String id,
   required String packageName,
@@ -665,6 +687,7 @@ db.Notification _dbNotification({
   String? channelName,
 }) {
   return db.Notification(
+    rowId: _nextRowId++,
     id: id,
     packageName: packageName,
     appName: packageName,
@@ -675,5 +698,6 @@ db.Notification _dbNotification({
     hasContentIntent: false,
     channelId: channelId,
     channelName: channelName,
+    saved: false,
   );
 }

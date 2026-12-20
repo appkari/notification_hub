@@ -1,7 +1,7 @@
 package `in`.appkari.notihub
 
 import `in`.appkari.notihub.NotiHubNotificationService
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import android.app.NotificationManager
@@ -19,8 +19,9 @@ import android.content.pm.PackageManager
 import android.util.Log
 import java.util.Random
 import android.app.PendingIntent
+import android.view.WindowManager
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "notification_capture"
     private val NOTIFICATION_LISTENER_SETTINGS = "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
     private val POST_NOTIFICATIONS_REQUEST_CODE = 1001
@@ -46,6 +47,16 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.error("INVALID_KEY", "Key is null", null)
                     }
+                }
+                "setSecureWindow" -> {
+                    // FLAG_SECURE blanks the recents thumbnail and blocks screenshots.
+                    val secure = call.argument<Boolean>("secure") ?: false
+                    if (secure) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                    result.success(null)
                 }
                 "updateExclusions" -> {
                     val apps = call.argument<List<String>>("apps") ?: emptyList()
@@ -114,6 +125,11 @@ class MainActivity : FlutterActivity() {
                     val count = call.argument<Int>("count") ?: 0
                     val packages = call.argument<List<String>>("packages") ?: emptyList()
                     NotiHubKeepaliveService.updateSummary(this, count, packages)
+                    result.success(true)
+                }
+                "updateWidget" -> {
+                    val summary = call.argument<String>("summary")
+                    if (summary != null) NotiHubWidgetProvider.store(this, summary)
                     result.success(true)
                 }
                 "drainPendingEvents" -> {
@@ -224,6 +240,14 @@ class MainActivity : FlutterActivity() {
                         result.success(success)
                     } else {
                         result.error("INVALID_PACKAGE", "Package name is null", null)
+                    }
+                }
+                "openUri" -> {
+                    val uri = call.argument<String>("uri")
+                    if (uri != null) {
+                        result.success(openUri(uri))
+                    } else {
+                        result.error("INVALID_URI", "Uri is null", null)
                     }
                 }
                 "openAppInfo" -> {
@@ -374,6 +398,23 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             Log.e("MainActivity", "Failed to launch app $packageName: ${e.message}")
             Log.e("MainActivity", "Exception details: ${e.stackTraceToString()}")
+            false
+        }
+    }
+
+    // Only web links and phone numbers from notification text are opened.
+    private fun openUri(uriString: String): Boolean {
+        return try {
+            val uri = Uri.parse(uriString)
+            val action = when (uri.scheme?.lowercase()) {
+                "http", "https" -> Intent.ACTION_VIEW
+                "tel" -> Intent.ACTION_DIAL
+                else -> return false
+            }
+            startActivity(Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Failed to open uri: ${e.message}")
             false
         }
     }

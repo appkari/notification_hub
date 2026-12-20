@@ -1,11 +1,16 @@
 import '../database/app_database.dart';
+import '../models/message_key.dart' show MessageKey;
 
 abstract class NotificationStore {
   Future<List<Notification>> getAllNotifications();
 
+  /// Adds an active row, or rewrites the stored one when [entry] has a row id
+  /// that exists already. Active rows are told apart by row id, never by
+  /// package and id: an app can reuse an id for another message.
   Future<void> insertNotification(NotificationsCompanion entry);
 
-  Future<void> deleteNotification(String packageName, String id);
+  /// Deletes one active row; other rows of the same package and id stay.
+  Future<void> deleteNotificationRow(int rowId);
 
   Future<void> clearNotifications();
 
@@ -19,14 +24,52 @@ abstract class NotificationStore {
 
   Future<void> deleteHistoryOlderThan(DateTime cutoff);
 
+  /// Deletes older, unsaved history with per-app rules in one transaction.
+  /// Apps in [overrideCutoffs] use their own cutoff (null keeps everything);
+  /// all other apps use [defaultCutoff] (null keeps everything).
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs,
+  });
+
   Future<List<Notification>> getPaginatedNotifications(int offset, int limit);
 
-  /// Moves [entries] back to the active table and removes the history rows
-  /// with the same package and id, in one transaction.
+  /// Sets the saved flag on the active and history rows for this package+id.
+  /// An app can reuse an id; see [MessageStore] to target one message.
+  Future<void> setSaved(String packageName, String id, bool saved);
+
+  /// Moves [entries] back to the active table as new rows and removes the
+  /// history row of each message (see [MessageKey]), in one transaction. A
+  /// message that is active already is not added again.
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries);
 }
 
-class DriftNotificationStore implements NotificationStore {
+/// Optional capability of a store: add history rows from a backup in one
+/// transaction. Kept apart from [NotificationStore] so simple stores need not
+/// implement it; the provider falls back to plain inserts for those.
+abstract interface class HistoryImporter {
+  /// Adds [entries] to history without touching rows that already exist (in
+  /// history or in the active table) for the same package and id. Returns how
+  /// many were added.
+  Future<int> importHistory(List<NotificationHistoryCompanion> entries);
+}
+
+/// Optional capability of a store: act on one message when an app has reused
+/// an id. [NotificationStore.setSaved] and [NotificationStore.deleteHistory]
+/// act on every row of a package and id; these two act on the one message
+/// named by [MessageKey]. The provider falls back to the package and id
+/// methods for stores without it.
+abstract interface class MessageStore {
+  /// Sets the saved flag on this message only (active row or history row).
+  Future<void> setMessageSaved(MessageKey key, bool saved);
+
+  /// Deletes this message from history; other messages with the same package
+  /// and id stay.
+  Future<void> deleteHistoryMessage(MessageKey key);
+}
+
+class DriftNotificationStore
+    implements NotificationStore, HistoryImporter, MessageStore {
   DriftNotificationStore([AppDatabase? database])
     : _database = database ?? AppDatabase();
 
@@ -47,8 +90,17 @@ class DriftNotificationStore implements NotificationStore {
       _database.deleteHistoryOlderThan(cutoff);
 
   @override
-  Future<void> deleteNotification(String packageName, String id) =>
-      _database.deleteNotification(packageName, id);
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) => _database.pruneHistory(
+    defaultCutoff: defaultCutoff,
+    overrideCutoffs: overrideCutoffs,
+  );
+
+  @override
+  Future<void> deleteNotificationRow(int rowId) =>
+      _database.deleteNotificationRow(rowId);
 
   @override
   Future<List<NotificationHistoryData>> getAllHistory() =>
@@ -69,6 +121,22 @@ class DriftNotificationStore implements NotificationStore {
   @override
   Future<void> insertNotification(NotificationsCompanion entry) =>
       _database.insertNotification(entry);
+
+  @override
+  Future<void> setSaved(String packageName, String id, bool saved) =>
+      _database.setSaved(packageName, id, saved);
+
+  @override
+  Future<void> setMessageSaved(MessageKey key, bool saved) =>
+      _database.setMessageSaved(key, saved);
+
+  @override
+  Future<void> deleteHistoryMessage(MessageKey key) =>
+      _database.deleteHistoryMessage(key);
+
+  @override
+  Future<int> importHistory(List<NotificationHistoryCompanion> entries) =>
+      _database.importHistory(entries);
 
   @override
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries) =>

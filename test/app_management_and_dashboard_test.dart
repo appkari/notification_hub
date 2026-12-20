@@ -55,6 +55,9 @@ class _Provider extends NotificationProvider {
 
 class _Store implements NotificationStore {
   @override
+  Future<void> setSaved(String packageName, String id, bool saved) async {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => Future.value();
 }
 

@@ -1,13 +1,20 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Provider;
+
 import '../providers/notification_provider.dart' show NotificationProvider;
+
 import 'package:installed_apps/installed_apps.dart'
     show InstalledApps; // Changed import
 import 'package:installed_apps/app_info.dart' show AppInfo;
+
 import 'dart:async' show Timer;
 import 'dart:typed_data' show Uint8List;
+
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../theme/app_theme.dart';
+import '../utils/history_retention.dart'
+    show appRetentionChoices, isShorterRetention, retentionLabel;
+
 import 'dart:convert' show base64Encode;
 
 /// Loads installed apps. [packageNames] limits the result to those packages.
@@ -24,7 +31,7 @@ typedef InstalledAppsLoader =
 /// Loads the icon of one app, or null when it has none.
 typedef AppIconLoader = Future<Uint8List?> Function(String packageName);
 
-Future<List<AppInfo>> _loadInstalledApps({
+Future<List<AppInfo>> loadInstalledApps({
   required bool excludeNonLaunchableApps,
   List<String>? packageNames,
 }) => InstalledApps.getInstalledApps(
@@ -35,14 +42,14 @@ Future<List<AppInfo>> _loadInstalledApps({
   packageNames: packageNames,
 );
 
-Future<Uint8List?> _loadAppIcon(String packageName) async =>
+Future<Uint8List?> loadAppIcon(String packageName) async =>
     (await InstalledApps.getAppInfo(packageName))?.icon;
 
 class AppManagementScreen extends StatefulWidget {
   const AppManagementScreen({
     super.key,
-    this.appsLoader = _loadInstalledApps,
-    this.iconLoader = _loadAppIcon,
+    this.appsLoader = loadInstalledApps,
+    this.iconLoader = loadAppIcon,
   });
 
   /// Replaceable so tests do not need the platform plugin.
@@ -63,6 +70,9 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
   bool _showBackground = false;
   int _loadToken = 0;
   Set<String> _excludedApps = {};
+  Set<String> _lowPriority = {};
+  Map<String, int> _retention = {};
+  bool _retentionUnreadable = false;
   final Map<String, Future<Uint8List?>> _iconFutures = {};
 
   @override
@@ -106,7 +116,14 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
               );
       if (!mounted || token != _loadToken) return;
       _excludedApps = excludedApps;
+      _lowPriority = {...provider.lowPriorityApps};
+      final retention = await provider.getHistoryRetentionOverrides();
+      if (!mounted || token != _loadToken) return;
+      final unreadable = await provider.retentionSettingsUnreadable();
+      if (!mounted || token != _loadToken) return;
+      _retention = retention;
       setState(() {
+        _retentionUnreadable = unreadable;
         _apps = [...apps, ...extra];
         _sortApps();
         _filterApps();
@@ -141,6 +158,122 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
         }).toList();
   }
 
+  Future<void> _resetRetention() async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final days = provider.historyDays;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            title: const Text('Reset per-app history settings?'),
+            content: Text(
+              'Your per-app history choices will be cleared and every app will '
+              'use the default retention (${days == 0 ? 'Forever' : retentionLabel(days)}). '
+              'History of apps you had kept longer than that will be deleted '
+              'when cleanup resumes, which happens right away. Saved '
+              'notifications are kept.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                key: const Key('retention_reset_confirm'),
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Reset'),
+              ),
+            ],
+          ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await provider.resetHistoryRetentionOverrides();
+    } catch (_) {
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not reset the history settings')),
+        );
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _retention = {};
+      _retentionUnreadable = false;
+    });
+  }
+
+  /// Asks how long history of [app] is kept and saves the answer.
+  Future<void> _chooseRetention(AppInfo app) async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final current = _retention[app.packageName];
+    final globalDays = provider.historyDays;
+    // A result of null alone cannot tell "Default" from a dismissed dialog.
+    final choice = await showDialog<_RetentionChoice>(
+      context: context,
+      builder:
+          (context) => _RetentionDialog(
+            appName: app.name,
+            current: current,
+            globalDays: globalDays,
+          ),
+    );
+    if (choice == null || !mounted) return;
+    final newDays = choice.days;
+    if (newDays == current) return;
+
+    final before = current ?? globalDays;
+    final after = newDays ?? globalDays;
+    if (isShorterRetention(currentDays: before, newDays: after)) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder:
+            (context) => AlertDialog(
+              title: const Text('Keep less history?'),
+              content: Text(
+                'History of ${app.name} older than ${retentionLabel(after)} '
+                'will be deleted at the next cleanup. Saved notifications '
+                'are kept.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  key: const Key('retention_confirm'),
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('Keep less'),
+                ),
+              ],
+            ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    try {
+      await provider.setHistoryRetention(app.packageName, newDays);
+    } catch (_) {
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not save the history setting')),
+        );
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _retention = {..._retention};
+      if (newDays == null) {
+        _retention.remove(app.packageName);
+      } else {
+        _retention[app.packageName] = newDays;
+      }
+    });
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -168,6 +301,34 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
       appBar: AppBar(title: const Text('Manage Apps')),
       body: Column(
         children: [
+          if (_retentionUnreadable)
+            Container(
+              key: const Key('retention_unreadable_banner'),
+              width: double.infinity,
+              color: Theme.of(context).colorScheme.errorContainer,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpace.m,
+                vertical: AppSpace.s,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Per-app history settings could not be read. '
+                      'Cleanup is paused until they are reset.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('retention_reset'),
+                    onPressed: _resetRetention,
+                    child: const Text('Reset'),
+                  ),
+                ],
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(
               AppSpace.m,
@@ -264,68 +425,120 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                             app.name,
                             style: Theme.of(context).textTheme.titleSmall,
                           ),
-                          subtitle: Text(app.packageName),
-                          trailing: Checkbox(
-                            value: isSelected,
-                            onChanged: (checked) async {
-                              final provider =
-                                  Provider.of<NotificationProvider>(
-                                    context,
-                                    listen: false,
+                          onTap: () => _chooseRetention(app),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(app.packageName),
+                              if (_retention[app.packageName] != null)
+                                Text(
+                                  key: Key('retention_${app.packageName}'),
+                                  'Keep history: ${retentionLabel(_retention[app.packageName]!)}',
+                                  style: Theme.of(context).textTheme.labelSmall,
+                                ),
+                            ],
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                key: Key('low_priority_${app.packageName}'),
+                                tooltip:
+                                    _lowPriority.contains(app.packageName)
+                                        ? 'Low priority in quiet hours (on)'
+                                        : 'Low priority in quiet hours (off)',
+                                icon: Icon(
+                                  _lowPriority.contains(app.packageName)
+                                      ? Icons.bedtime
+                                      : Icons.bedtime_outlined,
+                                ),
+                                onPressed: () async {
+                                  final provider =
+                                      Provider.of<NotificationProvider>(
+                                        context,
+                                        listen: false,
+                                      );
+                                  final on =
+                                      !_lowPriority.contains(app.packageName);
+                                  setState(() {
+                                    if (on) {
+                                      _lowPriority.add(app.packageName);
+                                    } else {
+                                      _lowPriority.remove(app.packageName);
+                                    }
+                                  });
+                                  await provider.setLowPriority(
+                                    app.packageName,
+                                    on,
                                   );
-                              final messenger = ScaffoldMessenger.of(context);
-                              setState(() {
-                                if (checked == true) {
-                                  _excludedApps.remove(app.packageName);
-                                } else {
-                                  _excludedApps.add(app.packageName);
-                                }
-                              });
-                              if (checked == true) {
-                                await provider.includeApp(app.packageName);
-                              } else {
-                                final removed = await provider.excludeApp(
-                                  app.packageName,
-                                );
-                                if (!mounted) return;
-                                messenger
-                                  ..clearSnackBars()
-                                  ..showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        '${app.name} excluded — ${removed.length} notification${removed.length == 1 ? '' : 's'} removed',
-                                      ),
-                                      action: SnackBarAction(
-                                        label: 'UNDO',
-                                        onPressed: () async {
-                                          await provider.includeApp(
-                                            app.packageName,
-                                          );
-                                          await provider.restoreNotifications(
-                                            removed,
-                                          );
-                                          if (mounted) {
-                                            setState(() {
-                                              _excludedApps.remove(
+                                },
+                              ),
+                              Checkbox(
+                                value: isSelected,
+                                onChanged: (checked) async {
+                                  final provider =
+                                      Provider.of<NotificationProvider>(
+                                        context,
+                                        listen: false,
+                                      );
+                                  final messenger = ScaffoldMessenger.of(
+                                    context,
+                                  );
+                                  setState(() {
+                                    if (checked == true) {
+                                      _excludedApps.remove(app.packageName);
+                                    } else {
+                                      _excludedApps.add(app.packageName);
+                                    }
+                                  });
+                                  if (checked == true) {
+                                    await provider.includeApp(app.packageName);
+                                  } else {
+                                    final removed = await provider.excludeApp(
+                                      app.packageName,
+                                    );
+                                    if (!mounted) return;
+                                    messenger
+                                      ..clearSnackBars()
+                                      ..showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            '${app.name} excluded — ${removed.length} notification${removed.length == 1 ? '' : 's'} removed',
+                                          ),
+                                          action: SnackBarAction(
+                                            label: 'UNDO',
+                                            onPressed: () async {
+                                              await provider.includeApp(
                                                 app.packageName,
                                               );
-                                              _sortApps();
-                                              _filterApps();
-                                            });
-                                          }
-                                        },
-                                      ),
-                                      duration: const Duration(seconds: 5),
-                                    ),
-                                  );
-                              }
-                              if (!mounted) return;
-                              // Re-sort in place: no spinner, scroll kept.
-                              setState(() {
-                                _sortApps();
-                                _filterApps();
-                              });
-                            },
+                                              await provider
+                                                  .restoreNotifications(
+                                                    removed,
+                                                  );
+                                              if (mounted) {
+                                                setState(() {
+                                                  _excludedApps.remove(
+                                                    app.packageName,
+                                                  );
+                                                  _sortApps();
+                                                  _filterApps();
+                                                });
+                                              }
+                                            },
+                                          ),
+                                          duration: const Duration(seconds: 5),
+                                        ),
+                                      );
+                                  }
+                                  if (!mounted) return;
+                                  // Re-sort in place: no spinner, scroll kept.
+                                  setState(() {
+                                    _sortApps();
+                                    _filterApps();
+                                  });
+                                },
+                              ),
+                            ],
                           ),
                         );
                       },
@@ -333,6 +546,50 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// What the user picked in [_RetentionDialog]. [days] null means "Default".
+class _RetentionChoice {
+  const _RetentionChoice(this.days);
+  final int? days;
+}
+
+class _RetentionDialog extends StatelessWidget {
+  const _RetentionDialog({
+    required this.appName,
+    required this.current,
+    required this.globalDays,
+  });
+
+  final String appName;
+  final int? current;
+  final int globalDays;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget option(int? days, String label, {String? subtitle}) {
+      return ListTile(
+        key: Key('retention_option_${days ?? 'default'}'),
+        title: Text(label),
+        subtitle: subtitle == null ? null : Text(subtitle),
+        trailing: days == current ? const Icon(Icons.check) : null,
+        onTap: () => Navigator.of(context).pop(_RetentionChoice(days)),
+      );
+    }
+
+    return SimpleDialog(
+      title: Text('Keep history of $appName'),
+      children: [
+        option(
+          null,
+          'Default',
+          subtitle: 'Same as all apps: ${retentionLabel(globalDays)}',
+        ),
+        for (final days in appRetentionChoices)
+          option(days, days == 0 ? 'Forever' : retentionLabel(days)),
+      ],
     );
   }
 }

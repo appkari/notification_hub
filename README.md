@@ -8,14 +8,15 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 - **App Grouping**: Notifications are neatly organized by app for better management
 - **Notification Filtering**: Exclude specific apps from notification capture with a simple long press
 - **Silent and Ongoing Sections**: Below the saved notifications on the home screen, like the Silent section of the notification shade, the app lists the silent and ongoing notifications currently in the notification bar. Tap a silent one to save it in Notification Hub and remove it from the bar. Ongoing notifications (for example foreground services) cannot be removed by any app; tap one to snooze it for a chosen time (Android may refuse). Snoozed ones stay listed with their return time, and each ongoing row has a button for the app's Android notification settings
+- **Quiet Hours and Digest** (off by default): Choose a daily window and mark apps as low priority. During the window their notifications are held and shown as one digest card at the top of the inbox, then return to the inbox when the window ends. Nothing is deleted; held items stay searchable and in exports
 - **Draggable Clear Button**: The Clear All action is a round tick button you can drag anywhere on the screen; it remembers its position
 - **History Search**: Search cleared notifications by title, text, app or channel
 - **One-tap Code Copy**: A "Copy code" chip appears on notifications that carry a one-time code (OTP, login, password and similar)
 - **Channel Controls**: Long press a notification to stop saving its channel or open the system channel settings. Settings lists every channel, and excluded apps have a Remove button; apps that are no longer installed are dropped from that list
 - **Single Status Notification**: One persistent notification shows icons of the latest apps and how many notifications are saved
 - **Dashmon Integration**: View notification statistics and patterns with Dashmon integration
-- **AI Rules (in progress)**: `worker/` holds a Cloudflare Worker that turns a sentence into a notification rule for premium subscribers. The rule model is in the app; the rules screen is not built yet
-- **Privacy Focused**: All data stays on your device with no cloud uploads
+- **AI Rules (free while the app is in testing, premium later)**: Type a sentence and the Rules screen turns it into a notification rule that you confirm before it is saved. `worker/` holds the Cloudflare Worker that does this for premium subscribers
+- **Privacy Focused**: Notifications stay on your device. Nothing leaves it unless you export or back up, share a notification, or use the AI rule helper (it sends the sentence you type, your app names and, once premium is on, your Play subscription token to the Worker and on to OpenAI, never notification text). Android cloud backup is off
 
 ## Roadmap
 
