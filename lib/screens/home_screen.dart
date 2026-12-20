@@ -135,10 +135,9 @@ class _HomeScreenState extends State<HomeScreen>
     final items = _selectedNow(provider);
     if (items.isEmpty) return;
     final save = !NotificationSelection.allSaved(items);
-    final refs = [for (final n in items) (n.packageName, n.id)];
     final messenger = ScaffoldMessenger.of(context);
     _selection.clear();
-    final count = await provider.setSavedMany(refs, save);
+    final count = await provider.setSavedItems(items, save);
     messenger
       ..clearSnackBars()
       ..showSnackBar(
@@ -162,10 +161,9 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _dismissSelected(NotificationProvider provider) async {
     final items = _selectedNow(provider);
     if (items.isEmpty) return;
-    final refs = [for (final n in items) (n.packageName, n.id)];
     final messenger = ScaffoldMessenger.of(context);
     _selection.clear();
-    final removed = await provider.dismissMany(refs);
+    final removed = await provider.dismissItems(items);
     if (removed.isEmpty) return;
     // The snackbar must show even if this screen is gone, or there is no undo.
     messenger

@@ -82,10 +82,7 @@ class NotificationItemWidget extends StatelessWidget {
     return ListenableBuilder(
       listenable: selection,
       builder: (context, _) {
-        final selected = selection.contains(
-          notification.packageName,
-          notification.id,
-        );
+        final selected = selection.containsItem(notification);
         final row = _buildRow(context, selecting: selection.isActive);
         if (!selected) return row;
         final scheme = Theme.of(context).colorScheme;

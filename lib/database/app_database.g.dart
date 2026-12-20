@@ -9,6 +9,19 @@ class $NotificationsTable extends Notifications
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $NotificationsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _rowIdMeta = const VerificationMeta('rowId');
+  @override
+  late final GeneratedColumn<int> rowId = GeneratedColumn<int>(
+    'row_id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<String> id = GeneratedColumn<String>(
@@ -156,6 +169,7 @@ class $NotificationsTable extends Notifications
   );
   @override
   List<GeneratedColumn> get $columns => [
+    rowId,
     id,
     packageName,
     appName,
@@ -182,6 +196,12 @@ class $NotificationsTable extends Notifications
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('row_id')) {
+      context.handle(
+        _rowIdMeta,
+        rowId.isAcceptableOrUnknown(data['row_id']!, _rowIdMeta),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     } else if (isInserting) {
@@ -282,11 +302,16 @@ class $NotificationsTable extends Notifications
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {packageName, id};
+  Set<GeneratedColumn> get $primaryKey => {rowId};
   @override
   Notification map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return Notification(
+      rowId:
+          attachedDatabase.typeMapping.read(
+            DriftSqlType.int,
+            data['${effectivePrefix}row_id'],
+          )!,
       id:
           attachedDatabase.typeMapping.read(
             DriftSqlType.string,
@@ -358,6 +383,14 @@ class $NotificationsTable extends Notifications
 }
 
 class Notification extends DataClass implements Insertable<Notification> {
+  /// Row identity (schema 9). Each active notification is its own row: an app
+  /// that reuses an id for another message must not replace the first one, and
+  /// an undo must not replace a newer message, so package plus id cannot be
+  /// the key. Look up by package and id with `idx_notifications_package_id`
+  /// (not unique). The provider hands out the values (see
+  /// `NotificationProvider`), so a row keeps one identity from the moment it
+  /// is shown until it is dismissed.
+  final int rowId;
   final String id;
   final String packageName;
   final String appName;
@@ -374,6 +407,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   /// Bookmarked by the user. Saved rows survive history pruning and clearing.
   final bool saved;
   const Notification({
+    required this.rowId,
     required this.id,
     required this.packageName,
     required this.appName,
@@ -391,6 +425,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['row_id'] = Variable<int>(rowId);
     map['id'] = Variable<String>(id);
     map['package_name'] = Variable<String>(packageName);
     map['app_name'] = Variable<String>(appName);
@@ -417,6 +452,7 @@ class Notification extends DataClass implements Insertable<Notification> {
 
   NotificationsCompanion toCompanion(bool nullToAbsent) {
     return NotificationsCompanion(
+      rowId: Value(rowId),
       id: Value(id),
       packageName: Value(packageName),
       appName: Value(appName),
@@ -448,6 +484,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return Notification(
+      rowId: serializer.fromJson<int>(json['rowId']),
       id: serializer.fromJson<String>(json['id']),
       packageName: serializer.fromJson<String>(json['packageName']),
       appName: serializer.fromJson<String>(json['appName']),
@@ -467,6 +504,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'rowId': serializer.toJson<int>(rowId),
       'id': serializer.toJson<String>(id),
       'packageName': serializer.toJson<String>(packageName),
       'appName': serializer.toJson<String>(appName),
@@ -484,6 +522,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   }
 
   Notification copyWith({
+    int? rowId,
     String? id,
     String? packageName,
     String? appName,
@@ -498,6 +537,7 @@ class Notification extends DataClass implements Insertable<Notification> {
     Value<String?> channelName = const Value.absent(),
     bool? saved,
   }) => Notification(
+    rowId: rowId ?? this.rowId,
     id: id ?? this.id,
     packageName: packageName ?? this.packageName,
     appName: appName ?? this.appName,
@@ -514,6 +554,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   );
   Notification copyWithCompanion(NotificationsCompanion data) {
     return Notification(
+      rowId: data.rowId.present ? data.rowId.value : this.rowId,
       id: data.id.present ? data.id.value : this.id,
       packageName:
           data.packageName.present ? data.packageName.value : this.packageName,
@@ -538,6 +579,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   @override
   String toString() {
     return (StringBuffer('Notification(')
+          ..write('rowId: $rowId, ')
           ..write('id: $id, ')
           ..write('packageName: $packageName, ')
           ..write('appName: $appName, ')
@@ -557,6 +599,7 @@ class Notification extends DataClass implements Insertable<Notification> {
 
   @override
   int get hashCode => Object.hash(
+    rowId,
     id,
     packageName,
     appName,
@@ -575,6 +618,7 @@ class Notification extends DataClass implements Insertable<Notification> {
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is Notification &&
+          other.rowId == this.rowId &&
           other.id == this.id &&
           other.packageName == this.packageName &&
           other.appName == this.appName &&
@@ -591,6 +635,7 @@ class Notification extends DataClass implements Insertable<Notification> {
 }
 
 class NotificationsCompanion extends UpdateCompanion<Notification> {
+  final Value<int> rowId;
   final Value<String> id;
   final Value<String> packageName;
   final Value<String> appName;
@@ -604,8 +649,8 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
   final Value<String?> channelId;
   final Value<String?> channelName;
   final Value<bool> saved;
-  final Value<int> rowid;
   const NotificationsCompanion({
+    this.rowId = const Value.absent(),
     this.id = const Value.absent(),
     this.packageName = const Value.absent(),
     this.appName = const Value.absent(),
@@ -619,9 +664,9 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
     this.saved = const Value.absent(),
-    this.rowid = const Value.absent(),
   });
   NotificationsCompanion.insert({
+    this.rowId = const Value.absent(),
     required String id,
     required String packageName,
     required String appName,
@@ -635,7 +680,6 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     this.channelId = const Value.absent(),
     this.channelName = const Value.absent(),
     this.saved = const Value.absent(),
-    this.rowid = const Value.absent(),
   }) : id = Value(id),
        packageName = Value(packageName),
        appName = Value(appName),
@@ -643,6 +687,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
        body = Value(body),
        timestamp = Value(timestamp);
   static Insertable<Notification> custom({
+    Expression<int>? rowId,
     Expression<String>? id,
     Expression<String>? packageName,
     Expression<String>? appName,
@@ -656,9 +701,9 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     Expression<String>? channelId,
     Expression<String>? channelName,
     Expression<bool>? saved,
-    Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
+      if (rowId != null) 'row_id': rowId,
       if (id != null) 'id': id,
       if (packageName != null) 'package_name': packageName,
       if (appName != null) 'app_name': appName,
@@ -672,11 +717,11 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
       if (channelId != null) 'channel_id': channelId,
       if (channelName != null) 'channel_name': channelName,
       if (saved != null) 'saved': saved,
-      if (rowid != null) 'rowid': rowid,
     });
   }
 
   NotificationsCompanion copyWith({
+    Value<int>? rowId,
     Value<String>? id,
     Value<String>? packageName,
     Value<String>? appName,
@@ -690,9 +735,9 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     Value<String?>? channelId,
     Value<String?>? channelName,
     Value<bool>? saved,
-    Value<int>? rowid,
   }) {
     return NotificationsCompanion(
+      rowId: rowId ?? this.rowId,
       id: id ?? this.id,
       packageName: packageName ?? this.packageName,
       appName: appName ?? this.appName,
@@ -706,13 +751,15 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
       saved: saved ?? this.saved,
-      rowid: rowid ?? this.rowid,
     );
   }
 
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (rowId.present) {
+      map['row_id'] = Variable<int>(rowId.value);
+    }
     if (id.present) {
       map['id'] = Variable<String>(id.value);
     }
@@ -752,15 +799,13 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
     if (saved.present) {
       map['saved'] = Variable<bool>(saved.value);
     }
-    if (rowid.present) {
-      map['rowid'] = Variable<int>(rowid.value);
-    }
     return map;
   }
 
   @override
   String toString() {
     return (StringBuffer('NotificationsCompanion(')
+          ..write('rowId: $rowId, ')
           ..write('id: $id, ')
           ..write('packageName: $packageName, ')
           ..write('appName: $appName, ')
@@ -773,8 +818,7 @@ class NotificationsCompanion extends UpdateCompanion<Notification> {
           ..write('hasContentIntent: $hasContentIntent, ')
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName, ')
-          ..write('saved: $saved, ')
-          ..write('rowid: $rowid')
+          ..write('saved: $saved')
           ..write(')'))
         .toString();
   }
@@ -1676,6 +1720,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
 
 typedef $$NotificationsTableCreateCompanionBuilder =
     NotificationsCompanion Function({
+      Value<int> rowId,
       required String id,
       required String packageName,
       required String appName,
@@ -1689,10 +1734,10 @@ typedef $$NotificationsTableCreateCompanionBuilder =
       Value<String?> channelId,
       Value<String?> channelName,
       Value<bool> saved,
-      Value<int> rowid,
     });
 typedef $$NotificationsTableUpdateCompanionBuilder =
     NotificationsCompanion Function({
+      Value<int> rowId,
       Value<String> id,
       Value<String> packageName,
       Value<String> appName,
@@ -1706,7 +1751,6 @@ typedef $$NotificationsTableUpdateCompanionBuilder =
       Value<String?> channelId,
       Value<String?> channelName,
       Value<bool> saved,
-      Value<int> rowid,
     });
 
 class $$NotificationsTableFilterComposer
@@ -1718,6 +1762,11 @@ class $$NotificationsTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get rowId => $composableBuilder(
+    column: $table.rowId,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -1793,6 +1842,11 @@ class $$NotificationsTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get rowId => $composableBuilder(
+    column: $table.rowId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -1868,6 +1922,9 @@ class $$NotificationsTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get rowId =>
+      $composableBuilder(column: $table.rowId, builder: (column) => column);
+
   GeneratedColumn<String> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -1949,6 +2006,7 @@ class $$NotificationsTableTableManager
               ),
           updateCompanionCallback:
               ({
+                Value<int> rowId = const Value.absent(),
                 Value<String> id = const Value.absent(),
                 Value<String> packageName = const Value.absent(),
                 Value<String> appName = const Value.absent(),
@@ -1962,8 +2020,8 @@ class $$NotificationsTableTableManager
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
                 Value<bool> saved = const Value.absent(),
-                Value<int> rowid = const Value.absent(),
               }) => NotificationsCompanion(
+                rowId: rowId,
                 id: id,
                 packageName: packageName,
                 appName: appName,
@@ -1977,10 +2035,10 @@ class $$NotificationsTableTableManager
                 channelId: channelId,
                 channelName: channelName,
                 saved: saved,
-                rowid: rowid,
               ),
           createCompanionCallback:
               ({
+                Value<int> rowId = const Value.absent(),
                 required String id,
                 required String packageName,
                 required String appName,
@@ -1994,8 +2052,8 @@ class $$NotificationsTableTableManager
                 Value<String?> channelId = const Value.absent(),
                 Value<String?> channelName = const Value.absent(),
                 Value<bool> saved = const Value.absent(),
-                Value<int> rowid = const Value.absent(),
               }) => NotificationsCompanion.insert(
+                rowId: rowId,
                 id: id,
                 packageName: packageName,
                 appName: appName,
@@ -2009,7 +2067,6 @@ class $$NotificationsTableTableManager
                 channelId: channelId,
                 channelName: channelName,
                 saved: saved,
-                rowid: rowid,
               ),
           withReferenceMapper:
               (p0) =>

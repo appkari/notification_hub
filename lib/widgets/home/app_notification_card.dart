@@ -395,9 +395,7 @@ class AppNotificationCardState extends State<AppNotificationCard> {
                             // Without a key, State is matched by position, so after
                             // one item is swiped away the next one inherits its
                             // "dismissed" flag and disappears.
-                            key: ValueKey(
-                              '${notification.packageName}|${notification.id}',
-                            ),
+                            key: ValueKey(notification.rowKey),
                             notification: notification,
                             selection: widget.selection,
                             onDismissed: (notificationId) {},

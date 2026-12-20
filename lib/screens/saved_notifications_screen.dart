@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart' show Consumer;
 
+import '../models/message_key.dart' show MessageKey;
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/share_service.dart' show ShareService;
 import '../widgets/empty_state.dart' show EmptyState;
@@ -32,7 +33,7 @@ class SavedNotificationsScreen extends StatelessWidget {
             itemBuilder: (context, index) {
               final n = saved[index];
               return ListTile(
-                key: ValueKey('saved-${n.packageName}|${n.id}'),
+                key: ValueKey('saved-${MessageKey.of(n).dedupeKey}'),
                 leading: CircleAvatar(
                   child: Text(
                     n.appName.isEmpty
