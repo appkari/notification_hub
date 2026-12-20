@@ -300,11 +300,10 @@ class NotificationService {
             );
 
             // Only the notification "Send test notification" posts is let through.
-            // The Android side marks it with an extra (sent as text) and drops every
+            // The Android side marks it (isTestNotification) and drops every
             // other notification of this app before it gets here.
             final isTestNotification =
-                notificationData['extra_is_test_notification']?.toString() ==
-                'true';
+                notificationData['isTestNotification'] == true;
 
             // Block persistent summary notifications (they have specific characteristics)
             final isPersistentSummary =

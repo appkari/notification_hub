@@ -160,9 +160,13 @@ class FakeService implements NotificationService {
 
 class FakeIcons implements IconCacheService {
   Duration delay = Duration.zero;
+  final cached = <String>[];
   @override
-  Future<void> cacheIcon(String packageName, String base64Icon) =>
-      Future<void>.delayed(delay);
+  Future<void> cacheIcon(String packageName, String base64Icon) {
+    cached.add(packageName);
+    return Future<void>.delayed(delay);
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -878,6 +882,30 @@ void main() {
       await settle(h.provider);
       expect(h.provider.notifications.single.iconData, 'ICON64');
     });
+
+    test(
+      'events that carry no icon at all are saved and cache nothing',
+      () async {
+        final h = Harness();
+        addTearDown(h.provider.dispose);
+        await h.provider.testInitialize();
+        // The native side sends an icon once per package; later events have none.
+        h.service.queued.add(note('1', title: 'first'));
+        h.service.queued.add(note('2', title: 'second'));
+        h.service.signals.add(<String, String>{});
+        await until(() => h.provider.notifications.length == 2);
+        await settle(h.provider);
+        expect(h.provider.notifications.map((n) => n.title).toSet(), {
+          'first',
+          'second',
+        });
+        expect(
+          h.provider.notifications.every((n) => n.iconData == null),
+          isTrue,
+        );
+        expect(h.icons.cached, isEmpty);
+      },
+    );
   });
 
   group('shade removal follows the keep decision', () {
