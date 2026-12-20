@@ -270,6 +270,24 @@ void main() {
         expect(async.nonPeriodicTimerCount, 0);
       });
     });
+
+    test('arming again cancels the earlier timer of the same map', () {
+      fakeAsync((async) {
+        final r = _Rig(_ColumnStore());
+        r.ledger.setHold('com.a|1#1', 1500);
+        r.ledger.setHold('com.a|2#2', 3000);
+        expect(async.nonPeriodicTimerCount, 1, reason: 'one hold timer');
+        r.ledger.setSnooze('com.a|3#3', 1500);
+        r.ledger.setSnooze('com.a|4#4', 3000);
+        expect(async.nonPeriodicTimerCount, 2, reason: 'one per map');
+        r.holdNow = r.wallNow = 4000;
+        async.elapse(const Duration(seconds: 5));
+        async.flushMicrotasks();
+        expect(r.ledger.heldKeys, isEmpty);
+        expect(r.expired, 2, reason: 'one expiry per map');
+        expect(async.nonPeriodicTimerCount, 0);
+      });
+    });
   });
 
   group('editing', () {
