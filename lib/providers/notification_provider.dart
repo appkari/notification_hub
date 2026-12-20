@@ -256,6 +256,16 @@ class NotificationProvider with ChangeNotifier {
     if (heldChanged) _saveHeld();
   }
 
+  /// The keys of the held rows, for tests.
+  @visibleForTesting
+  Set<String> get heldKeysForTest => _heldUntil.keys.toSet();
+
+  /// The folded tray keys by row key, for tests.
+  @visibleForTesting
+  Map<String, Set<String>> get foldedTrayKeysForTest => {
+    for (final e in _foldedTrayKeys.entries) e.key: {...e.value},
+  };
+
   /// Forgets the snooze of [n]. Returns true when there was one.
   bool _removeSnooze(AppNotification n) {
     final had = _snoozedUntil.remove(_snoozeKey(n)) != null;
@@ -1804,6 +1814,8 @@ class NotificationProvider with ChangeNotifier {
       // during the awaits above, so the earlier index can point at another item).
       _notifications.removeWhere((n) => _sameRow(n, notification));
       _removeSnooze(notification);
+      if (_heldUntil.remove(_snoozeKey(notification)) != null) _saveHeld();
+      // _removeFromTray above already dropped the row's folded tray keys.
       debugPrint(
         'NotificationProvider: Deleting notification $id from active database...',
       );

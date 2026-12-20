@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Android-only Flutter app that captures, organizes, and manages notifications from all installed apps via `NotificationListenerService`. Built with Flutter 3.50.3 (pinned in `.fvmrc`, also read by Codemagic), Gradle 9.3.1, AGP 9.1.1 with built-in Kotlin.
+Android-only Flutter app that captures, organizes, and manages notifications from all installed apps via `NotificationListenerService`. Built with Flutter 3.50.3 (pinned in `.fvmrc`, also read by Codemagic), Gradle 9.5.0 (wrapper), AGP 9.3.1 with built-in Kotlin.
 
 **Package**: `in.appkari.notihub` (production) / `in.appkari.notihub.dev` (development)  
 **Min SDK**: Android API 21+

@@ -4,7 +4,9 @@ import 'package:provider/provider.dart';
 import '../../providers/notification_provider.dart';
 import '../../theme/app_theme.dart' show AppSpace;
 import '../../models/notification_model.dart' show AppNotification;
-import '../../utils/notification_search.dart' show filterGroupedNotifications;
+import '../../utils/notification_search.dart'
+    show BodyMasked, bodyMaskedWith, filterGroupedNotifications;
+import '../privacy/privacy_lock_gate.dart' show PrivacyScope;
 import '../../utils/notification_selection.dart' show NotificationSelection;
 import '../empty_state.dart' show EmptyState;
 import '../../utils/notification_search.dart' show notificationMatches;
@@ -37,6 +39,9 @@ class NotificationListViewState extends State<NotificationListView> {
 
   bool get _searching => _query.trim().isNotEmpty;
 
+  BodyMasked? _bodyMasked(BuildContext context) =>
+      bodyMaskedWith(PrivacyScope.maybeOf(context)?.isMasked);
+
   /// The notifications the list shows right now (all of them, or the search
   /// matches), which is what "select all" applies to.
   List<AppNotification> visibleNotifications() {
@@ -44,6 +49,7 @@ class NotificationListViewState extends State<NotificationListView> {
     return filterGroupedNotifications(
       provider.getNotificationsByApp(),
       _query,
+      bodyMasked: _bodyMasked(context),
     ).values.expand((e) => e).toList();
   }
 
@@ -62,6 +68,7 @@ class NotificationListViewState extends State<NotificationListView> {
         final groupedNotifications = filterGroupedNotifications(
           provider.getNotificationsByApp(),
           _query,
+          bodyMasked: _bodyMasked(context),
         );
         final appEntries =
             groupedNotifications.entries
@@ -79,7 +86,15 @@ class NotificationListViewState extends State<NotificationListView> {
         final allHeld = provider.heldNotifications;
         final held =
             _searching
-                ? allHeld.where((n) => notificationMatches(n, _query)).toList()
+                ? allHeld
+                    .where(
+                      (n) => notificationMatches(
+                        n,
+                        _query,
+                        bodyMasked: _bodyMasked(context),
+                      ),
+                    )
+                    .toList()
                 : allHeld;
         final showDigest = held.isNotEmpty;
         final lead = showDigest ? 1 : 0;

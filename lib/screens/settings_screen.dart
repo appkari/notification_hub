@@ -15,6 +15,7 @@ import '../services/export_service.dart' show ExportFormat, ExportService;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
+import '../services/app_version_service.dart';
 import '../utils/excluded_apps.dart' show pruneUninstalledApps;
 import '../theme/app_theme.dart';
 import '../widgets/quiet_hours_settings_section.dart'
@@ -835,12 +836,13 @@ class SettingsScreenState extends State<SettingsScreen>
                 subtitle: const Text(
                   'Notification Hub captures and organizes your notifications',
                 ),
-                onTap: () {
+                onTap: () async {
+                  final version = await AppVersionService.instance.read();
+                  if (!context.mounted) return;
                   showAboutDialog(
                     context: context,
                     applicationName: 'Notification Hub',
-                    applicationVersion: '1.0.0',
-                    applicationLegalese: '© 2023',
+                    applicationVersion: version?.display,
                     children: const [
                       SizedBox(height: AppSpace.l),
                       Text(

@@ -1,3 +1,4 @@
+import 'dart:async' show Completer;
 import 'dart:convert' show jsonDecode;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -125,6 +126,125 @@ void main() {
       await sync.flush();
       expect(calls, 2);
       sync.dispose();
+    });
+  });
+
+  group('HomeWidgetSync retry', () {
+    test('keeps the summary after an error and retries, bounded', () async {
+      var calls = 0;
+      final sent = <String>[];
+      final sync = HomeWidgetSync(
+        send: (j) async {
+          calls++;
+          if (calls <= 2) throw Exception('channel down');
+          sent.add(j);
+        },
+        delay: const Duration(milliseconds: 5),
+      );
+      sync.schedule(const WidgetSummary(count: 1));
+      await sync.flush();
+      expect(calls, 1);
+      // No further schedule: the retry timer alone delivers it.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(calls, 3);
+      expect(sent, hasLength(1));
+      expect(jsonDecode(sent.single)['count'], 1);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(calls, 3);
+      sync.dispose();
+    });
+
+    test('a failing channel is not retried forever', () async {
+      var calls = 0;
+      final sync = HomeWidgetSync(
+        send: (j) async {
+          calls++;
+          throw Exception('channel down');
+        },
+        delay: const Duration(milliseconds: 2),
+        maxRetries: 2,
+      );
+      sync.schedule(const WidgetSummary(count: 1));
+      await sync.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(calls, 3);
+      // The next flush still has the summary.
+      await sync.flush();
+      expect(calls, 4);
+      sync.dispose();
+    });
+
+    test('a newer summary is not replaced by the failed one', () async {
+      final sent = <String>[];
+      var fail = true;
+      late HomeWidgetSync sync;
+      sync = HomeWidgetSync(
+        send: (j) async {
+          if (fail) {
+            fail = false;
+            sync.schedule(const WidgetSummary(count: 9));
+            throw Exception('channel down');
+          }
+          sent.add(j);
+        },
+        delay: const Duration(milliseconds: 5),
+      );
+      sync.schedule(const WidgetSummary(count: 1));
+      await sync.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(sent.map((j) => jsonDecode(j)['count']), [9]);
+      sync.dispose();
+    });
+  });
+
+  group('HomeWidgetSync stale sends', () {
+    test('an older failure after a newer success is not re-sent', () async {
+      final sent = <String>[];
+      final firstGate = Completer<void>();
+      var calls = 0;
+      final sync = HomeWidgetSync(
+        send: (j) async {
+          calls++;
+          if (calls == 1) {
+            await firstGate.future;
+            throw Exception('late failure');
+          }
+          sent.add(j);
+        },
+        delay: const Duration(milliseconds: 5),
+      );
+      sync.schedule(const WidgetSummary(count: 1));
+      final a = sync.flush();
+      sync.schedule(const WidgetSummary(count: 2));
+      await sync.flush();
+      firstGate.complete();
+      await a;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(sent.map((j) => jsonDecode(j)['count']), [2]);
+      expect(calls, 2);
+      sync.dispose();
+    });
+
+    test('dispose during a send leaves nothing to send afterwards', () async {
+      final gate = Completer<void>();
+      var calls = 0;
+      final sync = HomeWidgetSync(
+        send: (j) async {
+          calls++;
+          await gate.future;
+          throw Exception('late failure');
+        },
+        delay: const Duration(milliseconds: 5),
+      );
+      sync.schedule(const WidgetSummary(count: 1));
+      final a = sync.flush();
+      sync.dispose();
+      gate.complete();
+      await a;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      sync.schedule(const WidgetSummary(count: 2));
+      await sync.flush();
+      expect(calls, 1);
     });
   });
 

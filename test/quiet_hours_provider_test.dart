@@ -77,8 +77,35 @@ void main() {
       expect(h.visible, isEmpty);
       expect(h.held, ['2']);
       expect(h.provider.heldNotifications, hasLength(1));
+      // The hold moved to the folded row's key: the old key is not kept.
+      final keys = h.provider.heldKeysForTest;
+      expect(keys, hasLength(1));
+      expect(keys.single, startsWith('com.promo|2#'));
+      expect(keys.any((k) => k.startsWith('com.promo|1#')), isFalse);
       // One hold only: the wake time is the end of the window.
       expect(h.provider.digestReleaseAt, isNotNull);
+    });
+  });
+
+  group('dismissing a held row', () {
+    test('clears its hold and folded tray keys', () async {
+      final h = await _armed(night);
+      addTearDown(h.provider.dispose);
+      AppNotification same(String id, String key) => _n(
+        id,
+        at: night,
+      ).copyWith(title: 'Sale', body: 'same text', key: key);
+      await h.post(same('1', 'k1'));
+      await h.post(same('2', 'k2'));
+      expect(h.provider.heldKeysForTest, hasLength(1));
+      expect(h.provider.foldedTrayKeysForTest, hasLength(1));
+      await h.provider.removeNotification('2', packageName: 'com.promo');
+      expect(h.provider.heldKeysForTest, isEmpty);
+      expect(h.provider.foldedTrayKeysForTest, isEmpty);
+      expect(h.provider.digestReleaseAt, isNull);
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString('quiet_hours_held_until_v1') ?? '{}';
+      expect(saved, '{}');
     });
   });
 

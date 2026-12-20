@@ -9,6 +9,6 @@ returns `{ "rule": { ... } }` in the format of `lib/models/rule_model.dart`.
 - Only the sentence and app names are sent. Notification contents never leave the phone.
 - Model name, product id and daily limit are variables in `wrangler.toml`.
 - Secrets: `OPENAI_API_KEY` and `GOOGLE_SERVICE_ACCOUNT_JSON`. Never commit them.
-- Daily limit per subscriber: bind a KV namespace as `RATE`. Without it there is no limit, so bind it before deploying.
+- Daily limit (`DAILY_LIMIT`, default 30 per day): counted in the KV namespace bound as `RATE` (`notihub-rate`, bound in wrangler.toml and on the deployed worker). Without the binding there is no limit.
 
 Test: `npm test` (Node 20 or later). Deploy: `npx wrangler deploy` from this folder.
