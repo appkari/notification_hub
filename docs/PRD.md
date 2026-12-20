@@ -587,10 +587,10 @@ The Play purchase token is never stored on the device; it exists in memory while
 - Icon buttons have tooltips (for example "Close selection", "Select all", "Clear search"); explicit `Semantics` use is minimal (4 occurrences in `lib/`). No accessibility audit, TalkBack test or large-font test is recorded.
 
 ### 11.5 Testing
-- Dart: 40 test files, about 626 `test` and `testWidgets` cases (counted by pattern at 1.4.9). They cover model, provider, rules, quiet hours, retention, backup, export, privacy lock, widget summary, smart chips, OTP, subscription, new apps, identity and several sweeps.
-- Worker: 18 cases (Node test runner).
-- Kotlin: one unit test file, `PendingEventQueueTest.kt`. It is not run by Codemagic or GitHub Actions (neither runs `gradlew test`).
-- CI: analyze, format check, Dart tests, Worker tests on every push and PR to the listed branches; Codemagic reruns `flutter test` per tag.
+- Dart: 71 test files, about 1,136 `test` and `testWidgets` cases (counted by pattern at `c2e7089`). They cover model, provider, rules, quiet hours, retention, backup, export, privacy lock, widget summary, smart chips, OTP, subscription, new apps, identity and several sweeps.
+- Worker: 38 cases (Node test runner).
+- Kotlin: nine unit test files under `android/app/src/test/`, run by the `kotlin-test` job in `android-test.yml` (`gradle testDevelopmentDebugUnitTest`).
+- CI: analyze, format check, Dart tests, Worker tests and Kotlin tests on every push and PR to the listed branches; Codemagic reruns `flutter test` per tag.
 - Not covered: the `NotificationListenerService` itself, `MainActivity` channel methods, the widget provider, the keepalive service, boot receiver, real Play Billing, real biometrics, the live Worker with OpenAI and Play, and any on-device or UI integration test.
 
 ---
@@ -791,5 +791,5 @@ Note: this table groups by theme and uses PR titles as the source; the exact con
 | Android config | `android/app/src/main/AndroidManifest.xml`, `res/xml/backup_rules.xml`, `data_extraction_rules.xml`, `notihub_widget_info.xml`, `android/app/build.gradle.kts` |
 | Worker | `worker/src/index.js`, `rules.js`, `play.js`, `worker/wrangler.toml`, `worker/test/` |
 | CI and release | `codemagic.yaml`, `.github/workflows/android-test.yml`, `promote-play-release.yml`, `scripts/release.sh`, `patch.sh`, `RELEASE_GUIDE.md`, `shorebird.yaml` |
-| Tests | `test/` (40 files), `worker/test/`, `android/app/src/test/kotlin/in/appkari/notihub/PendingEventQueueTest.kt` |
+| Tests | `test/` (71 files), `worker/test/`, `android/app/src/test/kotlin/in/appkari/notihub/` (9 files) |
 | Docs | `README.md`, `AGENTS.md`, `TODO.md`, `SUBSCRIPTION_SETUP.md` |
