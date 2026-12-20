@@ -628,4 +628,18 @@ void main() {
       });
     });
   });
+
+  group('dispose without use', () {
+    test('a ledger that never held anything disposes cleanly, no timers', () {
+      fakeAsync((async) {
+        final r = _Rig(_PlainStore());
+        r.ledger.dispose();
+        r.ledger.dispose();
+        expect(async.nonPeriodicTimerCount, 0);
+        async.elapse(const Duration(hours: 1));
+        expect(r.expired, 0);
+        expect(r.tracked, 0);
+      });
+    });
+  });
 }

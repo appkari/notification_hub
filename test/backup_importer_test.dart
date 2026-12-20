@@ -91,6 +91,12 @@ class _BulkStore extends _Store implements HistoryImporter {
   }
 }
 
+class _FailingInsertStore extends _Store {
+  @override
+  Future<void> insertHistory(db.NotificationHistoryCompanion entry) async =>
+      throw StateError('disk full');
+}
+
 AppNotification _fromActive(db.Notification r) => AppNotification(
   id: r.id,
   packageName: r.packageName,
@@ -290,5 +296,63 @@ void main() {
     );
     expect(r.calls, isEmpty);
     expect(store.inserted, isEmpty);
+  });
+
+  test('a saved copy in either list means no bookmark is written', () async {
+    // The active copy is not saved, the history copy is: one saved copy is
+    // enough, whichever comes first.
+    final r = _Run(
+      _Store(
+        active: [_activeRow(_n('1'))],
+        history: [_historyRow(_n('1'), saved: true)],
+      ),
+    );
+    final result = await r.run(
+      BackupContents(notifications: [_n('1', saved: true)]),
+    );
+    expect(result.alreadyPresent, 1);
+    expect(result.bookmarksRestored, 0);
+    expect(r.bookmarked, isEmpty);
+  });
+
+  test(
+    'a message twice in the file is added once and counted present',
+    () async {
+      final r = _Run(_Store());
+      final result = await r.run(
+        BackupContents(notifications: [_n('1'), _n('1', saved: true)]),
+      );
+      expect(result.imported, 1);
+      expect(result.alreadyPresent, 1);
+      expect(r.store.inserted, hasLength(1));
+    },
+  );
+
+  test('a failing history insert throws and nothing after it runs', () async {
+    final store = _FailingInsertStore();
+    final r = _Run(store);
+    await expectLater(
+      r.run(
+        BackupContents(retention: const {'com.a': 3}, notifications: [_n('1')]),
+      ),
+      throwsStateError,
+    );
+    // Retention already ran (before the insert); rules and reload did not.
+    expect(r.calls, ['retention:1']);
+  });
+
+  test('a failing rule merge throws before the reload', () async {
+    final r = _Run(_Store());
+    await expectLater(
+      r.importer.run(
+        BackupContents(notifications: [_n('1')]),
+        mergeRetention: (_) async => (applied: 0, unreadable: false),
+        mergeRules: (_) async => throw StateError('rules'),
+        reload: () async => r.calls.add('reload'),
+      ),
+      throwsStateError,
+    );
+    expect(r.calls, isEmpty);
+    expect(r.store.inserted, hasLength(1));
   });
 }

@@ -203,4 +203,22 @@ void main() {
     expect((r.applied, r.unreadable), (0, true));
     expect(await stored(), '[1]');
   });
+
+  test(
+    'an unreadable or missing stored value leaves the default of 7',
+    () async {
+      // A controller that never read the setting at start.
+      SharedPreferences.setMockInitialValues({'historyDays': 'abc'});
+      final fresh = RetentionController(store: _Store(), now: () => t0);
+      expect(fresh.historyDays, 7);
+      await fresh.refreshSettings();
+      expect(fresh.historyDays, 7);
+      SharedPreferences.setMockInitialValues({});
+      await fresh.refreshSettings();
+      expect(fresh.historyDays, 7);
+      // And the start-up read of a missing value is the default too.
+      fresh.readHistoryDays(await SharedPreferences.getInstance());
+      expect(fresh.historyDays, 7);
+    },
+  );
 }

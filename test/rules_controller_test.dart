@@ -262,4 +262,43 @@ void main() {
     expect(r.removed, 1);
     expect(changed, signals);
   });
+
+  test('a task that fails does not stop the ones queued behind it', () async {
+    final failing = c.enqueue<void>(() async => throw StateError('boom'));
+    final next = c.enqueue(() async => 5);
+    await expectLater(failing, throwsStateError);
+    expect(await next, 5);
+  });
+
+  test('a failed update leaves memory and signals alone', () async {
+    await c.add(ignore('a'));
+    final id = c.rules.single.id;
+    final signals = changed;
+    store.failSave = true;
+    await expectLater(c.update(id, ignore('a2')), throwsStateError);
+    expect(c.rules.single.rule.name, 'a');
+    expect(changed, signals);
+    store.failSave = false;
+    expect(await c.update(id, ignore('a3')), isTrue);
+  });
+
+  test(
+    'turnOffRuleFor keeps the log when switching the rule off fails',
+    () async {
+      await c.add(ignore('No promos', words: ['sale']));
+      final id = c.rules.single.id;
+      final e = BlockedEntry.fromNotification(
+        post('x'),
+        reason: BlockedReason.rule,
+        blockedAt: DateTime.now(),
+        ruleId: id,
+        ruleName: 'n',
+      );
+      await log.add(e);
+      store.failSave = true;
+      await expectLater(c.turnOffRuleFor(e), throwsStateError);
+      expect(c.rules.single.enabled, isTrue);
+      expect(await log.load(), hasLength(1));
+    },
+  );
 }

@@ -307,6 +307,30 @@ void main() {
       expect(h.flags(), ['a/1/t=false']);
     });
   });
+
+  group('a message in both lists (derived history id)', () {
+    // History keeps an older derived id (`1~r123`) for the same message.
+    test('notifications returns the active copy', () {
+      final h = _Harness(
+        _PlainStore(),
+        active: [_n('1', minute: 5, saved: true)],
+        history: [_n('1~r123', minute: 5, saved: true)],
+      );
+      expect(h.saved.notifications.map((n) => n.id).toList(), ['1']);
+    });
+
+    test('toggle writes the active copy first, not the history one', () async {
+      final s = _PlainStore();
+      final h = _Harness(
+        s,
+        active: [_n('1', minute: 5)],
+        history: [_n('1~r123', minute: 5)],
+      );
+      await h.saved.toggle(_n('1', minute: 5));
+      expect(s.calls, ['setSaved a 1 true']);
+      expect(h.flags(), ['a/1/t=true', 'a/1~r123/t=true']);
+    });
+  });
 }
 
 /// Fails the first write only.
