@@ -7,6 +7,7 @@ import 'package:provider/provider.dart' show Consumer, Provider;
 import '../../models/notification_model.dart' show AppNotification;
 import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../theme/app_theme.dart' show AppSpace;
+import '../../utils/notification_selection.dart' show NotificationSelection;
 import '../app_icon.dart' show AppIcon;
 import 'notification_item.dart' show DismissibleNotificationItem;
 
@@ -18,11 +19,21 @@ class AppNotificationCard extends StatefulWidget {
   final List<AppNotification> appNotifications;
   final VoidCallback? onDismissed;
 
+  /// False hides the swipe-to-clear gesture. Swiping clears every notification
+  /// of the app, so it is off while the list shows only some of them.
+  final bool dismissible;
+
+  /// Selection state of the home screen. While it is active the header and
+  /// channel rows do nothing, so a tap cannot leave selection mode by accident.
+  final NotificationSelection? selection;
+
   const AppNotificationCard({
     super.key,
     required this.packageName,
     required this.appNotifications,
     this.onDismissed,
+    this.dismissible = true,
+    this.selection,
   });
 
   @override
@@ -211,6 +222,15 @@ class AppNotificationCardState extends State<AppNotificationCard> {
 
   @override
   Widget build(BuildContext context) {
+    final selection = widget.selection;
+    if (selection == null) return _buildCard(context);
+    return ListenableBuilder(
+      listenable: selection,
+      builder: (context, _) => _buildCard(context),
+    );
+  }
+
+  Widget _buildCard(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final newest = widget.appNotifications.first;
@@ -221,7 +241,10 @@ class AppNotificationCardState extends State<AppNotificationCard> {
 
     return Dismissible(
       key: ValueKey(widget.packageName),
-      direction: DismissDirection.horizontal,
+      direction:
+          widget.dismissible && !(widget.selection?.isActive ?? false)
+              ? DismissDirection.horizontal
+              : DismissDirection.none,
       background: _swipeBackground(scheme, Alignment.centerLeft),
       secondaryBackground: _swipeBackground(scheme, Alignment.centerRight),
       onDismissed: (direction) async {
@@ -264,23 +287,32 @@ class AppNotificationCardState extends State<AppNotificationCard> {
               Consumer<NotificationProvider>(
                 builder: (context, provider, _) {
                   final summary = _headerSummary(provider);
+                  final selecting = widget.selection?.isActive ?? false;
                   return InkWell(
-                    onTap: () async {
-                      final success = await provider.launchApp(
-                        widget.packageName,
-                      );
-                      if (!success) {
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Could not launch $appName'),
-                            duration: const Duration(seconds: 2),
-                          ),
-                        );
-                      }
-                    },
+                    onTap:
+                        selecting
+                            ? null
+                            : () async {
+                              final success = await provider.launchApp(
+                                widget.packageName,
+                              );
+                              if (!success) {
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Could not launch $appName'),
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                              }
+                            },
                     onLongPress:
-                        () => _showAppActionsSheet(widget.packageName, appName),
+                        selecting
+                            ? null
+                            : () => _showAppActionsSheet(
+                              widget.packageName,
+                              appName,
+                            ),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(
                         AppSpace.m,
@@ -363,10 +395,9 @@ class AppNotificationCardState extends State<AppNotificationCard> {
                             // Without a key, State is matched by position, so after
                             // one item is swiped away the next one inherits its
                             // "dismissed" flag and disappears.
-                            key: ValueKey(
-                              '${notification.packageName}|${notification.id}',
-                            ),
+                            key: ValueKey(notification.rowKey),
                             notification: notification,
+                            selection: widget.selection,
                             onDismissed: (notificationId) {},
                           ),
                       ],
@@ -390,7 +421,10 @@ class AppNotificationCardState extends State<AppNotificationCard> {
     final theme = Theme.of(context);
     final label = provider.displayChannelName(channelNotifications.first);
     final channelId = channelNotifications.first.channelId;
-    final hasChannel = channelId != null && channelId.isNotEmpty;
+    final hasChannel =
+        channelId != null &&
+        channelId.isNotEmpty &&
+        !(widget.selection?.isActive ?? false);
     return InkWell(
       onTap:
           hasChannel

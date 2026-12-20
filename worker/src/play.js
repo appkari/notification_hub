@@ -2,7 +2,21 @@
 const b64url = (buf) =>
   btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
+// Google access tokens last an hour. Reusing one per isolate keeps a flood of
+// bad purchase tokens from costing a Google sign-in each, which would burn the
+// quota that real subscribers need.
+const tokenCache = new Map();
+const TOKEN_REUSE_MS = 50 * 60 * 1000;
+
 async function accessToken(sa, fetchFn) {
+  const cached = tokenCache.get(sa.client_email);
+  if (cached && cached.until > Date.now()) return cached.token;
+  const token = await mintAccessToken(sa, fetchFn);
+  tokenCache.set(sa.client_email, { token, until: Date.now() + TOKEN_REUSE_MS });
+  return token;
+}
+
+async function mintAccessToken(sa, fetchFn) {
   const now = Math.floor(Date.now() / 1000);
   const enc = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
   const unsigned = `${enc({ alg: "RS256", typ: "JWT" })}.${enc({
@@ -49,6 +63,8 @@ export async function verifySubscription(env, purchaseToken, fetchFn = fetch) {
   const token = await accessToken(sa, fetchFn);
   const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${env.PLAY_PACKAGE}/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`;
   const res = await fetchFn(url, { headers: { authorization: `Bearer ${token}` } });
+  // The cached token was refused: drop it so the next call signs in again.
+  if (res.status === 401) tokenCache.delete(sa.client_email);
   // A bad or unknown token is a clear no. Anything else (Play outage, quota)
   // is not the user's fault, so let the caller answer with a server error.
   if ([400, 404, 410].includes(res.status)) return false;

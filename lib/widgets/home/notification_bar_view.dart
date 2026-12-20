@@ -5,6 +5,8 @@ import '../../models/notification_model.dart'
     show SnoozedNotification, TrayNotification, TraySnapshot;
 import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../theme/app_theme.dart' show AppSpace;
+import '../../utils/message_masking.dart' show maskMessageBody;
+import '../privacy/privacy_reveal.dart' show PrivacyReveal;
 import '../motion.dart' show FadeSlideIn;
 import '../app_icon.dart' show AppIcon;
 import '../section_header.dart' show SectionHeader;
@@ -284,6 +286,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
   /// A row in the notification bar lists. Shared by live and snoozed ones.
   Widget _row({
     required String packageName,
+    required String revealId,
     required String appName,
     required String title,
     required String body,
@@ -317,16 +320,27 @@ class NotificationBarViewState extends State<NotificationBarView> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   if (body.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(
-                        body,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    PrivacyReveal(
+                      packageName: packageName,
+                      id: revealId,
+                      text: body,
+                      builder:
+                          (context, masked, reveal) => Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: masked ? reveal : null,
+                              child: Text(
+                                masked ? maskMessageBody(body) : body,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontStyle: masked ? FontStyle.italic : null,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
                     ),
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
@@ -356,6 +370,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
     final when = sameDay ? until : '${n.until.day}/${n.until.month} $until';
     return _row(
       packageName: n.packageName,
+      revealId: n.key,
       appName: n.appName,
       title: n.title,
       body: n.body,
@@ -391,6 +406,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
 
     return _row(
       packageName: n.packageName,
+      revealId: n.key,
       appName: n.appName,
       title: n.title,
       body: n.body,

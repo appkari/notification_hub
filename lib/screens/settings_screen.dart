@@ -1,3 +1,5 @@
+import 'dart:convert' show utf8;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Consumer, Provider;
 import 'package:notification_listener_service/notification_listener_service.dart'
@@ -7,11 +9,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/notification_provider.dart' show NotificationProvider;
 import '../services/ai_rule_client.dart' show kAiRulesRequirePremium;
+import '../services/backup_service.dart'
+    show BackupContents, BackupFormatException, BackupService;
+import '../services/export_service.dart' show ExportFormat, ExportService;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
 import '../models/notification_model.dart' show NotificationChannelInfo;
 import '../utils/excluded_apps.dart' show pruneUninstalledApps;
 import '../theme/app_theme.dart';
+import '../widgets/quiet_hours_settings_section.dart'
+    show QuietHoursSettingsSection;
+import '../widgets/privacy/privacy_settings_section.dart'
+    show PrivacySettingsSection;
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -312,6 +321,37 @@ class SettingsScreenState extends State<SettingsScreen>
                 },
               ),
 
+              Consumer<NotificationProvider>(
+                builder: (context, provider, _) {
+                  return SwitchListTile(
+                    title: const Text('Collapse repeated notifications'),
+                    subtitle: const Text(
+                      'Show the same message posted again within a minute '
+                      'as one notification.',
+                    ),
+                    value: provider.collapseRepeats,
+                    onChanged: provider.setCollapseRepeats,
+                  );
+                },
+              ),
+              Consumer<NotificationProvider>(
+                builder: (context, provider, _) {
+                  return SwitchListTile(
+                    title: const Text(
+                      'Show latest items on home screen widget',
+                    ),
+                    subtitle: const Text(
+                      'The widget shows only the count by default. If on, it '
+                      'also lists the app and title of the latest items, which '
+                      'anyone can read on your home or lock screen, including '
+                      'OTPs and bank messages.',
+                    ),
+                    value: provider.widgetShowItems,
+                    onChanged: provider.setWidgetShowItems,
+                  );
+                },
+              ),
+
               ListTile(
                 title: const Text('Notification Listener Service'),
                 subtitle: Text(provider.isListening ? 'Enabled' : 'Disabled'),
@@ -385,6 +425,9 @@ class SettingsScreenState extends State<SettingsScreen>
                   return ListTile(
                     // Wrap in ListTile for consistent padding/style
                     title: const Text('Keep History For'),
+                    subtitle: const Text(
+                      'Apps can use their own setting in Manage Apps',
+                    ),
                     trailing: DropdownButton<int>(
                       value: currentDays,
                       items: const [
@@ -402,6 +445,10 @@ class SettingsScreenState extends State<SettingsScreen>
                   );
                 },
               ),
+
+              const QuietHoursSettingsSection(),
+
+              const PrivacySettingsSection(),
 
               _sectionHeading(context, 'Help'),
               ListTile(
@@ -454,6 +501,37 @@ class SettingsScreenState extends State<SettingsScreen>
                 onTap: () => Navigator.pushNamed(context, '/dashboard'),
               ),
 
+              ListTile(
+                leading: const Icon(Icons.bookmark_border),
+                title: const Text('Saved Notifications'),
+                subtitle: const Text('Bookmarked items kept through cleanup'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pushNamed(context, '/saved'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.ios_share),
+                title: const Text('Export history'),
+                subtitle: const Text('Share active and history as JSON or CSV'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _chooseExportFormat,
+              ),
+              ListTile(
+                leading: const Icon(Icons.backup_outlined),
+                title: const Text('Back up everything'),
+                subtitle: const Text(
+                  'Notifications, rules and per-app history settings in one file',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _confirmBackup,
+              ),
+              ListTile(
+                leading: const Icon(Icons.restore),
+                title: const Text('Import / restore'),
+                subtitle: const Text('Add a backup or an exported JSON file'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _importBackup,
+              ),
+
               _sectionHeading(context, 'Apps and channels'),
               ListTile(
                 title: const Text('Manage Apps'),
@@ -470,6 +548,12 @@ class SettingsScreenState extends State<SettingsScreen>
                 subtitle: const Text('Hide, snooze or mark notifications'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(context, '/rules'),
+              ),
+              ListTile(
+                title: const Text('Blocked log'),
+                subtitle: const Text('See what your rules hid'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pushNamed(context, '/blocked'),
               ),
               // Hidden while the premium gate is off, so no purchase is offered
               // for a feature that is free.
@@ -779,8 +863,10 @@ class SettingsScreenState extends State<SettingsScreen>
                           content: const SingleChildScrollView(
                             child: Text(
                               'Notification Hub captures your notifications to display them within the app. '
-                              'No notification data is sent outside of your device. All data is stored locally '
-                              'and is automatically cleared after a certain period to save space. '
+                              'They are kept on your device and cleared after the period you choose. '
+                              'Nothing leaves your device unless you export or back up, share a notification, '
+                              'or use the AI rule helper, which sends the sentence you type, your app names and your Play subscription token to our server and on to OpenAI, '
+                              'never notification text. Android cloud backup is turned off for this app.'
                               '\n\nWe do not collect analytics or telemetry data.',
                             ),
                           ),
@@ -799,6 +885,214 @@ class SettingsScreenState extends State<SettingsScreen>
         },
       ),
     );
+  }
+
+  Future<void> _chooseExportFormat() async {
+    final format = await showModalBottomSheet<ExportFormat>(
+      context: context,
+      builder:
+          (sheetContext) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ListTile(
+                  title: Text('Export history'),
+                  subtitle: Text(
+                    'Active and history notifications. The file contains '
+                    'notification text, so share it with care.',
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.data_object),
+                  title: const Text('JSON'),
+                  onTap: () => Navigator.pop(sheetContext, ExportFormat.json),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.table_chart_outlined),
+                  title: const Text('CSV'),
+                  onTap: () => Navigator.pop(sheetContext, ExportFormat.csv),
+                ),
+              ],
+            ),
+          ),
+    );
+    if (format == null || !mounted) return;
+    await _exportHistory(format);
+  }
+
+  /// True while an export is being built, so a second tap cannot start another.
+  bool _exporting = false;
+
+  Future<void> _exportHistory(ExportFormat format) async {
+    if (_exporting) return;
+    _exporting = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    try {
+      await provider.loadHistory();
+      if (!mounted) return;
+      if (provider.historyLoadError != null) {
+        // loadHistory never throws; sharing now would silently drop history.
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Export cancelled: history could not be loaded'),
+          ),
+        );
+        return;
+      }
+      final items = provider.exportableNotifications;
+      if (items.isEmpty) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Nothing to export')),
+        );
+        return;
+      }
+      await ExportService.export(items, format);
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Export failed: $e')));
+    } finally {
+      _exporting = false;
+    }
+  }
+
+  bool _backingUp = false;
+
+  Future<void> _confirmBackup() async {
+    if (_backingUp) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            title: const Text('Back up everything'),
+            content: const Text(
+              'The backup file contains your notifications as plain text, '
+              'including one-time passwords and bank messages, your rules and '
+              'your per-app history settings. '
+              'Anyone who gets the file can read it. Share it only with '
+              'yourself or an app you trust. Icons and other settings are '
+              'not included.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Share backup'),
+              ),
+            ],
+          ),
+    );
+    if (go != true || !mounted) return;
+    _backingUp = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    try {
+      await provider.loadHistory();
+      if (!mounted) return;
+      if (provider.historyLoadError != null) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Backup cancelled: history could not be loaded'),
+          ),
+        );
+        return;
+      }
+      final text = BackupService.build(
+        notifications: provider.exportableNotifications,
+        rules: provider.rules,
+        retention: await provider.getHistoryRetentionOverrides(),
+      );
+      await ExportService.instance.shareFile(
+        utf8.encode(text),
+        fileName: BackupService.fileName(DateTime.now()),
+        mimeType: 'application/json',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Backup failed: $e')));
+    } finally {
+      _backingUp = false;
+    }
+  }
+
+  bool _importing = false;
+
+  Future<void> _importBackup() async {
+    if (_importing) return;
+    _importing = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    try {
+      final picked = await BackupService.importer.pickFile();
+      if (picked == null || !mounted) return;
+      final BackupContents contents;
+      try {
+        contents = BackupService.parse(picked.bytes);
+      } on BackupFormatException catch (e) {
+        messenger.showSnackBar(SnackBar(content: Text(e.message)));
+        return;
+      }
+      if (contents.notifications.isEmpty &&
+          contents.rules.isEmpty &&
+          contents.retention.isEmpty) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              contents.skippedNotifications + contents.skippedRules > 0
+                  ? 'Nothing valid to import: '
+                      '${contents.skippedNotifications + contents.skippedRules}'
+                      ' invalid entries'
+                  : 'The file has nothing to import',
+            ),
+          ),
+        );
+        return;
+      }
+      final ok = await showDialog<bool>(
+        context: context,
+        builder:
+            (dialogContext) => AlertDialog(
+              title: const Text('Import / restore'),
+              content: Text(
+                'This will add up to ${contents.notifications.length} '
+                'notification${contents.notifications.length == 1 ? '' : 's'} '
+                'to your history and ${contents.rules.length} '
+                'rule${contents.rules.length == 1 ? '' : 's'}. Items already '
+                'on this phone are skipped and no existing notification is '
+                'deleted or overwritten. Imported rules are switched on '
+                'right away and can hide or remove matching notifications, '
+                'so review them under Rules afterwards. Imported '
+                'notifications can contain one-time passwords and bank '
+                'messages.'
+                '${contents.retention.isEmpty ? '' : ' It also adds up to ${contents.retention.length} per-app history setting${contents.retention.length == 1 ? '' : 's'} for apps that have none on this phone. Settings that keep history for less time than your default, and your own settings, are not changed.'}',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('Import'),
+                ),
+              ],
+            ),
+      );
+      if (ok != true) return;
+      // Finish even when the screen is gone: the result still goes to the
+      // messenger taken before the awaits.
+      final result = await provider.importBackup(contents);
+      messenger.showSnackBar(SnackBar(content: Text(result.summary)));
+    } on BackupFormatException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Import failed: $e')));
+    } finally {
+      _importing = false;
+    }
   }
 
   Widget _sectionHeading(BuildContext context, String title) => Padding(

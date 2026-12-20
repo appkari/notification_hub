@@ -13,6 +13,13 @@ class AppNotification {
   final bool hasContentIntent; // Whether the notification has a specific action
   final String? channelId;
   final String? channelName;
+  final bool saved; // Bookmarked: kept through history cleanup
+
+  /// Identity of the stored active row. Package plus id is not enough: an app
+  /// can reuse an id, and an undo can bring back a message next to a newer one.
+  /// Null for a post that is not stored yet, and for items that came from
+  /// history. Not part of [toMap].
+  final int? rowId;
 
   /// True for an event replayed from the Android queue. Not stored.
   final bool fromQueue;
@@ -31,11 +38,26 @@ class AppNotification {
     this.channelId,
     this.channelName,
     this.fromQueue = false,
+    this.saved = false,
+    this.rowId,
   });
 
+  /// Names this row in lists and selections. Two rows can share a package and
+  /// id, so the row id is used once the row is stored; it does not include the
+  /// id, so it survives a fold (the row takes the id of the newer post).
+  String get rowKey =>
+      rowId == null ? '$packageName|$id' : '$packageName#$rowId';
+
   factory AppNotification.fromMap(Map<String, dynamic> map) {
+    // Apps may reuse the same id with different tags (e.g. chat apps), so a
+    // non-empty tag becomes part of the identity. Built only here so post and
+    // removal events agree. toMap() never emits 'tag', so stored maps re-read
+    // without re-appending it.
+    final rawTag = map['tag'];
+    final tag = rawTag is String && rawTag.isNotEmpty ? rawTag : null;
+    final baseId = map['id']?.toString() ?? '';
     return AppNotification(
-      id: map['id']?.toString() ?? '',
+      id: tag == null ? baseId : '$baseId|$tag',
       packageName: map['packageName'] ?? '',
       appName: map['appName'] ?? 'Unknown App',
       title: map['title'] ?? '',
@@ -50,6 +72,7 @@ class AppNotification {
       channelId: map['channelId']?.toString(),
       channelName: map['channelName']?.toString(),
       fromQueue: map['fromQueue'] == true,
+      saved: map['saved'] == true,
     );
   }
 
@@ -67,6 +90,7 @@ class AppNotification {
       'hasContentIntent': hasContentIntent,
       'channelId': channelId,
       'channelName': channelName,
+      'saved': saved,
     };
   }
 
@@ -83,6 +107,9 @@ class AppNotification {
     bool? hasContentIntent,
     String? channelId,
     String? channelName,
+    bool? saved,
+    int? rowId,
+    bool clearKey = false,
   }) {
     return AppNotification(
       id: id ?? this.id,
@@ -93,11 +120,13 @@ class AppNotification {
       timestamp: timestamp ?? this.timestamp,
       iconData: iconData ?? this.iconData,
       isRemoved: isRemoved ?? this.isRemoved,
-      key: key ?? this.key,
+      key: clearKey ? null : (key ?? this.key),
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
       fromQueue: fromQueue,
+      saved: saved ?? this.saved,
+      rowId: rowId ?? this.rowId,
     );
   }
 }

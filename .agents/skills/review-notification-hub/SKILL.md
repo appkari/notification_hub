@@ -20,7 +20,7 @@ skill requires.
 
 ## Data safety
 - A failed database read must never delete saved notifications or history.
-- Notification identity is package plus id (plus key). An id alone collides across apps.
+- Notification identity is package plus id (plus key). An id alone collides across apps. An app can also reuse an id for another message, so an active row is named by its row id (`rowId`/`rowKey`), never by package and id alone; a post updates a row only when it is that notification's live update (same tray key).
 - After an `await`, do not use an index found before it. Re-find the item by identity.
 - A schema change needs a migration, a version bump, regenerated `app_database.g.dart`
   and a test that upgrades from the previous version.
