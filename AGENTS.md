@@ -64,7 +64,7 @@ lib/
 ├── models/       — AppNotification, NotificationChannelInfo, SubscriptionModel
 ├── providers/    — ChangeNotifier providers
 ├── screens/      — Home, Settings, Dashboard, History, Detail, AppManagement, Subscription
-├── services/     — NotificationService (native bridge), NotificationStore, IngestPipeline (pure ingest decision), RetentionController (history retention settings and pruning), IconCacheService, SubscriptionService
+├── services/     — NotificationService (native bridge), NotificationStore, IngestPipeline (pure ingest decision), RetentionController (history retention settings and pruning), DeadlineLedger (snooze and quiet-hours hold deadlines), IconCacheService, SubscriptionService
 └── widgets/
     └── home/     — PermissionRequestWidget, NotificationListView, AppNotificationCard, NotificationItemWidget
 
