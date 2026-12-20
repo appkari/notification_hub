@@ -68,8 +68,39 @@ abstract interface class MessageStore {
   Future<void> deleteHistoryMessage(MessageKey key);
 }
 
+/// Optional capability of a store: keep the snooze and quiet-hours hold of an
+/// active row with the row itself (columns `snoozed_until`, `held_until`), so
+/// a crash cannot leave them out of step with the messages. Stores without it
+/// keep both in SharedPreferences (the schema 9 way); the provider falls back
+/// to that.
+abstract interface class DeadlineStore {
+  /// Sets (epoch millis) or clears (null) the snooze of these row ids.
+  Future<void> setSnoozes(Map<int, int?> changes);
+
+  /// Sets (epoch millis) or clears (null) the quiet-hours hold of these rows.
+  Future<void> setHolds(Map<int, int?> changes);
+}
+
+/// Optional capability of a store: search messages in the database instead of
+/// in memory.
+abstract interface class MessageSearch {
+  /// Active messages whose title, text or app name contain [query].
+  Future<List<Notification>> searchNotifications(String query, {int limit});
+
+  /// Archived messages (history) matching [query] the same way.
+  Future<List<NotificationHistoryData>> searchHistory(
+    String query, {
+    int limit,
+  });
+}
+
 class DriftNotificationStore
-    implements NotificationStore, HistoryImporter, MessageStore {
+    implements
+        NotificationStore,
+        HistoryImporter,
+        MessageStore,
+        DeadlineStore,
+        MessageSearch {
   DriftNotificationStore([AppDatabase? database])
     : _database = database ?? AppDatabase();
 
@@ -141,4 +172,23 @@ class DriftNotificationStore
   @override
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries) =>
       _database.restoreFromHistory(entries);
+
+  @override
+  Future<void> setSnoozes(Map<int, int?> changes) =>
+      _database.setSnoozes(changes);
+
+  @override
+  Future<void> setHolds(Map<int, int?> changes) => _database.setHolds(changes);
+
+  @override
+  Future<List<Notification>> searchNotifications(
+    String query, {
+    int limit = 500,
+  }) => _database.searchNotifications(query, limit: limit);
+
+  @override
+  Future<List<NotificationHistoryData>> searchHistory(
+    String query, {
+    int limit = 500,
+  }) => _database.searchHistory(query, limit: limit);
 }

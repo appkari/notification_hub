@@ -167,10 +167,15 @@ const tooLargeMessage = 'That file is too large to be a backup';
 
 /// Builds and validates backup files.
 ///
-/// A backup is JSON: `{"app":"notification_hub","format":1,"notifications":[..],
+/// A backup is JSON: `{"app":"notification_hub","format":2,"notifications":[..],
 /// "rules":[..],"retention":{..}}`. "retention" (package to days, 0 means
-/// forever) is optional. The older "Export history" JSON (a bare list of
-/// notifications) is accepted too. Icons are never written or read.
+/// forever) is optional. Format 2 (schema 10) adds `"state"` to each
+/// notification: `"active"` for a message that was in the notification list
+/// when the backup was made, `"archived"` for history. Format 1 files (no
+/// `state`) and the older "Export history" JSON (a bare list of notifications)
+/// are still read. An import adds every message to history whatever its state
+/// (a backup never brings notifications back into the active list). Icons,
+/// snoozes and quiet-hours holds are never written or read.
 class BackupService {
   BackupService._();
 
@@ -178,7 +183,10 @@ class BackupService {
   static ImportDelegate importer = const FilePickerImportDelegate();
 
   static const appId = 'notification_hub';
-  static const currentFormat = 1;
+  static const currentFormat = 2;
+
+  /// The oldest format [parse] still reads.
+  static const oldestFormat = 1;
 
   static const maxFileBytes = 25 * 1024 * 1024;
   static const maxNotifications = 100000;
@@ -204,6 +212,7 @@ class BackupService {
     required List<AppNotification> notifications,
     required List<StoredRule> rules,
     Map<String, int> retention = const {},
+    Set<String> activeKeys = const {},
     DateTime? now,
   }) {
     final map = {
@@ -222,6 +231,10 @@ class BackupService {
             'channelId': n.channelId,
             'channelName': n.channelName,
             'saved': n.saved,
+            'state':
+                activeKeys.contains(MessageKey.of(n).dedupeKey)
+                    ? 'active'
+                    : 'archived',
           },
       ],
       'rules': [for (final r in rules) r.toJson()],
@@ -258,6 +271,7 @@ class BackupService {
     }
 
     final Object? rawNotifications;
+    var checkState = false;
     Object? rawRules;
     Object? rawRetention;
     if (decoded is List) {
@@ -270,7 +284,7 @@ class BackupService {
         );
       }
       final format = decoded['format'];
-      if (format is! int || format < 1) {
+      if (format is! int || format < oldestFormat) {
         throw const BackupFormatException('Unknown backup format');
       }
       if (format > currentFormat) {
@@ -279,6 +293,7 @@ class BackupService {
           'Update the app to restore it',
         );
       }
+      checkState = format >= 2;
       rawNotifications = decoded['notifications'];
       rawRules = decoded['rules'];
       rawRetention = decoded['retention'];
@@ -306,7 +321,7 @@ class BackupService {
     var skipped = 0;
     var dupes = 0;
     for (final e in list) {
-      final n = _parseNotification(e, latest);
+      final n = _parseNotification(e, latest, checkState: checkState);
       if (n == null) {
         skipped++;
       } else if (!seen.add(MessageKey.of(n).dedupeKey)) {
@@ -351,7 +366,11 @@ class BackupService {
     return v;
   }
 
-  static AppNotification? _parseNotification(Object? e, DateTime latest) {
+  static AppNotification? _parseNotification(
+    Object? e,
+    DateTime latest, {
+    bool checkState = false,
+  }) {
     if (e is! Map) return null;
     final pkg = _text(e['package'], maxPackageLength, required: true);
     if (pkg == null) return null;
@@ -392,6 +411,12 @@ class BackupService {
 
     final saved = e['saved'];
     if (saved != null && saved is! bool) return null;
+    if (checkState) {
+      final state = e['state'];
+      if (state != null && state != 'active' && state != 'archived') {
+        return null;
+      }
+    }
 
     return AppNotification(
       id: id,

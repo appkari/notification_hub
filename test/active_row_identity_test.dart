@@ -1,4 +1,4 @@
-import 'dart:convert' show jsonDecode, utf8;
+import 'dart:convert' show utf8;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:drift/native.dart' show NativeDatabase;
@@ -233,7 +233,7 @@ void main() {
     test(
       'keeps the original snooze deadline and one persisted entry',
       () async {
-        final (p, _, _) = await real();
+        final (p, d, _) = await real();
         await p.addRule(
           rule({
             'action': 'snooze',
@@ -243,22 +243,20 @@ void main() {
         );
         await p.debugIngest(post('1', 'k1'));
         await settle(p);
-        var prefs = await SharedPreferences.getInstance();
-        final first =
-            (jsonDecode(prefs.getString('rule_snoozed_until_v1')!) as Map)
-                    .values
-                    .single
-                as int;
+        // The deadline is a column of the stored row (schema 10).
+        Future<List<db.StoredMessage>> snoozedRows() async => [
+          for (final r in await d.select(d.messages).get())
+            if (r.snoozedUntil != null) r,
+        ];
+        final first = (await snoozedRows()).single.snoozedUntil!;
         await Future<void>.delayed(const Duration(milliseconds: 20));
         await p.debugIngest(post('2', 'k2', sec: 5));
         await settle(p);
         expect(p.notifications, isEmpty);
-        prefs = await SharedPreferences.getInstance();
-        final saved =
-            jsonDecode(prefs.getString('rule_snoozed_until_v1')!) as Map;
+        final saved = await snoozedRows();
         expect(saved, hasLength(1));
-        expect(saved.keys.single, startsWith('com.a|2#'));
-        expect(saved.values.single, first);
+        expect(saved.single.id, '2');
+        expect(saved.single.snoozedUntil, first);
       },
       skip: sqliteSkip,
     );

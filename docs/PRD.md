@@ -201,7 +201,7 @@ Status: shipped in 1.4.0 (PR #32).
 
 Status: shipped as two mechanisms. There is no per-item "snooze" button for ordinary notifications.
 
-- Rule snooze (6.5): a matching notification is saved but hidden for N minutes (1 to 1440), then returns. Deadlines persist in `rule_snoozed_until_v1`. A running snooze is not extended by later updates of the same row. Folding a repeat keeps the original deadline.
+- Rule snooze (6.5): a matching notification is saved but hidden for N minutes (1 to 1440), then returns. Deadlines persist in the `snoozed_until` column of the row (schema 10; before that in `rule_snoozed_until_v1`). A running snooze is not extended by later updates of the same row. Folding a repeat keeps the original deadline.
 - Ongoing snooze (6.3): Android-level snooze of ongoing notifications, tracked in `snoozedOngoing`.
 - Rule-snoozed items are left out of the visible list, the widget count and the status notification count, and Clear All does not clear them (stated in its confirmation dialog).
 
@@ -351,8 +351,8 @@ Status: shipped 1.4.8 (PR #96).
 Status: export 1.4.7 (PR #88); backup and import 1.4.8 (PRs #92, #94).
 
 - Export history (Settings): active plus history, one entry per message, as JSON or CSV through the share sheet. Fields: package, appName, id, title, body, timestamp (UTC ISO), channelId, channelName, saved. Icons are never included. "Nothing to export" and "history could not be loaded" are explicit messages.
-- Back up everything: JSON file `{"app":"notification_hub","format":1,"exportedAt","notifications","rules","retention"}` shared by the user (not stored by the app, not uploaded by it).
-- Import / restore: picks a backup or an exported JSON file. Validated before anything is written: max 25 MiB, max 100000 notifications, max 1000 rules, a newer format is refused with a message, malformed entries are counted and skipped, duplicates inside the file are counted. Imported messages go to history and are skipped when the same message already exists; bookmarks are applied to stored copies; rules are added unless identical or the 50 limit is full; per-app retention is added for apps without a local setting. Nothing existing is deleted or overwritten. A database read failure aborts before writes.
+- Back up everything: JSON file `{"app":"notification_hub","format":2,"exportedAt","notifications","rules","retention"}` shared by the user (not stored by the app, not uploaded by it). Format 2 (schema 10) adds `"state"` (`active` or `archived`) to each notification; snoozes, holds and icons are never written. Format 1 files, the bare list of "Export history" and files with a newer format are handled as before (format 1 and 2 are read, newer is refused).
+- Import / restore: picks a backup or an exported JSON file. Validated before anything is written: max 25 MiB, max 100000 notifications, max 1000 rules, a newer format is refused with a message, malformed entries are counted and skipped, duplicates inside the file are counted. Imported messages go to history (state `archived`, whatever `state` the file says: a backup never brings notifications back into the active list) and are skipped when the same message already exists; bookmarks are applied to stored copies; rules are added unless identical or the 50 limit is full; per-app retention is added for apps without a local setting. Nothing existing is deleted or overwritten. A database read failure aborts before writes.
 - Acceptance: export then import into a fresh install reproduces the messages as history, the rules and the bookmarks; importing the same file twice adds nothing the second time.
 
 ### 6.16 Status notification
@@ -408,21 +408,33 @@ Status: code shipped 1.4.0 onward (billing PR #35, readiness PR #79); gate curre
 
 ## 7. Data model and storage
 
-### 7.1 Drift database (`app_db.sqlite`, schema version 9)
+### 7.1 Drift database (`app_db.sqlite`, schema version 10)
 
 Location: `getApplicationDocumentsDirectory()/app_db.sqlite`.
 
-Tables `notifications` (active) and `notification_history` have the same columns: `row_id` (auto-increment primary key), `id` (text, Android id plus optional `|tag`), `package_name`, `app_name`, `title`, `body`, `timestamp`, `icon_data` (nullable base64), `is_removed`, `key` (tray key, nullable), `has_content_intent`, `channel_id`, `channel_name`, `saved`. History adds `archived_at`.
+Table `messages` holds every stored message, active or archived: `row_id` (auto-increment primary key), `id` (text, Android id plus optional `|tag`), `package_name`, `app_name`, `title`, `body`, `timestamp`, `is_removed`, `key` (tray key, nullable), `has_content_intent`, `channel_id`, `channel_name`, `saved`, and the state columns `state` (`active` or `archived`, checked), `archived_at` (nullable), `snoozed_until` and `held_until` (nullable epoch millis).
 
-Indexes (all non-unique): `idx_notifications_timestamp`, `idx_notifications_package_id`, `idx_history_timestamp`, `idx_history_archived_at`, `idx_history_package_id`.
+Table `app_icons` holds one icon per app: `package` (primary key), `icon` (base64), `updated_at`. Message rows have no icon column; the store writes the icon when a post carries a new one and joins it on read.
+
+Indexes (all non-unique): `idx_messages_state_timestamp`, `idx_messages_state_archived_at`, `idx_messages_package_id`. They are declared on the table, so they are part of the schema snapshot.
 
 Identity
-- Package plus id is not unique in either table. The active row id comes from the provider (clock microseconds, strictly increasing, raised above every stored id on load, never reused).
-- A stored message is told apart by `MessageKey` (package, id, title, body, time to the second) in history, saved flags, restore, import and export.
+- Package plus id is not unique. The active row id comes from the provider (clock microseconds, strictly increasing, raised above every stored id, active or archived, on load, never reused). A row keeps its id when it is dismissed and when it is restored.
+- A stored message is told apart by `MessageKey` (package, id, title, body, time to the second) in saved flags, restore, import and export.
+
+State
+- Dismiss (swipe, clear, source-app removal) changes `state` to `archived` on the same row, sets `archived_at` and clears `snoozed_until` and `held_until`. Undo changes it back to `active` on the same row and clears `archived_at` and the tray key. There is no copy between tables. `deleteNotificationRow` only deletes an active row.
+- `snoozed_until` and `held_until` replace the SharedPreferences maps `rule_snoozed_until_v1` and `quiet_hours_held_until_v1`. The provider still keeps the maps in memory (keyed `package|id#rowId`) and writes what changed to the columns through the optional `DeadlineStore` capability of the store; on load it takes them from the rows. A store without that capability (test fakes) keeps the old preferences keys.
+- Folded tray keys were never persisted and are not (section 6.11).
+
+Search
+- `DriftNotificationStore.searchNotifications` and `searchHistory` find messages by title, text or app name with SQLite `LIKE` (ASCII case-insensitive, `%` and `_` in the query are literal), newest first. No FTS5 table: whether the SQLite that ships with the app has FTS5 is not verified on a device, a failing `CREATE VIRTUAL TABLE` inside the migration would block the upgrade, and the home search matches substrings, which FTS5 tokens do not. The indexes narrow by state and order; the text match scans the rows of that state. The UI still filters the lists in memory in schema 10.
 
 Migration
-- Upgrading from any schema older than 9 drops and recreates both tables. Stored notifications and history are lost. Rules, settings, exclusions and the blocked log live outside this database and are kept. A fresh install and an upgraded file run the same create code.
-- No migration exists for versions 1 to 8 and no downgrade handler is defined (not verified at runtime). A schema change needs a migration, a version bump and an upgrade test (`AGENTS.md`). Target: from schema 9 onward no migration may drop data (#129); schema 10 merges the two tables into one `messages` table with state columns and moves icons to their own table (#130).
+- Upgrading from any schema older than 9 drops the old tables and creates the new ones. Stored notifications and history are lost. Rules, settings, exclusions and the blocked log live outside this database and are kept. A fresh install runs the same create code.
+- Schema 9 to 10 runs in one transaction that also writes `PRAGMA user_version = 10`. Order: read the two preferences maps (before the transaction, because preferences cannot be read inside it; a read failure stops the upgrade and leaves the file at schema 9); create `messages` and `app_icons`; copy active rows with their row ids; copy history rows as `archived` (they get new row ids above every copied one); stop with an error unless the counts match; move the newest icon of each package into `app_icons`; write the snooze and hold entries into the columns (a key without `#rowId` names every active row of that package and id; entries of rows that no longer exist are dropped); only then drop `notifications` and `notification_history`. Any failure rolls everything back and the file stays at schema 9 with all rows. After the commit the two preferences keys are removed; if that fails or the app is killed first, the provider removes them after its next successful database read (they are never read again).
+- No downgrade handler is defined. A build from before schema 10 (1.5.x and older) cannot open a schema 10 file; see section 12.
+- A schema change needs a migration, a version bump and an upgrade test (`AGENTS.md`). From schema 9 onward no migration may drop data (#129).
 
 ### 7.2 Files
 
@@ -434,17 +446,17 @@ Migration
 ### 7.3 SharedPreferences keys (high level)
 
 - Capture and display: `excludedApps`, `excludedNotificationChannels`, `removeSystemTrayNotification`, `removeIfSourceAppRemoves`, `captureUserPaused`, `collapseRepeats`, `historyDays`, `historyRetentionOverrides`, `themeMode`, `clearButtonPosition`, `widgetShowItems`, `shownLockTipDialog`.
-- Rules and holds: rules list (via `RuleStore`), suggestion dismissals (`SuggestionStore`), `rule_snoozed_until_v1`, `snoozedOngoing`.
-- Quiet hours: `quiet_hours_enabled`, `quiet_hours_start_minute`, `quiet_hours_end_minute`, `quiet_hours_days`, `quiet_hours_low_priority_apps`, `quiet_hours_held_until_v1`.
+- Rules: rules list (via `RuleStore`), suggestion dismissals (`SuggestionStore`), `snoozedOngoing`. `rule_snoozed_until_v1` is only read by the schema 10 migration and removed afterwards.
+- Quiet hours: `quiet_hours_enabled`, `quiet_hours_start_minute`, `quiet_hours_end_minute`, `quiet_hours_days`, `quiet_hours_low_priority_apps`. `quiet_hours_held_until_v1` is only read by the schema 10 migration and removed afterwards.
 - Privacy: `privacy_lock_enabled`, `privacy_lock_grace_seconds`, `privacy_hide_message_text`.
 - Apps and icons: `known_installed_packages_v1`, `app_icons_cache` and `app_icons_cache_order` (LRU, 100 icons).
 - Subscription: `subscription_data`.
 - Native prefs (Kotlin): `notihub_exclusions`, `notihub_prefs` (listening flag, saved count and packages), `notihub_widget` (summary).
 
-### 7.4 Wiped or preserved on upgrade to schema 9
+### 7.4 Wiped or preserved on upgrade
 
-- Wiped: all active notifications, all history (including bookmarks stored in those tables).
-- Kept: rules, settings, exclusions, retention overrides, blocked log, subscription record, widget summary.
+- To schema 9 from 8 or older: wiped are all active notifications and all history (including bookmarks). Kept: rules, settings, exclusions, retention overrides, blocked log, subscription record, widget summary.
+- To schema 10 from 9: nothing is wiped. Active, history, bookmarks, snoozes and holds are all kept (section 7.1). The icon moves from each row to one per app.
 
 ### 7.5 Excluded from Android backup
 
@@ -468,7 +480,7 @@ Android NotificationListenerService (NotiHubNotificationService.kt)
 - Kotlin: `MainActivity.kt` (MethodChannel handler: launchApp, openUri, app and channel settings, updateExclusions, drainPendingEvents, setSecureWindow, getActiveNotifications, snoozeActiveNotifications, moveActiveNotificationsToApp and others), `NotiHubNotificationService.kt`, `NotiHubKeepaliveService.kt` (foreground status notification, new-app notices), `NotiHubBootReceiver.kt`, `NotiHubWidgetProvider.kt`, `PendingEventQueue.kt`, `ListenerAccess.kt`.
 - Dart state: `NotificationProvider` (large, owns capture handling, rules, holds, bookmarks, backup import), `SubscriptionProvider`, `ThemeProvider`, `PrivacyController`.
 - Serial event queue: events from the listener run one after another in arrival order so a removal never overtakes its post, and wait for the first database load (up to 20 s) so the load cannot overwrite them. Rule changes also run one at a time.
-- Storage: `NotificationStore` / `DriftNotificationStore` wrap Drift; stores for rules, blocked log, suggestions and retention use SharedPreferences or JSON files.
+- Storage: `NotificationStore` / `DriftNotificationStore` wrap Drift (optional capabilities: `HistoryImporter`, `MessageStore`, `DeadlineStore`, `MessageSearch`); stores for rules, blocked log, suggestions and retention use SharedPreferences or JSON files.
 - Backend: one Cloudflare Worker (section 9) called only by the AI rule helper.
 - Packages (selected): drift, provider, shared_preferences, in_app_purchase, local_auth, share_plus, file_picker, permission_handler, installed_apps, notification_listener_service, flutter_local_notifications.
 
@@ -589,9 +601,9 @@ The Play purchase token is never stored on the device; it exists in memory while
 - Play state: internal and alpha tracks are fed by automation. Review status of the alpha release and any production readiness are unknown.
 - Premium is off in the app and in the Worker; the Play subscription product may not exist yet (plan: create it after the first production release).
 - Kotlin tests are not in CI.
-- No downgrade path. Moving to an older build after schema 9 is unsupported. Upgrading from schema 8 or older deletes stored notifications and history.
+- No downgrade path. A build older than schema 10 (1.5.x and older) cannot be installed over a schema 10 file: the older build has no downgrade handler and the file has a newer schema than it knows (what exactly it does was not verified on a device). Release notes for the first schema 10 build must say that going back to 1.5.x is not possible without clearing app data. Upgrading from schema 8 or older deletes stored notifications and history.
 - Undo plus live update leaves two rows by design: an undone message has no tray key, so a later live update of the same app and id creates a separate row.
-- Folded tray keys are in memory only; after a restart earlier tray entries of a folded row are no longer known.
+- Folded tray keys are in memory only (not in the database, not in preferences); after a restart earlier tray entries of a folded row are no longer known.
 - Ongoing notifications cannot be removed by any app; snoozing them relies on Android and may be refused.
 - Some apps cannot be opened by `launchApp` even with the 3-step fallback (platform limit; `TODO.md` lists this as the top bug).
 - The blocked log covers rules only, not exclusions.
