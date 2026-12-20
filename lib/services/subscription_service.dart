@@ -6,6 +6,7 @@ import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/subscription_model.dart';
+import 'ai_rule_client.dart' show kAiRulesRequirePremium;
 
 /// What the provider needs from the subscription backend. Lets tests inject a
 /// fake instead of the Play-backed [SubscriptionService].
@@ -25,6 +26,13 @@ abstract interface class SubscriptionGateway implements Listenable {
 
   Future<void> initialize();
   Future<void> refreshSubscriptionStatus();
+
+  /// Asks Play again for the current purchase so the in-memory token is fresh.
+  /// Does nothing (no Play Billing call) unless the premium gate is on or the
+  /// stored status is premium. With [throttled] (app resume) it runs at most
+  /// once per throttle window, and a restore already in flight is joined, not
+  /// repeated. Never throws and does not report loading state.
+  Future<void> refreshFromPlay({bool throttled = false});
   Future<bool> purchaseSubscription();
 }
 
@@ -37,15 +45,39 @@ class SubscriptionService extends ChangeNotifier
   factory SubscriptionService() => _instance;
   SubscriptionService._internal()
     : _inAppPurchase = InAppPurchase.instance,
-      _writeOverride = null;
+      _writeOverride = null,
+      _gateOn = (() => kAiRulesRequirePremium),
+      _now = DateTime.now,
+      _resumeThrottle = resumeRestoreThrottle;
 
   /// Builds a separate instance around a fake store. Tests only.
   @visibleForTesting
   SubscriptionService.forTesting(
     InAppPurchase inAppPurchase, {
     Future<void> Function(String json)? write,
+    bool Function()? gateOn,
+    DateTime Function()? now,
+    Duration? resumeThrottle,
   }) : _inAppPurchase = inAppPurchase,
-       _writeOverride = write;
+       _writeOverride = write,
+       _gateOn = gateOn ?? (() => kAiRulesRequirePremium),
+       _now = now ?? DateTime.now,
+       _resumeThrottle = resumeThrottle ?? resumeRestoreThrottle;
+
+  /// Minimum time between restores started by an app resume.
+  static const Duration resumeRestoreThrottle = Duration(minutes: 5);
+
+  final bool Function() _gateOn;
+  final DateTime Function() _now;
+  final Duration _resumeThrottle;
+  Future<void>? _restoreInFlight;
+  DateTime? _lastRestoreAt;
+  bool _restoreSawPurchase = false;
+
+  /// Play is only asked for the token when it can matter: the premium gate is
+  /// on, or the stored record says the user is premium. With the gate off and
+  /// no premium record, nothing extra runs against Play Billing.
+  bool get _wantsRestore => _gateOn() || _currentSubscription.isPremium;
 
   /// Replaces the SharedPreferences write. Tests only.
   final Future<void> Function(String json)? _writeOverride;
@@ -131,15 +163,22 @@ class SubscriptionService extends ChangeNotifier
   @override
   Future<void> refreshSubscriptionStatus() async {
     await _enqueue(_loadSubscriptionStatus);
-    // Ask Play again so the in-memory token is available. Offline this changes
-    // nothing: the stored status stays and there is no token.
-    if (_subscriptionAttached && await _isStoreAvailable()) {
-      await _restorePurchases();
-      // Let the purchase events that the restore delivered finish.
-      await Future<void>.delayed(Duration.zero);
-      await _purchaseQueue;
-    }
     notifyListeners();
+  }
+
+  @override
+  Future<void> refreshFromPlay({bool throttled = false}) async {
+    if (!_subscriptionAttached || !_wantsRestore) return;
+    final inFlight = _restoreInFlight;
+    if (inFlight != null) return inFlight;
+    final last = _lastRestoreAt;
+    if (throttled &&
+        last != null &&
+        _now().difference(last) < _resumeThrottle) {
+      return;
+    }
+    if (!await _isStoreAvailable()) return;
+    await _restorePurchases();
   }
 
   Future<bool> _isStoreAvailable() async {
@@ -180,16 +219,37 @@ class SubscriptionService extends ChangeNotifier
     }
     _purchasePending = false;
 
-    // Restore purchases. The token is needed even when the product list could
-    // not be loaded, so this does not depend on the products.
-    await _restorePurchases();
+    // Restore purchases. Without the gate or a premium record this keeps the
+    // old rule (only when the products loaded); otherwise the token is wanted
+    // even when the product list could not be loaded.
+    if (_products.isNotEmpty || _wantsRestore) await _restorePurchases();
   }
 
-  Future<void> _restorePurchases() async {
+  /// One restore at a time: a second caller joins the one in flight. Waits for
+  /// the purchase events the restore delivers. A restore that completes and
+  /// reports no purchase for the product drops the in-memory token, so a
+  /// cancelled or refunded subscription does not keep a stale one.
+  Future<void> _restorePurchases() {
+    return _restoreInFlight ??= _runRestore().whenComplete(() {
+      _restoreInFlight = null;
+    });
+  }
+
+  Future<void> _runRestore() async {
+    _lastRestoreAt = _now();
+    _restoreSawPurchase = false;
+    var completed = false;
     try {
       await _inAppPurchase.restorePurchases();
+      completed = true;
     } catch (e) {
       debugPrint('Error restoring purchases: $e');
+    }
+    await Future<void>.delayed(Duration.zero);
+    await _purchaseQueue;
+    if (completed && !_restoreSawPurchase && _purchaseToken != null) {
+      _purchaseToken = null;
+      notifyListeners();
     }
   }
 
@@ -275,11 +335,12 @@ class SubscriptionService extends ChangeNotifier
     final now = DateTime.now();
     // The same order seen again (a restore on launch) keeps its dates. A new
     // order id means a new purchase or a renewal and starts a new period.
+    // Without an order id the record was stored as 'unknown', so the same
+    // comparison works after a restart and does not depend on the token.
     final sameOrder =
         previous.productId == monthlySubscriptionId &&
-        (purchaseId != null
-            ? previous.id == purchaseId
-            : _purchaseToken == token);
+        previous.id == (purchaseId ?? 'unknown');
+    _restoreSawPurchase = true;
 
     final SubscriptionModel next;
     if (sameOrder) {
@@ -323,7 +384,7 @@ class SubscriptionService extends ChangeNotifier
     // purchase is not completed, so Play delivers it again.
     await _saveSubscriptionStatus(next);
     _currentSubscription = next;
-    _purchaseToken = token.isEmpty ? null : token;
+    if (token.isNotEmpty) _purchaseToken = token;
     notifyListeners();
     debugPrint('Subscription updated: ${_currentSubscription.id}');
   }

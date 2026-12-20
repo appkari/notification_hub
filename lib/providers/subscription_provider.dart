@@ -43,7 +43,7 @@ class SubscriptionProvider with ChangeNotifier, WidgetsBindingObserver {
   Future<String?> purchaseTokenForRequest() async {
     if (purchaseToken == null) {
       try {
-        await _subscriptionService.refreshSubscriptionStatus();
+        await _subscriptionService.refreshFromPlay();
       } catch (e) {
         debugPrint('Could not refresh the purchase token: $e');
       }
@@ -52,11 +52,17 @@ class SubscriptionProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   /// Looks at Play again when the app returns to the foreground, so the token
-  /// and status are current without being stored.
+  /// is current without being stored. The service does nothing unless the
+  /// premium gate is on or the stored status is premium, throttles repeats and
+  /// joins a restore already running. This does not touch [isLoading].
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _observing && !_disposed) {
-      refreshSubscriptionStatus();
+    if (state == AppLifecycleState.resumed) {
+      _subscriptionService.refreshFromPlay(throttled: true).catchError((
+        Object e,
+      ) {
+        debugPrint('Resume refresh failed: $e');
+      });
     }
   }
 
