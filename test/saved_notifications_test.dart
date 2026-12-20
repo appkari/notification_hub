@@ -272,7 +272,7 @@ void main() {
       expect((await d.getAllNotifications()).single.saved, isTrue);
 
       final version = await d.customSelect('PRAGMA user_version').getSingle();
-      expect(version.data.values.single, 7);
+      expect(version.data.values.single, 8);
       for (final table in ['notifications', 'notification_history']) {
         final names =
             (await d.customSelect('PRAGMA table_info($table)').get())

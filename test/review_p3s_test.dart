@@ -94,7 +94,7 @@ void main() {
       expect(store.active.length + store.history.length, 2);
     });
 
-    test('a derived id stays within the id limit', () async {
+    test('a long id is kept as it is', () async {
       final store = MemStore();
       final p = _mk(store);
       addTearDown(p.dispose);

@@ -74,8 +74,9 @@ class _Store implements NotificationStore {
 
   @override
   Future<List<NotificationHistoryData>> getAllHistory() async => [
-    for (final n in history)
+    for (final (i, n) in history.indexed)
       NotificationHistoryData(
+        rowId: i + 1,
         id: n.id,
         packageName: n.packageName,
         appName: n.appName,

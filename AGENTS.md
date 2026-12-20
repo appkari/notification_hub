@@ -49,6 +49,7 @@ NotificationListenerService (Android)
 - **Drift** (`package:drift`) — local SQLite DB for notifications and history
   - `app_database.dart` — schema with `Notifications` and `NotificationHistory` tables
   - `notification_store.dart` — `DriftNotificationStore` wraps DB operations
+  - History rows have their own `row_id` key (schema 8): an app can reuse an id, so package + id is not unique there. A message is told apart by `MessageKey` (package, id, title, text, time to the second); use it for saved flags, restore, import and export.
 - **SharedPreferences** — settings (excluded apps/channels, history days, theme, icon cache)
 
 ### Directory Structure

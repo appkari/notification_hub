@@ -1,7 +1,7 @@
 import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:typed_data' show Uint8List;
 
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart' show NativeDatabase;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -764,6 +764,138 @@ void main() {
       return (p, d);
     }
 
+    test(
+      'two messages with one id round trip and import stays idempotent',
+      () async {
+        final (a, _) = await realProvider();
+        await a.debugIngest(_n('7', title: 'first', ms: 1000000));
+        await a.removeNotification('7', packageName: 'com.a');
+        await a.debugIngest(_n('7', title: 'second', ms: 2000000, saved: true));
+        await a.removeNotification('7', packageName: 'com.a');
+        await a.debugIngest(_n('7', title: 'third', ms: 3000000));
+        await a.loadNotifications();
+        await a.loadHistory();
+        expect(a.exportableNotifications.map((n) => n.title), [
+          'third',
+          'second',
+          'first',
+        ]);
+        final text = BackupService.build(
+          notifications: a.exportableNotifications,
+          rules: a.rules,
+        );
+
+        SharedPreferences.setMockInitialValues({});
+        final (b, bd) = await realProvider();
+        final file = BackupService.parse(Uint8List.fromList(utf8.encode(text)));
+        final first = await b.importBackup(file);
+        expect(first.imported, 3, reason: first.summary);
+        final hist = await bd.getAllHistory();
+        expect(hist.map((h) => h.id), everyElement('7'));
+        expect(
+          hist.map((h) => h.title),
+          unorderedEquals(['first', 'second', 'third']),
+        );
+        expect(hist.where((h) => h.saved).map((h) => h.title), ['second']);
+
+        final again = await b.importBackup(file);
+        expect(again.imported, 0, reason: again.summary);
+        expect(again.alreadyPresent, 3);
+        expect(await bd.getAllHistory(), hasLength(3));
+      },
+      skip: sqliteSkip,
+    );
+
+    test('a bookmark in the file lands on the matching message only', () async {
+      final (p, d) = await realProvider();
+      await d.insertHistory(
+        db.NotificationHistoryCompanion.insert(
+          id: '7',
+          packageName: 'com.a',
+          appName: 'a',
+          title: 'one',
+          body: 'b',
+          timestamp: DateTime.fromMillisecondsSinceEpoch(1000000, isUtc: true),
+          archivedAt: Value(DateTime.now()),
+        ),
+      );
+      await d.insertHistory(
+        db.NotificationHistoryCompanion.insert(
+          id: '7',
+          packageName: 'com.a',
+          appName: 'a',
+          title: 'two',
+          body: 'b',
+          timestamp: DateTime.fromMillisecondsSinceEpoch(2000000, isUtc: true),
+          archivedAt: Value(DateTime.now()),
+        ),
+      );
+      final r = await p.importBackup(
+        BackupService.parse(
+          _bytes(
+            _file([
+              _item({
+                'id': '7',
+                'title': 'two',
+                'timestamp':
+                    DateTime.fromMillisecondsSinceEpoch(
+                      2000000,
+                      isUtc: true,
+                    ).toIso8601String(),
+                'saved': true,
+              }),
+            ]),
+          ),
+        ),
+      );
+      expect(r.bookmarksRestored, 1, reason: r.summary);
+      final saved = {for (final h in await d.getAllHistory()) h.title: h.saved};
+      expect(saved, {'one': false, 'two': true});
+    }, skip: sqliteSkip);
+
+    test(
+      'a file from an older version with derived ids is not added again',
+      () async {
+        final (p, d) = await realProvider();
+        // Older versions stored a second message under the same id as `7~r<ms>`.
+        await d.insertHistory(
+          db.NotificationHistoryCompanion.insert(
+            id: '7~r2000000',
+            packageName: 'com.a',
+            appName: 'a',
+            title: 'two',
+            body: 'b',
+            timestamp: DateTime.fromMillisecondsSinceEpoch(
+              2000000,
+              isUtc: true,
+            ),
+            archivedAt: Value(DateTime.now()),
+          ),
+        );
+        final r = await p.importBackup(
+          BackupService.parse(
+            _bytes(
+              _file([
+                _item({
+                  'id': '7',
+                  'title': 'two',
+                  'timestamp':
+                      DateTime.fromMillisecondsSinceEpoch(
+                        2000000,
+                        isUtc: true,
+                      ).toIso8601String(),
+                }),
+              ]),
+            ),
+          ),
+        );
+        expect(r.imported, 0, reason: r.summary);
+        expect(r.alreadyPresent, 1);
+        expect(await d.getAllHistory(), hasLength(1));
+      },
+      skip: sqliteSkip,
+    );
+
     test('export then import into an empty database round trips', () async {
       final (a, _) = await realProvider();
       await a.debugIngest(_n('1', title: 'active one', icon: 'ICON'));
@@ -903,15 +1035,24 @@ void main() {
             timestamp: DateTime(2026),
           );
       final added = await d.importHistory([
-        e('1', 'FILE'),
-        e('2', 'FILE'),
+        e('1', 'LOCAL active'),
+        e('2', 'LOCAL history'),
         e('3', 'FILE'),
-        e('3', 'FILE again'),
+        e('3', 'FILE'),
+        e('3', 'FILE other'),
       ]);
-      expect(added, 1);
-      final hist = {for (final h in await d.getAllHistory()) h.id: h.title};
-      expect(hist, {'2': 'LOCAL history', '3': 'FILE'});
+      // The same message is never added twice; another message under the same
+      // id is added next to it.
+      expect(added, 2);
+      final hist = [for (final h in await d.getAllHistory()) (h.id, h.title)]
+        ..sort((a, b) => '${a.$1}${a.$2}'.compareTo('${b.$1}${b.$2}'));
+      expect(hist, [
+        ('2', 'LOCAL history'),
+        ('3', 'FILE'),
+        ('3', 'FILE other'),
+      ]);
       expect((await d.getAllNotifications()).single.title, 'LOCAL active');
+      expect(await d.importHistory([e('3', 'FILE'), e('3', 'FILE other')]), 0);
     }, skip: sqliteSkip);
 
     test('a failed database read imports nothing', () async {

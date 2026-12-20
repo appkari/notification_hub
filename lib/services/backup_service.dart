@@ -3,6 +3,7 @@ import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:file_picker/file_picker.dart' show FilePicker, FileType;
 
+import '../models/message_key.dart' show MessageKey;
 import '../models/notification_model.dart' show AppNotification;
 import '../utils/history_retention.dart' show sanitizeRetentionMap;
 import 'rule_engine.dart' show StoredRule;
@@ -28,7 +29,7 @@ class BackupContents {
     this.duplicatesInFile = 0,
   });
 
-  /// Valid, unique (package + id) notifications. Icons are never read.
+  /// Valid, unique (see [MessageKey]) notifications. Icons are never read.
   final List<AppNotification> notifications;
   final List<StoredRule> rules;
 
@@ -307,7 +308,7 @@ class BackupService {
 
     final items = <AppNotification>[];
     // One row per message: the same app and id with other content is a
-    // different message and is kept (the import gives it a derived id).
+    // different message and is kept.
     final seen = <String>{};
     var skipped = 0;
     var dupes = 0;
@@ -315,10 +316,7 @@ class BackupService {
       final n = _parseNotification(e, latest);
       if (n == null) {
         skipped++;
-      } else if (!seen.add(
-        '${n.packageName}|${n.id}\u0000${n.title}\u0000${n.body}\u0000'
-        '${n.timestamp.millisecondsSinceEpoch ~/ 1000}',
-      )) {
+      } else if (!seen.add(MessageKey.of(n).dedupeKey)) {
         dupes++;
       } else {
         items.add(n);

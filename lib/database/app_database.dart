@@ -5,6 +5,8 @@ import 'package:path_provider/path_provider.dart'
     show getApplicationDocumentsDirectory;
 import 'dart:io' show File;
 
+import '../models/message_key.dart' show MessageKey;
+
 part 'app_database.g.dart';
 
 class Notifications extends Table {
@@ -31,6 +33,11 @@ class Notifications extends Table {
 }
 
 class NotificationHistory extends Table {
+  /// Row identity (schema 8). History is a log, not a map: an app that reuses
+  /// an id for a new message must not replace the older one, so package plus
+  /// id cannot be the key. Look up by package and id with
+  /// `idx_history_package_id`; a message is told apart by [MessageKey].
+  IntColumn get rowId => integer().autoIncrement()();
   TextColumn get id => text()();
   TextColumn get packageName => text()();
   TextColumn get appName => text()();
@@ -52,9 +59,6 @@ class NotificationHistory extends Table {
 
   /// Bookmarked by the user. Saved rows survive history pruning and clearing.
   BoolColumn get saved => boolean().withDefault(const Constant(false))();
-
-  @override
-  Set<Column> get primaryKey => {packageName, id};
 }
 
 @DriftDatabase(tables: [Notifications, NotificationHistory])
@@ -62,7 +66,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase({QueryExecutor? executor}) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -71,6 +75,7 @@ class AppDatabase extends _$AppDatabase {
       // Fresh installs need the same indexes the upgrade path adds.
       await _createIndexes(m);
       await _createArchivedIndex(m);
+      await _createHistoryKeyIndex(m);
     },
     // Drift does not wrap onUpgrade in a transaction, so do it here: a failure
     // anywhere rolls back and leaves the old tables untouched.
@@ -118,7 +123,11 @@ class AppDatabase extends _$AppDatabase {
               // ignore: experimental_member_use
               TableMigration(
                 notificationHistory,
-                newColumns: [notificationHistory.saved],
+                newColumns: [
+                  notificationHistory.saved,
+                  // Added in 8; the database fills it in for every copied row.
+                  notificationHistory.rowId,
+                ],
                 columnTransformer: {
                   notificationHistory.archivedAt: notificationHistory.timestamp,
                 },
@@ -134,6 +143,24 @@ class AppDatabase extends _$AppDatabase {
             await m.addColumn(notifications, notifications.saved);
             await m.addColumn(notificationHistory, notificationHistory.saved);
           }
+          if (from >= 6 && from < 8) {
+            // History moves from a (package_name, id) key to a row id, so that
+            // two messages with one id can both be kept. Every row is copied;
+            // older databases got this in the rebuild above.
+            await m.alterTable(
+              // ignore: experimental_member_use
+              TableMigration(
+                notificationHistory,
+                newColumns: [notificationHistory.rowId],
+              ),
+            );
+          }
+          if (from < 8) {
+            // Rebuilding the table dropped its indexes.
+            await _createIndexes(m);
+            await _createArchivedIndex(m);
+            await _createHistoryKeyIndex(m);
+          }
         }),
   );
 
@@ -141,6 +168,13 @@ class AppDatabase extends _$AppDatabase {
     Index(
       'idx_history_archived_at',
       'CREATE INDEX IF NOT EXISTS idx_history_archived_at ON notification_history (archived_at DESC)',
+    ),
+  );
+
+  Future<void> _createHistoryKeyIndex(Migrator m) => m.createIndex(
+    Index(
+      'idx_history_package_id',
+      'CREATE INDEX IF NOT EXISTS idx_history_package_id ON notification_history (package_name, id)',
     ),
   );
 
@@ -186,8 +220,56 @@ class AppDatabase extends _$AppDatabase {
           mode: OrderingMode.desc,
         ),
       ])).get();
-  Future<void> insertHistory(NotificationHistoryCompanion entry) =>
-      into(notificationHistory).insertOnConflictUpdate(entry);
+
+  /// Adds a message to history. A message already there (same package, id,
+  /// title, text and time) is updated in place, so archiving the same message
+  /// twice does not list it twice; any other message with the same package and
+  /// id is kept as its own row.
+  Future<void> insertHistory(NotificationHistoryCompanion entry) {
+    final fields = entry.copyWith(rowId: const Value.absent());
+    final key = MessageKey(
+      packageName: entry.packageName.value,
+      id: entry.id.value,
+      title: entry.title.value,
+      body: entry.body.value,
+      timestamp: entry.timestamp.value,
+    );
+    return transaction(() async {
+      final same =
+          await (select(notificationHistory)
+                ..where((tbl) => _sameHistoryMessage(tbl, key))
+                ..limit(1))
+              .getSingleOrNull();
+      if (same == null) {
+        await into(notificationHistory).insert(fields);
+      } else {
+        await (update(notificationHistory)
+          ..where((tbl) => tbl.rowId.equals(same.rowId))).write(fields);
+      }
+    });
+  }
+
+  Expression<bool> _sameHistoryMessage(
+    $NotificationHistoryTable tbl,
+    MessageKey key,
+  ) =>
+      tbl.packageName.equals(key.packageName) &
+      tbl.id.equals(key.id) &
+      tbl.title.equals(key.title) &
+      tbl.body.equals(key.body) &
+      tbl.timestamp.equals(key.storedTimestamp);
+
+  Expression<bool> _sameActiveMessage(
+    $NotificationsTable tbl,
+    MessageKey key,
+  ) =>
+      tbl.packageName.equals(key.packageName) &
+      tbl.id.equals(key.id) &
+      tbl.title.equals(key.title) &
+      tbl.body.equals(key.body) &
+      tbl.timestamp.equals(key.storedTimestamp);
+
+  /// Deletes every history row of this package and id.
   Future<void> deleteHistory(String packageName, String id) =>
       (delete(notificationHistory)..where(
         (tbl) => tbl.packageName.equals(packageName) & tbl.id.equals(id),
@@ -250,7 +332,8 @@ class AppDatabase extends _$AppDatabase {
       (tbl.archivedAt.isSmallerThanValue(cutoff) |
           (tbl.archivedAt.isNull() & tbl.timestamp.isSmallerThanValue(cutoff)));
 
-  /// Bookmarks or un-bookmarks a notification wherever it lives now.
+  /// Bookmarks or un-bookmarks every row of this package and id, in both
+  /// tables. Prefer [setMessageSaved]: an app can reuse an id.
   Future<void> setSaved(String packageName, String id, bool saved) {
     return transaction(() async {
       await (update(notifications)..where(
@@ -262,19 +345,62 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
+  /// Bookmarks or un-bookmarks one message, in the active table or in history.
+  /// Another message under the same package and id is not touched.
+  Future<void> setMessageSaved(MessageKey key, bool saved) {
+    return transaction(() async {
+      await (update(notifications)..where(
+        (tbl) => _sameActiveMessage(tbl, key),
+      )).write(NotificationsCompanion(saved: Value(saved)));
+      await (update(notificationHistory)..where(
+        (tbl) => _sameHistoryMessage(tbl, key),
+      )).write(NotificationHistoryCompanion(saved: Value(saved)));
+    });
+  }
+
+  /// Deletes one message from history; others with the same id stay.
+  Future<void> deleteHistoryMessage(MessageKey key) =>
+      (delete(notificationHistory)
+        ..where((tbl) => _sameHistoryMessage(tbl, key))).go();
+
   /// Adds history rows in one transaction, never replacing an existing row of
-  /// either table. Returns how many were added.
+  /// either table. A row is skipped when the same message (see [MessageKey]) is
+  /// stored already, so importing a file twice adds nothing the second time.
+  /// Returns how many were added.
   Future<int> importHistory(List<NotificationHistoryCompanion> entries) {
     return transaction(() async {
+      String keyOf(
+        String pkg,
+        String id,
+        String title,
+        String body,
+        DateTime t,
+      ) =>
+          MessageKey(
+            packageName: pkg,
+            id: id,
+            title: title,
+            body: body,
+            timestamp: t,
+          ).dedupeKey;
       final taken = <String>{
         for (final r in await select(notifications).get())
-          '${r.packageName}|${r.id}',
+          keyOf(r.packageName, r.id, r.title, r.body, r.timestamp),
         for (final r in await select(notificationHistory).get())
-          '${r.packageName}|${r.id}',
+          keyOf(r.packageName, r.id, r.title, r.body, r.timestamp),
       };
       final fresh = [
         for (final e in entries)
-          if (taken.add('${e.packageName.value}|${e.id.value}')) e,
+          if (taken.add(
+            keyOf(
+              e.packageName.value,
+              e.id.value,
+              e.title.value,
+              e.body.value,
+              e.timestamp.value,
+            ),
+          ))
+            e,
       ];
       await batch(
         (b) => b.insertAll(
@@ -292,11 +418,16 @@ class AppDatabase extends _$AppDatabase {
     return transaction(() async {
       for (final entry in entries) {
         await into(notifications).insertOnConflictUpdate(entry);
-        await (delete(notificationHistory)..where(
-          (tbl) =>
-              tbl.packageName.equals(entry.packageName.value) &
-              tbl.id.equals(entry.id.value),
-        )).go();
+        // Only this message: another one under the same id stays in history.
+        await deleteHistoryMessage(
+          MessageKey(
+            packageName: entry.packageName.value,
+            id: entry.id.value,
+            title: entry.title.value,
+            body: entry.body.value,
+            timestamp: entry.timestamp.value,
+          ),
+        );
       }
     });
   }

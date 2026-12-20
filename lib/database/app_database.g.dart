@@ -786,6 +786,19 @@ class $NotificationHistoryTable extends NotificationHistory
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $NotificationHistoryTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _rowIdMeta = const VerificationMeta('rowId');
+  @override
+  late final GeneratedColumn<int> rowId = GeneratedColumn<int>(
+    'row_id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<String> id = GeneratedColumn<String>(
@@ -944,6 +957,7 @@ class $NotificationHistoryTable extends NotificationHistory
   );
   @override
   List<GeneratedColumn> get $columns => [
+    rowId,
     id,
     packageName,
     appName,
@@ -971,6 +985,12 @@ class $NotificationHistoryTable extends NotificationHistory
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('row_id')) {
+      context.handle(
+        _rowIdMeta,
+        rowId.isAcceptableOrUnknown(data['row_id']!, _rowIdMeta),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     } else if (isInserting) {
@@ -1077,7 +1097,7 @@ class $NotificationHistoryTable extends NotificationHistory
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {packageName, id};
+  Set<GeneratedColumn> get $primaryKey => {rowId};
   @override
   NotificationHistoryData map(
     Map<String, dynamic> data, {
@@ -1085,6 +1105,11 @@ class $NotificationHistoryTable extends NotificationHistory
   }) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return NotificationHistoryData(
+      rowId:
+          attachedDatabase.typeMapping.read(
+            DriftSqlType.int,
+            data['${effectivePrefix}row_id'],
+          )!,
       id:
           attachedDatabase.typeMapping.read(
             DriftSqlType.string,
@@ -1161,6 +1186,11 @@ class $NotificationHistoryTable extends NotificationHistory
 
 class NotificationHistoryData extends DataClass
     implements Insertable<NotificationHistoryData> {
+  /// Row identity (schema 8). History is a log, not a map: an app that reuses
+  /// an id for a new message must not replace the older one, so package plus
+  /// id cannot be the key. Look up by package and id with
+  /// `idx_history_package_id`; a message is told apart by [MessageKey].
+  final int rowId;
   final String id;
   final String packageName;
   final String appName;
@@ -1182,6 +1212,7 @@ class NotificationHistoryData extends DataClass
   /// Bookmarked by the user. Saved rows survive history pruning and clearing.
   final bool saved;
   const NotificationHistoryData({
+    required this.rowId,
     required this.id,
     required this.packageName,
     required this.appName,
@@ -1200,6 +1231,7 @@ class NotificationHistoryData extends DataClass
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['row_id'] = Variable<int>(rowId);
     map['id'] = Variable<String>(id);
     map['package_name'] = Variable<String>(packageName);
     map['app_name'] = Variable<String>(appName);
@@ -1229,6 +1261,7 @@ class NotificationHistoryData extends DataClass
 
   NotificationHistoryCompanion toCompanion(bool nullToAbsent) {
     return NotificationHistoryCompanion(
+      rowId: Value(rowId),
       id: Value(id),
       packageName: Value(packageName),
       appName: Value(appName),
@@ -1264,6 +1297,7 @@ class NotificationHistoryData extends DataClass
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return NotificationHistoryData(
+      rowId: serializer.fromJson<int>(json['rowId']),
       id: serializer.fromJson<String>(json['id']),
       packageName: serializer.fromJson<String>(json['packageName']),
       appName: serializer.fromJson<String>(json['appName']),
@@ -1284,6 +1318,7 @@ class NotificationHistoryData extends DataClass
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'rowId': serializer.toJson<int>(rowId),
       'id': serializer.toJson<String>(id),
       'packageName': serializer.toJson<String>(packageName),
       'appName': serializer.toJson<String>(appName),
@@ -1302,6 +1337,7 @@ class NotificationHistoryData extends DataClass
   }
 
   NotificationHistoryData copyWith({
+    int? rowId,
     String? id,
     String? packageName,
     String? appName,
@@ -1317,6 +1353,7 @@ class NotificationHistoryData extends DataClass
     Value<DateTime?> archivedAt = const Value.absent(),
     bool? saved,
   }) => NotificationHistoryData(
+    rowId: rowId ?? this.rowId,
     id: id ?? this.id,
     packageName: packageName ?? this.packageName,
     appName: appName ?? this.appName,
@@ -1334,6 +1371,7 @@ class NotificationHistoryData extends DataClass
   );
   NotificationHistoryData copyWithCompanion(NotificationHistoryCompanion data) {
     return NotificationHistoryData(
+      rowId: data.rowId.present ? data.rowId.value : this.rowId,
       id: data.id.present ? data.id.value : this.id,
       packageName:
           data.packageName.present ? data.packageName.value : this.packageName,
@@ -1360,6 +1398,7 @@ class NotificationHistoryData extends DataClass
   @override
   String toString() {
     return (StringBuffer('NotificationHistoryData(')
+          ..write('rowId: $rowId, ')
           ..write('id: $id, ')
           ..write('packageName: $packageName, ')
           ..write('appName: $appName, ')
@@ -1380,6 +1419,7 @@ class NotificationHistoryData extends DataClass
 
   @override
   int get hashCode => Object.hash(
+    rowId,
     id,
     packageName,
     appName,
@@ -1399,6 +1439,7 @@ class NotificationHistoryData extends DataClass
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is NotificationHistoryData &&
+          other.rowId == this.rowId &&
           other.id == this.id &&
           other.packageName == this.packageName &&
           other.appName == this.appName &&
@@ -1417,6 +1458,7 @@ class NotificationHistoryData extends DataClass
 
 class NotificationHistoryCompanion
     extends UpdateCompanion<NotificationHistoryData> {
+  final Value<int> rowId;
   final Value<String> id;
   final Value<String> packageName;
   final Value<String> appName;
@@ -1431,8 +1473,8 @@ class NotificationHistoryCompanion
   final Value<String?> channelName;
   final Value<DateTime?> archivedAt;
   final Value<bool> saved;
-  final Value<int> rowid;
   const NotificationHistoryCompanion({
+    this.rowId = const Value.absent(),
     this.id = const Value.absent(),
     this.packageName = const Value.absent(),
     this.appName = const Value.absent(),
@@ -1447,9 +1489,9 @@ class NotificationHistoryCompanion
     this.channelName = const Value.absent(),
     this.archivedAt = const Value.absent(),
     this.saved = const Value.absent(),
-    this.rowid = const Value.absent(),
   });
   NotificationHistoryCompanion.insert({
+    this.rowId = const Value.absent(),
     required String id,
     required String packageName,
     required String appName,
@@ -1464,7 +1506,6 @@ class NotificationHistoryCompanion
     this.channelName = const Value.absent(),
     this.archivedAt = const Value.absent(),
     this.saved = const Value.absent(),
-    this.rowid = const Value.absent(),
   }) : id = Value(id),
        packageName = Value(packageName),
        appName = Value(appName),
@@ -1472,6 +1513,7 @@ class NotificationHistoryCompanion
        body = Value(body),
        timestamp = Value(timestamp);
   static Insertable<NotificationHistoryData> custom({
+    Expression<int>? rowId,
     Expression<String>? id,
     Expression<String>? packageName,
     Expression<String>? appName,
@@ -1486,9 +1528,9 @@ class NotificationHistoryCompanion
     Expression<String>? channelName,
     Expression<DateTime>? archivedAt,
     Expression<bool>? saved,
-    Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
+      if (rowId != null) 'row_id': rowId,
       if (id != null) 'id': id,
       if (packageName != null) 'package_name': packageName,
       if (appName != null) 'app_name': appName,
@@ -1503,11 +1545,11 @@ class NotificationHistoryCompanion
       if (channelName != null) 'channel_name': channelName,
       if (archivedAt != null) 'archived_at': archivedAt,
       if (saved != null) 'saved': saved,
-      if (rowid != null) 'rowid': rowid,
     });
   }
 
   NotificationHistoryCompanion copyWith({
+    Value<int>? rowId,
     Value<String>? id,
     Value<String>? packageName,
     Value<String>? appName,
@@ -1522,9 +1564,9 @@ class NotificationHistoryCompanion
     Value<String?>? channelName,
     Value<DateTime?>? archivedAt,
     Value<bool>? saved,
-    Value<int>? rowid,
   }) {
     return NotificationHistoryCompanion(
+      rowId: rowId ?? this.rowId,
       id: id ?? this.id,
       packageName: packageName ?? this.packageName,
       appName: appName ?? this.appName,
@@ -1539,13 +1581,15 @@ class NotificationHistoryCompanion
       channelName: channelName ?? this.channelName,
       archivedAt: archivedAt ?? this.archivedAt,
       saved: saved ?? this.saved,
-      rowid: rowid ?? this.rowid,
     );
   }
 
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (rowId.present) {
+      map['row_id'] = Variable<int>(rowId.value);
+    }
     if (id.present) {
       map['id'] = Variable<String>(id.value);
     }
@@ -1588,15 +1632,13 @@ class NotificationHistoryCompanion
     if (saved.present) {
       map['saved'] = Variable<bool>(saved.value);
     }
-    if (rowid.present) {
-      map['rowid'] = Variable<int>(rowid.value);
-    }
     return map;
   }
 
   @override
   String toString() {
     return (StringBuffer('NotificationHistoryCompanion(')
+          ..write('rowId: $rowId, ')
           ..write('id: $id, ')
           ..write('packageName: $packageName, ')
           ..write('appName: $appName, ')
@@ -1610,8 +1652,7 @@ class NotificationHistoryCompanion
           ..write('channelId: $channelId, ')
           ..write('channelName: $channelName, ')
           ..write('archivedAt: $archivedAt, ')
-          ..write('saved: $saved, ')
-          ..write('rowid: $rowid')
+          ..write('saved: $saved')
           ..write(')'))
         .toString();
   }
@@ -2004,6 +2045,7 @@ typedef $$NotificationsTableProcessedTableManager =
     >;
 typedef $$NotificationHistoryTableCreateCompanionBuilder =
     NotificationHistoryCompanion Function({
+      Value<int> rowId,
       required String id,
       required String packageName,
       required String appName,
@@ -2018,10 +2060,10 @@ typedef $$NotificationHistoryTableCreateCompanionBuilder =
       Value<String?> channelName,
       Value<DateTime?> archivedAt,
       Value<bool> saved,
-      Value<int> rowid,
     });
 typedef $$NotificationHistoryTableUpdateCompanionBuilder =
     NotificationHistoryCompanion Function({
+      Value<int> rowId,
       Value<String> id,
       Value<String> packageName,
       Value<String> appName,
@@ -2036,7 +2078,6 @@ typedef $$NotificationHistoryTableUpdateCompanionBuilder =
       Value<String?> channelName,
       Value<DateTime?> archivedAt,
       Value<bool> saved,
-      Value<int> rowid,
     });
 
 class $$NotificationHistoryTableFilterComposer
@@ -2048,6 +2089,11 @@ class $$NotificationHistoryTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<int> get rowId => $composableBuilder(
+    column: $table.rowId,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -2128,6 +2174,11 @@ class $$NotificationHistoryTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<int> get rowId => $composableBuilder(
+    column: $table.rowId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -2208,6 +2259,9 @@ class $$NotificationHistoryTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<int> get rowId =>
+      $composableBuilder(column: $table.rowId, builder: (column) => column);
+
   GeneratedColumn<String> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -2305,6 +2359,7 @@ class $$NotificationHistoryTableTableManager
               ),
           updateCompanionCallback:
               ({
+                Value<int> rowId = const Value.absent(),
                 Value<String> id = const Value.absent(),
                 Value<String> packageName = const Value.absent(),
                 Value<String> appName = const Value.absent(),
@@ -2319,8 +2374,8 @@ class $$NotificationHistoryTableTableManager
                 Value<String?> channelName = const Value.absent(),
                 Value<DateTime?> archivedAt = const Value.absent(),
                 Value<bool> saved = const Value.absent(),
-                Value<int> rowid = const Value.absent(),
               }) => NotificationHistoryCompanion(
+                rowId: rowId,
                 id: id,
                 packageName: packageName,
                 appName: appName,
@@ -2335,10 +2390,10 @@ class $$NotificationHistoryTableTableManager
                 channelName: channelName,
                 archivedAt: archivedAt,
                 saved: saved,
-                rowid: rowid,
               ),
           createCompanionCallback:
               ({
+                Value<int> rowId = const Value.absent(),
                 required String id,
                 required String packageName,
                 required String appName,
@@ -2353,8 +2408,8 @@ class $$NotificationHistoryTableTableManager
                 Value<String?> channelName = const Value.absent(),
                 Value<DateTime?> archivedAt = const Value.absent(),
                 Value<bool> saved = const Value.absent(),
-                Value<int> rowid = const Value.absent(),
               }) => NotificationHistoryCompanion.insert(
+                rowId: rowId,
                 id: id,
                 packageName: packageName,
                 appName: appName,
@@ -2369,7 +2424,6 @@ class $$NotificationHistoryTableTableManager
                 channelName: channelName,
                 archivedAt: archivedAt,
                 saved: saved,
-                rowid: rowid,
               ),
           withReferenceMapper:
               (p0) =>
