@@ -20,7 +20,7 @@ import android.os.Build.VERSION_CODES
 
 class NotiHubNotificationService : NotificationListenerService() {
     companion object {
-        var channel: MethodChannel? = null
+        @Volatile var channel: MethodChannel? = null
         // True only while a live Dart handler is attached. The activity clears it
         // when its engine goes away; Dart sets it by calling drainPendingEvents.
         @Volatile var dartReady: Boolean = false
@@ -57,6 +57,9 @@ class NotiHubNotificationService : NotificationListenerService() {
          * signal.
          */
         fun deliver(context: Context, method: String, data: Map<String, Any?>) {
+            // Work that was waiting on the worker when capture was stopped must not
+            // reach the queue the stop just cleared.
+            if (!isListening) return
             val ch = channel
             val live = ch != null && dartReady
             val event = HashMap<String, Any?>(data)
@@ -75,12 +78,16 @@ class NotiHubNotificationService : NotificationListenerService() {
                     args = mapOf("icons" to mapOf(pkg to icon))
                 }
             }
-            try {
-                ch.invokeMethod("pendingEventsAvailable", args)
-            } catch (e: Exception) {
-                // The event is queued; the next drain finds it.
-                sentIcon?.let { iconsSent.forget(it) }
-                Log.w("NotiHubService", "Could not signal Dart: ${e.message}")
+            // Flutter channel calls belong on the platform (main) thread, and this
+            // runs on the capture worker.
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    ch.invokeMethod("pendingEventsAvailable", args)
+                } catch (e: Exception) {
+                    // The event is queued; the next drain finds it.
+                    sentIcon?.let { iconsSent.forget(it) }
+                    Log.w("NotiHubService", "Could not signal Dart: ${e.message}")
+                }
             }
         }
         var instance: NotiHubNotificationService? = null
@@ -106,7 +113,7 @@ class NotiHubNotificationService : NotificationListenerService() {
             if (sweep) service?.sweepTrayIntoApp()
             return sweep
         }
-        var isListening: Boolean = false // Controls forwarding to Flutter
+        @Volatile var isListening: Boolean = false // Controls forwarding to Flutter
         // Removals this service starts. See ProgrammaticRemovals for why a key is only
         // tracked when the notification can really be removed, and why it expires.
         private val programmaticRemovals = ProgrammaticRemovals()
@@ -392,7 +399,7 @@ class NotiHubNotificationService : NotificationListenerService() {
     // Runs [block] on the capture worker, after everything posted to it before, and
     // waits for it. For callers that must know the notification was queued before
     // they remove it. Returns false when it failed or took too long.
-    private fun runOnWorkerAndWait(block: () -> Unit): Boolean {
+    private fun runOnWorkerAndWait(timeoutMs: Long, block: () -> Unit): Boolean {
         val done = java.util.concurrent.CountDownLatch(1)
         var ok = false
         worker.post {
@@ -406,7 +413,7 @@ class NotiHubNotificationService : NotificationListenerService() {
             }
         }
         return try {
-            done.await(WORKER_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) && ok
+            done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) && ok
         } catch (e: InterruptedException) {
             false
         }
@@ -552,6 +559,9 @@ class NotiHubNotificationService : NotificationListenerService() {
             emptyArray()
         }
         loadExclusions(applicationContext)
+        // One budget for the whole call: this runs on the main thread, and a long
+        // list must not add up to an ANR. What is left over is not moved this time.
+        val deadline = android.os.SystemClock.uptimeMillis() + WORKER_WAIT_MS
         for (sbn in active) {
             if (sbn.key !in wanted || !canRemove(sbn)) continue
             // Dart drops excluded sources, so cancelling here would lose the text.
@@ -562,7 +572,8 @@ class NotiHubNotificationService : NotificationListenerService() {
             debouncer.take(sbn.key)
             // On the worker, behind the posts already waiting there, so the order of
             // a key holds; this call waits because it removes the notification next.
-            if (!runOnWorkerAndWait { forwardPostedNotification(sbn) }) {
+            val left = deadline - android.os.SystemClock.uptimeMillis()
+            if (left <= 0 || !runOnWorkerAndWait(left) { forwardPostedNotification(sbn) }) {
                 // One bad notification must not stop the rest, and it is not removed
                 // because it was not queued.
                 Log.e("NotiHubService", "Could not queue ${sbn.key}")
