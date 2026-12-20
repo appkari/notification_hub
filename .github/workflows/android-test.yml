@@ -33,3 +33,21 @@ jobs:
 
       - name: Run tests
         run: flutter test
+
+  worker-test:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: worker
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run worker tests
+        run: npm test

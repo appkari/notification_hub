@@ -58,6 +58,26 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     result.success(null)
                 }
+                "getAppVersion" -> {
+                    try {
+                        val info = if (Build.VERSION.SDK_INT >= 33) {
+                            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0)
+                        }
+                        val code = if (Build.VERSION.SDK_INT >= 28) {
+                            info.longVersionCode
+                        } else {
+                            @Suppress("DEPRECATION")
+                            info.versionCode.toLong()
+                        }
+                        result.success(mapOf("versionName" to info.versionName, "versionCode" to code))
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Could not read the app version: ${e.message}")
+                        result.error("VERSION_ERROR", "Could not read the app version", null)
+                    }
+                }
                 "updateExclusions" -> {
                     val apps = call.argument<List<String>>("apps") ?: emptyList()
                     val channels = call.argument<List<String>>("channels") ?: emptyList()
