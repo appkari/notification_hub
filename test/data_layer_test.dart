@@ -387,7 +387,15 @@ class Harness {
   late final NotificationProvider provider;
 }
 
-Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+/// Waits until everything already sent to [provider] is done: the events in
+/// its queue and its background writes. It never sleeps for a fixed time, so a
+/// busy machine cannot make a test fail. Without a provider it only lets the
+/// event loop run, which is enough to see a stream or a timer fire.
+Future<void> settle([NotificationProvider? provider]) async {
+  await pumpEventQueue();
+  await provider?.debugFlushEvents();
+  await pumpEventQueue();
+}
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -434,7 +442,7 @@ void main() {
       h.service.controller.add(note('7', pkg: 'com.a'));
       h.service.controller.add(note('7', pkg: 'com.b'));
       h.service.controller.add(note('7', pkg: 'com.a', isRemoved: true));
-      await settle();
+      await settle(h.provider);
       expect(h.store.active.keys, ['com.b|7']);
     });
   });
@@ -551,7 +559,7 @@ void main() {
       await h.provider.testInitialize();
       h.service.controller.add(note('1', iconData: 'aWNvbg=='));
       h.service.controller.add(note('1', isRemoved: true));
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await settle(h.provider);
       expect(h.provider.notifications, isEmpty);
       expect(h.store.active, isEmpty);
       expect(h.store.history.keys, ['com.a|1']);
@@ -564,7 +572,7 @@ void main() {
         h.service.controller.add(note('early'));
       };
       await h.provider.testInitialize();
-      await settle();
+      await settle(h.provider);
       expect(h.service.listenerAtStart, isTrue);
       expect(h.provider.notifications.map((n) => n.id), ['early']);
     });
@@ -576,13 +584,13 @@ void main() {
       await h.provider.testInitialize();
       expect(h.provider.initError, isNotNull);
       h.service.controller.add(note('1'));
-      await settle();
+      await settle(h.provider);
       expect(h.provider.notifications, hasLength(1));
 
       await h.provider.retryInitialize();
       expect(h.provider.initError, isNull);
       h.service.controller.add(note('2'));
-      await settle();
+      await settle(h.provider);
       // One subscription only: no duplicate handling.
       expect(h.provider.notifications.map((n) => n.id).toSet(), {'1', '2'});
       expect(h.store.active, hasLength(2));
@@ -774,12 +782,12 @@ void main() {
       h.provider.dispose();
       h.service.initializeGate!.complete();
       await init;
-      await settle();
+      await settle(h.provider);
       expect(notified, 0);
       expect(h.service.calls, isNot(contains('startListening')));
       // Events after dispose are ignored without errors.
       h.service.controller.add(note('1'));
-      await settle();
+      await settle(h.provider);
       expect(h.store.active, isEmpty);
     });
 
@@ -849,12 +857,12 @@ void main() {
         }),
       );
       await h.provider.debugIngest(note('1', title: 'later'));
-      await settle();
+      await settle(h.provider);
       var prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('rule_snoozed_until_v1'), contains('com.a|1'));
 
       await h.provider.removeNotification('1', packageName: 'com.a');
-      await settle();
+      await settle(h.provider);
       prefs = await SharedPreferences.getInstance();
       expect(
         prefs.getString('rule_snoozed_until_v1') ?? '',

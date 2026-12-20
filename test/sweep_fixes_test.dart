@@ -9,7 +9,7 @@ import 'package:notihub/screens/dashboard_screen.dart' show averagePerDay;
 import 'package:notihub/services/backup_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'data_layer_test.dart' show FakeIcons, FakeService, MemStore;
+import 'data_layer_test.dart' show FakeIcons, FakeService, MemStore, settle;
 
 class _ToggleService extends FakeService {
   bool on = false;
@@ -88,9 +88,6 @@ Map<String, dynamic> _event(
   'isRemoved': removed,
 };
 
-Future<void> _settle() =>
-    Future<void>.delayed(const Duration(milliseconds: 50));
-
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -126,17 +123,17 @@ void main() {
     test('removing one tag leaves the other', () async {
       final store = MemStore();
       final svc = FakeService();
-      final p = _mk(store, service: svc, autoInitialize: true);
+      final p = _mk(store, service: svc);
       addTearDown(p.dispose);
-      await _settle();
+      await p.testInitialize();
       svc.controller.add(AppNotification.fromMap(_event('A', 'first')));
       svc.controller.add(AppNotification.fromMap(_event('B', 'second')));
-      await _settle();
+      await settle(p);
       expect(store.active.length, 2);
       svc.controller.add(
         AppNotification.fromMap(_event('A', 'first', removed: true)),
       );
-      await _settle();
+      await settle(p);
       expect(p.notifications.map((n) => n.body), ['second']);
       expect(store.active.length, 1);
     });
@@ -198,13 +195,13 @@ void main() {
       enableSummaryNotificationUpdates: false,
     );
 
-    Future<void> resume() async {
+    Future<void> resume(NotificationProvider p) async {
       binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await _settle();
+      await settle(p);
     }
 
     test('turned off by the user stays off after resume', () async {
@@ -214,7 +211,7 @@ void main() {
       await p.testInitialize();
       expect(svc.on, isTrue);
       await p.stopListening();
-      await resume();
+      await resume(p);
       expect(svc.on, isFalse, reason: '${svc.calls}');
     });
 
@@ -237,7 +234,7 @@ void main() {
       await p.startListening();
       expect(svc.on, isTrue);
       svc.on = false; // e.g. the service was killed
-      await resume();
+      await resume(p);
       expect(svc.on, isTrue, reason: 'flag must be cleared when turned on');
     });
 
@@ -249,7 +246,7 @@ void main() {
       await p.stopListening();
       await p.requestPermission();
       svc.on = false;
-      await resume();
+      await resume(p);
       expect(svc.on, isTrue, reason: 'flag must be cleared: ${svc.calls}');
     });
 
@@ -261,7 +258,7 @@ void main() {
       await p.stopListening();
       await p.sendTestNotification();
       svc.on = false;
-      await resume();
+      await resume(p);
       expect(svc.on, isTrue, reason: 'flag must be cleared: ${svc.calls}');
     });
 
@@ -271,7 +268,7 @@ void main() {
       addTearDown(p.dispose);
       await p.testInitialize();
       svc.on = false;
-      await resume();
+      await resume(p);
       expect(svc.on, isTrue);
     });
   });

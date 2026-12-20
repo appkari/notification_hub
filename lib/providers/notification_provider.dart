@@ -339,14 +339,14 @@ class NotificationProvider with ChangeNotifier {
     return end;
   }
 
-  Future<void> _saveHeld() async {
+  Future<void> _saveHeld() => _tracked(() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_heldKey, jsonEncode(_heldUntil));
     } catch (e) {
       debugPrint('NotificationProvider: could not save held list: $e');
     }
-  }
+  });
 
   /// Reads quiet hours settings. Any problem leaves quiet hours off.
   Future<void> _loadQuietHours(SharedPreferences prefs) async {
@@ -484,14 +484,14 @@ class NotificationProvider with ChangeNotifier {
     _expireSnoozed();
   }
 
-  Future<void> _saveSnoozed() async {
+  Future<void> _saveSnoozed() => _tracked(() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_snoozedKey, jsonEncode(_snoozedUntil));
     } catch (e) {
       debugPrint('NotificationProvider: could not save snoozed list: $e');
     }
-  }
+  });
 
   /// Drops finished snoozes and arms a timer for the next one to end.
   void _expireSnoozed() {
@@ -1250,22 +1250,24 @@ class NotificationProvider with ChangeNotifier {
     if (stored == null) return;
     try {
       unawaited(
-        _blockedLog
-            .add(
-              BlockedEntry.fromNotification(
-                notification,
-                reason: BlockedReason.rule,
-                blockedAt: now,
-                ruleId: stored.id,
-                ruleName: stored.rule.name,
-              ),
-              now: now,
-            )
-            .catchError((Object e) {
-              debugPrint(
-                'NotificationProvider: could not write blocked log: $e',
-              );
-            }),
+        _tracked(
+          () => _blockedLog
+              .add(
+                BlockedEntry.fromNotification(
+                  notification,
+                  reason: BlockedReason.rule,
+                  blockedAt: now,
+                  ruleId: stored.id,
+                  ruleName: stored.rule.name,
+                ),
+                now: now,
+              )
+              .catchError((Object e) {
+                debugPrint(
+                  'NotificationProvider: could not write blocked log: $e',
+                );
+              }),
+        ),
       );
     } catch (e) {
       debugPrint('NotificationProvider: could not write blocked log: $e');
@@ -1353,6 +1355,31 @@ class NotificationProvider with ChangeNotifier {
     ) {
       debugPrint('NotificationProvider: Error handling event: $e\n$stack');
     });
+  }
+
+  /// Writes started without anyone waiting for them (saved lists, the blocked
+  /// log). Tracked so a test can wait for them; see [debugFlushEvents].
+  final Set<Future<void>> _background = {};
+
+  Future<void> _tracked(Future<void> Function() task) {
+    late final Future<void> f;
+    f = task().whenComplete(() => _background.remove(f));
+    _background.add(f);
+    return f;
+  }
+
+  /// Waits until every event already sent to the provider has been handled and
+  /// every background write has finished. Events reach the queue one event-loop
+  /// turn after `controller.add`, so let that turn pass first (for example with
+  /// `pumpEventQueue`). Tests use this instead of sleeping.
+  @visibleForTesting
+  Future<void> debugFlushEvents() async {
+    while (true) {
+      final queue = _eventQueue;
+      await queue;
+      if (_background.isNotEmpty) await Future.wait(_background.toList());
+      if (identical(queue, _eventQueue) && _background.isEmpty) return;
+    }
   }
 
   /// Runs [task] after everything queued before it. The result or error goes to
@@ -2436,7 +2463,7 @@ class NotificationProvider with ChangeNotifier {
     if (state == AppLifecycleState.resumed) {
       // A timer may not have run while the app was in the background.
       _expireHeld();
-      _recheckPermissionOnResume();
+      unawaited(_tracked(_recheckPermissionOnResume));
     }
   }
 

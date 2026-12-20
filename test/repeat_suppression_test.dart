@@ -277,7 +277,7 @@ void main() {
       await h.provider.testInitialize();
       h.service.controller.add(_n('1'));
       h.service.controller.add(_n('2', sec: 3));
-      await settle();
+      await settle(h.provider);
       expect(h.provider.notifications.map((n) => n.id), ['2']);
     });
   });

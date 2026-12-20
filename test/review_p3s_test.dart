@@ -49,8 +49,8 @@ BackupContents _file(List<AppNotification> ns) => BackupService.parse(
   ),
 );
 
-Future<String?> _heldPrefs() async {
-  await Future<void>.delayed(const Duration(milliseconds: 50));
+Future<String?> _heldPrefs(NotificationProvider p) async {
+  await p.debugFlushEvents();
   return (await SharedPreferences.getInstance()).getString(
     'quiet_hours_held_until_v1',
   );
@@ -137,21 +137,21 @@ void main() {
       addTearDown(p.dispose);
       await p.debugIngest(_n('1', 'a', pkg: 'com.promo', at: night));
       expect(p.heldNotifications.length, 1);
-      expect(await _heldPrefs(), contains('com.promo|1'));
+      expect(await _heldPrefs(p), contains('com.promo|1'));
       await p.clearAppNotifications('com.promo');
-      expect(await _heldPrefs(), isNot(contains('com.promo|1')));
+      expect(await _heldPrefs(p), isNot(contains('com.promo|1')));
     });
 
     test('clearing a channel drops its hold keys', () async {
       final p = await armed();
       addTearDown(p.dispose);
       await p.debugIngest(_n('1', 'a', pkg: 'com.promo', at: night));
-      expect(await _heldPrefs(), contains('com.promo|1'));
+      expect(await _heldPrefs(p), contains('com.promo|1'));
       await p.clearChannelNotifications(
         packageName: 'com.promo',
         channelId: 'c',
       );
-      expect(await _heldPrefs(), isNot(contains('com.promo|1')));
+      expect(await _heldPrefs(p), isNot(contains('com.promo|1')));
     });
   });
 
