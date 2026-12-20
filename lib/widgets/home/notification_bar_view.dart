@@ -323,6 +323,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
                     PrivacyReveal(
                       packageName: packageName,
                       id: revealId,
+                      text: body,
                       builder:
                           (context, masked, reveal) => Padding(
                             padding: const EdgeInsets.only(top: 2),

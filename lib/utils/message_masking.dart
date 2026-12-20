@@ -9,5 +9,10 @@ const String kHiddenBodyPlaceholder = 'Hidden message - tap to reveal';
 String maskMessageBody(String body) =>
     body.isEmpty ? '' : kHiddenBodyPlaceholder;
 
-/// Key used to remember that one notification was revealed.
-String revealKeyFor(String packageName, String id) => '$packageName:$id';
+/// Key used to remember that one message was revealed.
+///
+/// [text] is part of the key: an app that updates one notification in place
+/// (a chat with a new message under the same id) posts text the user has not
+/// revealed yet, so the new text must be hidden again.
+String revealKeyFor(String packageName, String id, [String text = '']) =>
+    '$packageName:$id:${text.hashCode}';

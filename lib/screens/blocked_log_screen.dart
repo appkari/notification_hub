@@ -248,6 +248,7 @@ class _BlockedTile extends StatelessWidget {
                       PrivacyReveal(
                         packageName: entry.packageName,
                         id: entry.id,
+                        text: entry.body,
                         builder:
                             (context, masked, reveal) => GestureDetector(
                               behavior: HitTestBehavior.opaque,
