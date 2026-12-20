@@ -151,7 +151,8 @@ class PendingEventQueue(
             json.put("fromQueue", true)
             json.put("seq", nextSeq)
             val line = json.toString()
-            val key = event["key"] as? String
+            // The same form rebuildIndex reads back from the stored line.
+            val key = (event["key"] as? String)?.takeIf { it.isNotEmpty() }?.take(MAX_STRING)
             val isPost = method == POST_METHOD
             val replaced = if (isPost && key != null) lastByKey[key]?.takeIf { it.post } else null
             file.parentFile?.mkdirs()
@@ -257,7 +258,11 @@ class PendingEventQueue(
         }
         val drop = fresh.indices.sortedWith(compareBy({ classes[it] }, { it }))
             .take(fresh.size - room).toSet()
-        onDropped(drop.size)
+        try {
+            onDropped(drop.size)
+        } catch (e: Exception) {
+            // A logging callback must never cost the event being appended.
+        }
         return fresh.filterIndexed { i, _ -> i !in drop }
     }
 

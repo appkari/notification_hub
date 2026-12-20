@@ -242,4 +242,36 @@ class PendingEventQueueTest {
         q.append(mapOf("title" to "y", "packageName" to "a"), post)
         assertEquals(listOf("x", "y"), titles(q))
     }
+
+    private fun rawLine(method: String, key: String, title: String, seq: Int) =
+        "{\"method\":\"$method\",\"key\":\"$key\",\"title\":\"$title\",\"seq\":$seq," +
+            "\"timestamp\":${System.currentTimeMillis()}}"
+
+    @Test fun whenFullAnOlderPostOfTheSameKeyGoesBeforeADistinctPost() {
+        val f = file()
+        // A file written by an older version: two posts of key k with no removal between.
+        f.writeText(
+            listOf(
+                rawLine(post, "a", "a", 1), rawLine(post, "k", "k-old", 2),
+                rawLine(post, "b", "b", 3), rawLine(post, "k", "k-new", 4),
+            ).joinToString("\n") + "\n",
+        )
+        val q = PendingEventQueue(f, maxEvents = 4, trimTo = 4)
+        q.append(keyed("c", "kc"), post)
+        assertEquals(listOf("a", "b", "k-new", "c"), titles(q))
+    }
+
+    @Test fun aThrowingDropCallbackDoesNotLoseTheEvent() {
+        val q = PendingEventQueue(file(), maxEvents = 3, trimTo = 2, onDropped = { throw IllegalStateException("x") })
+        for (i in 1..3) q.append(keyed("p$i", "k$i"), post)
+        q.append(keyed("p4", "k4"), post)
+        assertEquals(listOf("p3", "p4"), titles(q))
+    }
+
+    @Test fun anEmptyKeyIsNeverUsedToReplace() {
+        val q = PendingEventQueue(file())
+        q.append(keyed("x", ""), post)
+        q.append(keyed("y", ""), post)
+        assertEquals(listOf("x", "y"), titles(q))
+    }
 }
