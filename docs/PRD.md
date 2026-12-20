@@ -1,7 +1,7 @@
 # Notification Hub - Product Requirements Document
 
 Status: describes the product as built at version 1.4.9 (build 26, `pubspec.yaml` `1.4.9+26`).
-Scope: this document records what exists and how it must behave. It does not propose new designs.
+Scope: sections 1 to 14 record what exists and how it must behave. Section 15 (added 2026-12-20) records owner decisions from a repository review and the target behavior where it differs from what is built, with the GitHub issues that track each change.
 Claims were checked against code, tests and repository docs on the `dev` branch at commit `d5df3b7`. Where something could not be verified it is marked "not verified".
 
 Contents
@@ -20,6 +20,7 @@ Contents
 12. Release status and known limitations
 13. Open questions and roadmap
 14. Glossary
+15. Review decisions and target behavior (2026-12-20)
 - Appendix A: feature to issue and PR index
 - Appendix B: key files map
 
@@ -44,6 +45,7 @@ One optional feature talks to a server: the AI rule helper turns a typed sentenc
 ### 2.2 Target users
 
 - Today the only user is the owner of the app. The app is in testing on the Google Play closed testing "alpha" track. There is no external user base, no analytics and no feedback channel in the app.
+- Decision (2026-12-20): the app is personal today and is planned to go public. Requirements that matter only for outside users (data kept across upgrades, Worker cost limits, premium correctness, Play policy) are therefore required before a production release (section 15).
 - The intended audience is an Android user who receives many notifications, wants a local searchable record, and wants control over noise without sending message content to a third party.
 
 ### 2.3 Distribution state
@@ -78,7 +80,9 @@ One optional feature talks to a server: the AI rule helper turns a typed sentenc
 4. Fail safe. Unreadable settings turn features off rather than hiding or deleting data (quiet hours, per-app retention, privacy lock start locked).
 5. Never silently drop. Held, snoozed and rule-hidden items are either kept or logged; destructive actions confirm or offer undo.
 6. User choices reach both layers. A setting that changes what is captured must be applied in Dart and in Kotlin (rule in `AGENTS.md`).
-7. Premium switches change together. The app switch and the Worker switch are turned on together, never one (`AGENTS.md`).
+7. Premium switches change together. The app switch and the Worker switch are turned on together, never one (`AGENTS.md`). Installed builds must already send the purchase token before either is turned on (#134, section 15).
+8. Never remove what was not saved. A notification is removed from the system tray only after the app has stored it. Notifications the app does not keep (excluded apps and channels, notifications an ignore rule matches) stay in the tray. Decision 2026-12-20; not built yet (#120, #123, #124).
+9. Upgrades keep data. From schema 9 onward a database upgrade must keep notifications, history and bookmarks (#129).
 
 ## 5. Platform, flavors, distribution and release process
 
@@ -159,6 +163,8 @@ Acceptance criteria
 - After "source app removes notification" with the setting on, the row disappears from the inbox and appears in history; with the setting off, it stays.
 - Switching capture off in Settings stops capture across restarts.
 
+Known gaps against these criteria (2026-12-20, see section 15): the app start clears unsaved notifications from the tray (#120); progress updates can push real events out of the pending queue (#121); a notification removed within 300 ms is never saved (#122); live events are not durable before the database write (#123).
+
 ### 6.2 Home screen
 
 Status: shipped.
@@ -217,7 +223,7 @@ Model (`lib/models/rule_model.dart`)
 Evaluation (`rule_engine.dart`)
 - All enabled matching rules combine. Ignore wins over everything. The longest snooze wins. Important can combine with snooze.
 - Rules are evaluated on new posts and on in-place updates (new text may match). With no rules the path is skipped.
-- Ignore: the notification is not saved; if it was an update of a stored row, that row is deleted. A blocked-log entry is written (6.6).
+- Ignore: the notification is not saved; if it was an update of a stored row, that row is deleted. A blocked-log entry is written (6.6). As built, the Android side has already removed it from the system tray, so it is gone from both places. Target (decision 2026-12-20, #124): an ignored notification stays in the system tray; only the app does not keep it.
 - Snooze: saved but hidden until the deadline.
 - Important: marks the item as important, and it is not held by quiet hours (6.7).
 
@@ -245,7 +251,7 @@ Edge cases
 - Backup import re-parses every rule and skips invalid or duplicate ones (cap 1000 in a file, then the 50 local limit applies).
 
 Acceptance criteria
-- An enabled ignore rule prevents a matching notification from showing up in the inbox and creates one blocked-log entry.
+- An enabled ignore rule prevents a matching notification from showing up in the inbox and creates one blocked-log entry. Target (#124): it also stays in the system tray.
 - A snooze rule for 60 minutes hides the item and it returns at the deadline.
 - An important rule on a low-priority app inside quiet hours keeps the item in the inbox.
 - Disabling a rule makes it inert without deleting it.
@@ -415,7 +421,7 @@ Identity
 
 Migration
 - Upgrading from any schema older than 9 drops and recreates both tables. Stored notifications and history are lost. Rules, settings, exclusions and the blocked log live outside this database and are kept. A fresh install and an upgraded file run the same create code.
-- No migration exists for versions 1 to 8 and no downgrade handler is defined (not verified at runtime). A schema change needs a migration, a version bump and an upgrade test (`AGENTS.md`).
+- No migration exists for versions 1 to 8 and no downgrade handler is defined (not verified at runtime). A schema change needs a migration, a version bump and an upgrade test (`AGENTS.md`). Target: from schema 9 onward no migration may drop data (#129); schema 10 merges the two tables into one `messages` table with state columns and moves icons to their own table (#130).
 
 ### 7.2 Files
 
@@ -499,6 +505,11 @@ Purpose: turn a sentence into one rule JSON using an OpenAI chat completion with
 ### 9.5 Prompt safety
 
 - The system prompt tells the model to treat the sentence as data. The schema is strict, and the app re-validates the answer with `Rule.tryParse`.
+
+### 9.5.1 Known gaps (2026-12-20)
+
+- While the subscription check is off, the only limit is 30 requests per IP per day; there is no global cap, no output-token cap, `/v1/models` and error `detail` are open, and caller ids are unsalted SHA-256 (#132).
+- With the check on, Play verification runs before any rate limit and results are not cached, so made-up tokens can use up the Play API quota (#133).
 
 ### 9.6 Tests and deploy
 
@@ -587,16 +598,18 @@ Known gap: a code comment in `subscription_service.dart` still says Android auto
 - The blocked log covers rules only, not exclusions.
 - The purchase token is stored in plain SharedPreferences.
 - Stale or misleading documentation: `SUBSCRIPTION_SETUP.md` lists premium features that do not exist (cloud backup, custom themes, priority support, analytics); `CODEBASE_REVIEW.md` and `APP_EXCLUSION_AND_CODEBASE_REVIEW.md` are point-in-time reviews (Flutter 3.32 era) and several findings have been fixed since (for example PRs #12 to #31, #80, #108); `TODO.md` still lists shipped items as open (search, bulk select, snooze rules, widget, duplicate detection, lock mode, auto cleanup); the `AGENTS.md` test count is stale, and `README.md` still advertises "Dashmon Integration" while no Dashmon code exists in `lib/` (the Dashboard screen is the nearest feature).
-- `scripts/release.sh` pushes to `main` directly, which a protected branch workflow cannot use.
+- `scripts/release.sh` pushes to `main` directly, which a protected branch workflow cannot use (#137).
+- Defects found in the 2026-12-20 review are listed in section 15 with their issues.
 
 ## 13. Open questions and roadmap
 
 ### 13.1 Premium launch (in order)
 
-1. Promote the alpha release to production (manual promote workflow, staged rollout); wait for it to be live.
+1. Promote the alpha release to production (manual promote workflow, staged rollout); wait for it to be live. Before that: the P0 capture fixes, the data-keeping upgrade rule and the Play policy items in section 15.
+   - Ship a build that always sends the stored purchase token (#134) and the restore and acknowledgement fixes (#135); wait until most installs have it.
 2. Create the Play subscription product `notihub_monthly_premium` with a monthly base plan in the Play Console and grant the service account access to read subscriptions.
 3. Set the Worker secrets `OPENAI_API_KEY` and `GOOGLE_SERVICE_ACCOUNT_JSON` (already required for AI today) and confirm the `RATE` KV binding is on the deployed Worker (no binding means no limit).
-4. Flip both switches in the same release: `kAiRulesRequirePremium = true` in the app and `REQUIRE_SUBSCRIPTION = "true"` in `worker/wrangler.toml`; update the two switch tests. Deploy the Worker and ship the app together.
+4. With the Worker guards in place (#132, #133), flip both switches in the same release: `kAiRulesRequirePremium = true` in the app and `REQUIRE_SUBSCRIPTION = "true"` in `worker/wrangler.toml`; update the two switch tests. Deploy the Worker and ship the app together.
 5. Test the purchase flow with a Play license tester account before announcing.
 
 Open questions
@@ -645,9 +658,58 @@ Open questions
 
 ---
 
+## 15. Review decisions and target behavior (2026-12-20)
+
+Source: a whole-repository review at `eec87f2` (`dev`). Each item is a GitHub issue written so a coding agent can fix it on its own (label `agent-ready`). Until an issue is closed, sections 1 to 14 describe the built behavior.
+
+### 15.1 Owner decisions
+
+| Decision | Effect |
+|---|---|
+| The app is personal now and will go public. | Data kept across upgrades, Worker cost limits, premium correctness and Play policy are required before a production release. |
+| A notification an ignore rule matches must not disappear from the system tray. | The tray is cleared only after the app has stored a notification (principle 8, #124). |
+| Android only stays for now. | No change to platform scope. Capture and storage may move further into Kotlin later if reliability still needs it. |
+
+### 15.2 Target architecture
+
+- The Android listener writes every event to the durable queue first and Dart acknowledges it after the database write, for live and replayed events alike (#123).
+- The tray entry is removed after Dart's keep decision (rules, quiet hours, snooze), never before (#124).
+- One `messages` table with `state`, `snoozed_until`, `held_until` and `saved` replaces the two copy-on-move tables and the SharedPreferences snooze and hold maps; icons live in an `app_icons` table (#130). Upgrades keep data (#129).
+- `NotificationProvider` is split behind its current API into a repository, a pure ingest decision and the quiet-hours and retention controllers (#131).
+- The Worker stays, with a global cost cap and abuse limits (#132, #133), deployed from CI (#136).
+
+### 15.3 Issues
+
+| Priority | Issue | Area |
+|---|---|---|
+| P0 | #120 App start clears unsaved notifications from the tray | Android capture |
+| P0 | #121 Pending queue trim drops real events behind progress updates | Android capture |
+| P0 | #122 Notification removed within the debounce window is never saved | Android capture |
+| P0 | #123 Deliver live events durably and acknowledge after Dart saves | Android capture |
+| P0 | #124 Remove from the tray only after the app decided to keep the notification | Capture policy |
+| P1 | #125 Programmatic-removal keys leak and hide real source-app removals | Android capture |
+| P1 | #126 "Send test notification" never shows up in the app | Settings |
+| P1 | #127 Per-notification work on the main thread and unused extras | Performance |
+| P1 | #128 Whole history reloaded and pruned on every archive | Performance |
+| P1 | #129 Never drop user data on upgrade; upgrade test harness | Database |
+| P1 | #130 One messages table with state columns, icons table (schema 10) | Database |
+| P1 | #132 Cap AI cost while the endpoint is open | Worker |
+| P1 | #133 Rate-limit before Play verification and cache results | Worker |
+| P1 | #134 Always send the purchase token to the Worker | Premium |
+| P1 | #135 Restore purchases, acknowledge reliably, drop revoked premium | Premium |
+| P1 | #139 Play policy and Android 14+ readiness (partly owner work) | Android |
+| P2 | #131 Split NotificationProvider | Code health |
+| P2 | #136 Run Kotlin unit tests and deploy the Worker from CI | CI |
+| P2 | #137 Make release.sh and tag builds safe | Release |
+| P2 | #138 Remove Gradle init leftovers and stale docs | Docs |
+
+Order: #120 to #123, then #124 (needs #123); #125 to #128 at any time; #129 before #130, and #131 after #130; Worker and premium items before section 13.1 step 4.
+
+---
+
 ## Appendix A: feature to issue and PR index
 
-PR numbers are merged PRs in `appkari/notification_hub`. Issues #6, #7, #8 and #67 to #76 are closed. Open issues and open PRs: none at the time of writing.
+PR numbers are merged PRs in `appkari/notification_hub`. Issues #6, #7, #8 and #67 to #76 are closed. Open issues: #120 to #139 from the 2026-12-20 review (section 15.3).
 
 | Feature | Issues | PRs |
 |---|---|---|
