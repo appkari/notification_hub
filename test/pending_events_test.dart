@@ -96,7 +96,7 @@ void main() {
       ...event('onNotificationReceived', key, now, seq: 1),
       'packageName': 'in.appkari.notihub',
       'title': title,
-      if (test) 'extra_is_test_notification': 'true',
+      if (test) 'isTestNotification': true,
     };
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {

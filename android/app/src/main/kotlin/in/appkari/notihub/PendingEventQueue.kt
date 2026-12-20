@@ -318,6 +318,7 @@ class PendingEventQueue(
         val FIELDS = listOf(
             "packageName", "appName", "title", "body", "id", "tag", "key",
             "hasContentIntent", "channelId", "channelName", "programmatic", "postTime",
+            "isTestNotification",
             // True when Dart was running when the event was queued: it is judged
             // as a live event, not as a replay.
             "live",

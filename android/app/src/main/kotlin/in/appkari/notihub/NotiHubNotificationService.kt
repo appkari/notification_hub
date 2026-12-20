@@ -34,15 +34,27 @@ class NotiHubNotificationService : NotificationListenerService() {
             ).also { queue = it }
         }
 
-        /** Packages whose icon the current Dart side already has. */
-        val iconsSent: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+        /** Which icons the current Dart side already has (it keeps its own cache per package). */
+        val iconsSent = IconSendPolicy()
+
+        // Label, icon and channel lookups run here, not on the main thread. One
+        // thread handles posts and removals in the order they arrive, so the events
+        // of a tray key stay in order.
+        private val worker: Handler by lazy {
+            val thread = android.os.HandlerThread("notihub-capture")
+            thread.start()
+            Handler(thread.looper)
+        }
+
+        private fun isLive(): Boolean = channel != null && dartReady
 
         /**
          * Stores the event first (it gets its seq), then tells a live Dart side to
          * fetch it. Dart acknowledges only after it saved the event, so nothing is
          * lost between the listener and the database: what was not acknowledged is
-         * sent again when Dart next starts. The queue keeps no icons, so the first
-         * post of an app in this session sends its icon along with the signal.
+         * sent again when Dart next starts. The queue keeps no icons, so an icon
+         * (put in the event only when [iconsSent] asked for it) goes along with the
+         * signal.
          */
         fun deliver(context: Context, method: String, data: Map<String, Any?>) {
             val ch = channel
@@ -56,7 +68,9 @@ class NotiHubNotificationService : NotificationListenerService() {
             if (method == PendingEventQueue.POST_METHOD) {
                 val pkg = data["packageName"] as? String
                 val icon = data["iconData"] as? String
-                if (pkg != null && icon != null && iconsSent.add(pkg)) {
+                val version = data["iconVersion"] as? String
+                if (pkg != null && icon != null && version != null) {
+                    iconsSent.markSent(pkg, version)
                     sentIcon = pkg
                     args = mapOf("icons" to mapOf(pkg to icon))
                 }
@@ -65,7 +79,7 @@ class NotiHubNotificationService : NotificationListenerService() {
                 ch.invokeMethod("pendingEventsAvailable", args)
             } catch (e: Exception) {
                 // The event is queued; the next drain finds it.
-                sentIcon?.let { iconsSent.remove(it) }
+                sentIcon?.let { iconsSent.forget(it) }
                 Log.w("NotiHubService", "Could not signal Dart: ${e.message}")
             }
         }
@@ -97,7 +111,9 @@ class NotiHubNotificationService : NotificationListenerService() {
         // tracked when the notification can really be removed, and why it expires.
         private val programmaticRemovals = ProgrammaticRemovals()
         // Store PendingIntents by notification key for later execution
-        private val pendingIntents = mutableMapOf<String, android.app.PendingIntent?>()
+        // Used from the main thread and the capture worker.
+        private val pendingIntents: MutableMap<String, android.app.PendingIntent?> =
+            java.util.Collections.synchronizedMap(LinkedHashMap())
 
         // Debounce support. The first post of a tray key is sent at once; later
         // updates of it wait for a timer and the newest one is sent. See PostDebouncer.
@@ -106,6 +122,7 @@ class NotiHubNotificationService : NotificationListenerService() {
         private val debouncer = PostDebouncer<StatusBarNotification>()
         private const val DEBOUNCE_MS = 300L
         private const val MAX_PENDING_INTENTS = 300
+        private const val WORKER_WAIT_MS = 5000L
         private const val ICON_PX = 96
 
         // Apps and channels the user excluded. Their notifications are never saved,
@@ -134,6 +151,12 @@ class NotiHubNotificationService : NotificationListenerService() {
             exclusionsLoaded = true
         }
 
+        private fun isTestNotification(sbn: StatusBarNotification): Boolean = try {
+            sbn.notification.extras?.getBoolean(ExclusionPolicy.TEST_EXTRA, false) == true
+        } catch (e: Exception) {
+            false
+        }
+
         private fun isExcluded(sbn: StatusBarNotification): Boolean {
             val channelId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 sbn.notification.channelId
@@ -141,11 +164,7 @@ class NotiHubNotificationService : NotificationListenerService() {
                 null
             }
             // Only the "Send test notification" one of this app gets through.
-            val isTest = try {
-                sbn.notification.extras?.getBoolean(ExclusionPolicy.TEST_EXTRA, false) == true
-            } catch (e: Exception) {
-                false
-            }
+            val isTest = isTestNotification(sbn)
             return ExclusionPolicy.isExcluded(
                 sbn.packageName, channelId, isTest, instance?.packageName, excludedApps, excludedChannels,
             )
@@ -361,10 +380,35 @@ class NotiHubNotificationService : NotificationListenerService() {
     }
 
     private fun forwardSafely(sbn: StatusBarNotification) {
-        try {
-            forwardPostedNotification(sbn)
-        } catch (e: Exception) {
-            Log.e("NotiHubService", "Could not forward a notification: ${e.message}")
+        worker.post {
+            try {
+                forwardPostedNotification(sbn)
+            } catch (e: Exception) {
+                Log.e("NotiHubService", "Could not forward a notification: ${e.message}")
+            }
+        }
+    }
+
+    // Runs [block] on the capture worker, after everything posted to it before, and
+    // waits for it. For callers that must know the notification was queued before
+    // they remove it. Returns false when it failed or took too long.
+    private fun runOnWorkerAndWait(block: () -> Unit): Boolean {
+        val done = java.util.concurrent.CountDownLatch(1)
+        var ok = false
+        worker.post {
+            try {
+                block()
+                ok = true
+            } catch (e: Exception) {
+                Log.e("NotiHubService", "Capture work failed: ${e.message}")
+            } finally {
+                done.countDown()
+            }
+        }
+        return try {
+            done.await(WORKER_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) && ok
+        } catch (e: InterruptedException) {
+            false
         }
     }
 
@@ -516,12 +560,12 @@ class NotiHubNotificationService : NotificationListenerService() {
             // time later. This call saves the notification now.
             pendingRunnables.remove(sbn.key)?.let { debounceHandler.removeCallbacks(it) }
             debouncer.take(sbn.key)
-            try {
-                forwardPostedNotification(sbn)
-            } catch (e: Exception) {
+            // On the worker, behind the posts already waiting there, so the order of
+            // a key holds; this call waits because it removes the notification next.
+            if (!runOnWorkerAndWait { forwardPostedNotification(sbn) }) {
                 // One bad notification must not stop the rest, and it is not removed
                 // because it was not queued.
-                Log.e("NotiHubService", "Could not queue ${sbn.key}: ${e.message}")
+                Log.e("NotiHubService", "Could not queue ${sbn.key}")
                 continue
             }
             if (cancel && markProgrammatic(sbn.key, sbn)) {
@@ -566,26 +610,6 @@ class NotiHubNotificationService : NotificationListenerService() {
         return accepted
     }
 
-    /**
-     * Copies another app's extras as text. A custom Parcelable in there can throw
-     * when it is read, so each value is read on its own and bad ones are skipped.
-     */
-    private fun copyExtras(extras: android.os.Bundle?, out: MutableMap<String, Any?>) {
-        if (extras == null) return
-        val keys = try {
-            extras.keySet().toList()
-        } catch (e: Exception) {
-            return
-        }
-        for (key in keys) {
-            try {
-                extras.get(key)?.let { out["extra_$key"] = it.toString() }
-            } catch (e: Exception) {
-                // skip this value
-            }
-        }
-    }
-
     private fun forwardPostedNotification(sbn: StatusBarNotification) {
         val packageManager = applicationContext.packageManager
         val appName = try {
@@ -595,7 +619,6 @@ class NotiHubNotificationService : NotificationListenerService() {
             sbn.packageName
         }
 
-        val extras = sbn.notification.extras
         val title = notificationTitle(sbn.notification)
         val text = notificationText(sbn.notification)
         val channelId = if (Build.VERSION.SDK_INT >= VERSION_CODES.O) {
@@ -613,24 +636,24 @@ class NotiHubNotificationService : NotificationListenerService() {
         val contentIntent = sbn.notification.contentIntent
         pendingIntents[sbn.key] = contentIntent
         // Bounded: drop the oldest saved tap actions so the map cannot grow forever.
-        while (pendingIntents.size > MAX_PENDING_INTENTS) {
-            pendingIntents.remove(pendingIntents.keys.first())
+        synchronized(pendingIntents) {
+            while (pendingIntents.size > MAX_PENDING_INTENTS) {
+                pendingIntents.remove(pendingIntents.keys.first())
+            }
         }
 
+        // Dart keeps the icon per package, so it is drawn and sent only when Dart is
+        // attached and has not got this version of it (the package's update time).
         var iconData: String? = null
+        var iconVersion: String? = null
         try {
-            val appInfo = packageManager.getApplicationInfo(sbn.packageName, 0)
-            val drawable = appInfo.loadIcon(packageManager)
-            // Fixed small size: full-size adaptive icons are hundreds of KB as PNG, and
-            // some drawables report no intrinsic size at all.
-            val bitmap = Bitmap.createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            drawable.setBounds(0, 0, canvas.width, canvas.height)
-            drawable.draw(canvas)
-            val stream = java.io.ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-            val byteArray = stream.toByteArray()
-            iconData = android.util.Base64.encodeToString(byteArray, android.util.Base64.NO_WRAP)
+            if (isLive()) {
+                val version = packageManager.getPackageInfo(sbn.packageName, 0).lastUpdateTime.toString()
+                if (iconsSent.needsIcon(sbn.packageName, version)) {
+                    iconData = renderIcon(packageManager, sbn.packageName)
+                    if (iconData != null) iconVersion = version
+                }
+            }
         } catch (e: Exception) {
             Log.e("NotiHubService", "Error getting app icon: " + e.message)
         }
@@ -645,14 +668,35 @@ class NotiHubNotificationService : NotificationListenerService() {
             "key" to sbn.key,
             "postTime" to sbn.postTime,
             "iconData" to iconData,
+            "iconVersion" to iconVersion,
             "hasContentIntent" to (contentIntent != null),
             "channelId" to channelId,
             "channelName" to channelName
         )
-
-        copyExtras(extras, notificationData)
+        // The one extra Dart reads: it lets this app's own test notification through.
+        if (isTestNotification(sbn)) notificationData["isTestNotification"] = true
 
         deliver(applicationContext, "onNotificationReceived", notificationData)
+    }
+
+    // The app icon as a small base64 PNG, or null when it cannot be drawn.
+    private fun renderIcon(packageManager: android.content.pm.PackageManager, packageName: String): String? {
+        return try {
+            val appInfo = packageManager.getApplicationInfo(packageName, 0)
+            val drawable = appInfo.loadIcon(packageManager)
+            // Fixed small size: full-size adaptive icons are hundreds of KB as PNG, and
+            // some drawables report no intrinsic size at all.
+            val bitmap = Bitmap.createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+            val stream = java.io.ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            android.util.Base64.encodeToString(stream.toByteArray(), android.util.Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.e("NotiHubService", "Error getting app icon: " + e.message)
+            null
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -682,16 +726,31 @@ class NotiHubNotificationService : NotificationListenerService() {
             Log.d("NotiHubService", "isListening is false, not forwarding removal to Flutter")
             // Still clean up programmatic tracking to keep state consistent
             programmaticRemovals.unmark(key)
-            pendingIntents.remove(key)
+            worker.post { pendingIntents.remove(key) }
             return
         }
         loadExclusions(applicationContext)
         if (isExcluded(sbn)) {
             // Excluded by the user: its text is not queued or sent, as when posted.
             programmaticRemovals.unmark(key)
-            pendingIntents.remove(key)
+            worker.post { pendingIntents.remove(key) }
             return
         }
+        // Decided here, in the order the removals arrive. The rest (label, channel
+        // name) runs on the worker behind the posts of this key that are waiting
+        // there, so a removal never overtakes the post it follows.
+        val programmatic = programmaticRemovals.consume(key)
+        worker.post {
+            try {
+                forwardRemoval(sbn, programmatic)
+            } catch (e: Exception) {
+                Log.e("NotiHubService", "Could not forward a removal: ${e.message}")
+            }
+        }
+    }
+
+    private fun forwardRemoval(sbn: StatusBarNotification, programmatic: Boolean) {
+        val key = sbn.key
         val packageManager = applicationContext.packageManager
         val appName = try {
             val applicationInfo = packageManager.getApplicationInfo(sbn.packageName, 0)
@@ -699,7 +758,6 @@ class NotiHubNotificationService : NotificationListenerService() {
         } catch (e: Exception) {
             sbn.packageName
         }
-        val extras = sbn.notification.extras
         val title = notificationTitle(sbn.notification)
         val text = notificationText(sbn.notification)
         val channelId = if (Build.VERSION.SDK_INT >= VERSION_CODES.O) {
@@ -728,11 +786,10 @@ class NotiHubNotificationService : NotificationListenerService() {
             "channelId" to channelId,
             "channelName" to channelName
         )
-        copyExtras(extras, notificationData)
         // Keep the tap action when this service removed the notification from the
         // tray itself (it is saved in the app and tapping it should still open
         // the source app). Only a removal by the user or the source app drops it.
-        if (programmaticRemovals.consume(key)) {
+        if (programmatic) {
             notificationData["programmatic"] = true
         } else {
             pendingIntents.remove(key)

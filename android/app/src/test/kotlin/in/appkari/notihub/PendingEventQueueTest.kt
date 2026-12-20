@@ -50,6 +50,15 @@ class PendingEventQueueTest {
         assertTrue(PendingEventQueue(f).drainBlocking()!!.isEmpty())
     }
 
+    @Test fun theTestNotificationFlagIsKept() {
+        val q = PendingEventQueue(file())
+        q.append(event(1) + ("isTestNotification" to true), "m")
+        q.append(event(2), "m")
+        val events = q.drainBlocking()!!
+        assertEquals(true, events[0]["isTestNotification"])
+        assertFalse(events[1].containsKey("isTestNotification"))
+    }
+
     @Test fun theLiveFlagIsKept() {
         val q = PendingEventQueue(file())
         q.append(event(1) + ("live" to true), "m")
