@@ -64,7 +64,7 @@ lib/
 ├── models/       — AppNotification, NotificationChannelInfo, SubscriptionModel
 ├── providers/    — ChangeNotifier providers
 ├── screens/      — Home, Settings, Dashboard, History, Detail, AppManagement, Subscription
-├── services/     — NotificationService (native bridge), NotificationStore, IconCacheService, SubscriptionService
+├── services/     — NotificationService (native bridge), NotificationStore, IngestPipeline (pure ingest decision), IconCacheService, SubscriptionService
 └── widgets/
     └── home/     — PermissionRequestWidget, NotificationListView, AppNotificationCard, NotificationItemWidget
 
