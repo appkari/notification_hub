@@ -18,7 +18,8 @@ typedef RetentionMergeCounts = ({int applied, bool unreadable});
 /// `NotificationProvider.importBackup` that decides which messages are new and
 /// writes them to history. Nothing existing is deleted or overwritten.
 ///
-/// Plain Dart; the caller runs it inside its own serial queue and supplies the
+/// No widgets or platform channels (only `debugPrint` comes from
+/// `flutter/foundation`); the caller runs it inside its own serial queue and supplies the
 /// parts that live elsewhere (row conversion, the bookmark write, the retention
 /// and rule merges, and the reload that follows).
 class BackupImporter {

@@ -69,6 +69,10 @@ class RetentionController {
         _now().difference(last) >= pruneInterval;
   }
 
+  // The debug strings below (and elsewhere in this file) still start with
+  // `NotificationProvider:`: they were moved here from the provider unchanged,
+  // byte for byte on purpose, so log searches keep working.
+
   /// Re-reads the retention settings so changes from the settings screens take
   /// effect without restarting the app. Never throws.
   Future<void> refreshSettings() async {
