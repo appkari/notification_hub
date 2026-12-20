@@ -53,6 +53,9 @@ import '../services/notification_queries.dart'
     as queries
     show displayChannelName;
 import '../services/inbox_loader.dart' show InboxLoader;
+import '../services/capture_control.dart' show CaptureControl;
+import '../services/native_queue_drain.dart' show NativeQueueDrain;
+import '../services/startup_controller.dart' show StartupController;
 
 import '../services/rule_suggestions.dart'
     show RuleSuggestion, SuggestionEngine;
@@ -252,7 +255,6 @@ class NotificationProvider with ChangeNotifier {
     onActiveLoaded: _updatePersistentSummaryNotification,
     onChanged: notifyListeners,
   );
-  bool _isInitialized = false;
   bool _disposed = false;
   StreamSubscription<AppNotification>? _subscription;
   StreamSubscription<Map<String, String>>? _signalSubscription;
@@ -287,10 +289,8 @@ class NotificationProvider with ChangeNotifier {
   List<StoredRule> get rules => List.unmodifiable(_rules);
   List<AppNotification> get notificationHistory => _notificationHistory;
   bool get isListening => _notificationService.isListening;
-  bool get isInitialized => _isInitialized;
+  bool get isInitialized => _startup.isInitialized;
   NotificationService get notificationService => _notificationService;
-
-  String? _initError;
 
   // Rate limiting for debug logs
   DateTime? _lastLogTime;
@@ -298,7 +298,7 @@ class NotificationProvider with ChangeNotifier {
 
   bool get isLoadingMore => _loader.isLoadingMore;
   bool get hasMoreData => _loader.hasMoreData;
-  String? get initError => _initError;
+  String? get initError => _startup.initError;
 
   /// Why the last database read failed (after one automatic retry), or null.
   String? get loadError => _loader.loadError;
@@ -564,159 +564,54 @@ class NotificationProvider with ChangeNotifier {
 
   /// Starts again after a failed start. Safe to call more than once.
   Future<void> retryInitialize() {
-    _initError = null;
+    _startup.clearError();
     notifyListeners();
     return _initialize();
   }
 
-  // Initialize the provider
-  /// Set when the user switches capture off in Settings; the app then never
-  /// starts listening by itself (launch or resume) until they switch it on.
-  static const _userPausedKey = 'captureUserPaused';
+  /// Whether capture runs: the pause switch, the permission, start and stop.
+  late final CaptureControl _capture = CaptureControl(
+    service: _notificationService,
+    isDisposed: () => _disposed,
+    onChanged: notifyListeners,
+  );
 
-  Future<bool> _isUserPaused() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(_userPausedKey) ?? false;
-    } catch (e) {
-      debugPrint('NotificationProvider: could not read paused flag: $e');
-      return false;
-    }
-  }
+  /// Replay of the notifications queued natively.
+  late final NativeQueueDrain _drain = NativeQueueDrain(
+    service: _notificationService,
+    serial: (task) => _serial(task),
+    isDisposed: () => _disposed,
+    flushTimeout: () => replayFlushTimeout,
+  );
 
-  Future<void> _setUserPaused(bool value) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_userPausedKey, value);
-    } catch (e) {
-      debugPrint('NotificationProvider: could not save paused flag: $e');
-    }
-  }
-
-  Future<void> _initialize() async {
-    if (_disposed) return;
-    debugPrint('NotificationProvider: Initializing...');
-    // Subscribe first, so nothing posted while the rest starts is missed.
-    // Events wait in the queue until the first load is done.
-    _startListeningToNotifications();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (_disposed) return;
+  /// The order of the start and whether it worked.
+  late final StartupController _startup = StartupController(
+    service: _notificationService,
+    capture: _capture,
+    isDisposed: () => _disposed,
+    subscribe: _startListeningToNotifications,
+    readSettings: (prefs) {
       _retention.readHistoryDays(prefs);
       _collapseRepeats = prefs.getBool(_collapseRepeatsKey) ?? true;
       _summarySync.widgetShowItems =
           prefs.getBool(HomeWidgetSync.showItemsKey) ?? false;
-      await _loadQuietHours(prefs);
-      await _loadRules();
-      if (_disposed) return;
-      await _notificationService.initialize();
-      if (_disposed) return;
-      final hasPermission = await _notificationService.isPermissionGranted();
-      if (_disposed) return;
-      if (hasPermission && !await _isUserPaused()) {
-        await _notificationService.startListening();
-      }
-      if (_disposed) return;
-      await _loadNotifications(merge: true);
-      await loadHistory();
-      if (_disposed) return;
-      _setupLifecycleListener();
-      _isInitialized = true;
-      _initError = null;
-      debugPrint(
-        'NotificationProvider: Initialization complete. isInitialized: $_isInitialized',
-      );
-    } catch (e, stack) {
-      debugPrint('NotificationProvider: Initialization failed: $e\n$stack');
-      if (_disposed) return;
-      _isInitialized = true; // Unblock the UI so it doesn't spin forever
-      _initError = e.toString();
-    } finally {
-      // The first load is done (or failed): events may be processed now.
+    },
+    loadQuietHours: (prefs) => _loadQuietHours(prefs),
+    loadRules: () => _loadRules(),
+    loadNotifications: () => _loadNotifications(merge: true),
+    loadHistory: () => loadHistory(),
+    setupLifecycle: _setupLifecycleListener,
+    openGate: () {
       if (!_startupGate.isCompleted) _startupGate.complete();
-    }
-    notifyListeners();
-    // Replay what the Android side queued while the app was closed, even
-    // after a failed start, so the native side learns that Dart is ready.
-    // This runs after the gate opened, so the UI is not kept waiting.
-    if (!_disposed) await _drainNativeQueue();
-  }
+    },
+    onChanged: notifyListeners,
+    drainNativeQueue: () => _drain.drainNativeQueue(),
+  );
 
-  bool _nativeQueueDrained = false;
-  bool _draining = false;
-  bool _drainAgain = false;
+  Future<void> _initialize() => _startup.initialize();
 
-  /// App icons the native side sent with its signals. The queue keeps no icons,
-  /// so an event without one gets the icon its app sent earlier in this session.
-  final Map<String, String> _liveIcons = {};
-
-  /// Replays notifications queued natively. Needs the subscription made at the
-  /// start of [_initialize]; runs once per provider at start. Events are
-  /// acknowledged only after the serial queue has processed them, and the
-  /// drain repeats until the native side reports it has caught up. After that
-  /// the native side signals every new event and [_onPendingSignal] drains again.
-  Future<void> _drainNativeQueue() async {
-    if (_nativeQueueDrained || _disposed) return;
-    _nativeQueueDrained = true;
-    await _runDrain();
-  }
-
-  /// A live event was queued natively. Signals that come while a drain runs, or
-  /// before the first drain has started, are covered by another pass.
-  void _onPendingSignal(Map<String, String> icons) {
-    if (_disposed) return;
-    _liveIcons.addAll(icons);
-    if (!_nativeQueueDrained) return;
-    if (_draining) {
-      _drainAgain = true;
-      return;
-    }
-    unawaited(_runDrain());
-  }
-
-  Future<void> _runDrain() async {
-    _draining = true;
-    try {
-      do {
-        _drainAgain = false;
-        await _drainRounds();
-      } while (_drainAgain && !_disposed);
-    } finally {
-      _draining = false;
-    }
-  }
-
-  Future<void> _drainRounds() async {
-    try {
-      const maxRounds = 10;
-      for (var round = 0; round < maxRounds && !_disposed; round++) {
-        // The last round makes the native side switch to live events.
-        final drain = await _notificationService.drainPendingEvents(
-          force: round == maxRounds - 1,
-        );
-        final upTo = drain.upToSeq;
-        if (upTo != null) {
-          // The stream delivers in a microtask: let every replayed event reach
-          // the serial queue, then wait until they are stored.
-          await Future<void>.delayed(Duration.zero);
-          var flushed = false;
-          await _serial(() async {
-            flushed = true;
-          }).timeout(replayFlushTimeout, onTimeout: () {});
-          // Without a finished flush the events may be unprocessed: keep them.
-          // A disposed provider dropped them unstored, so keep those too.
-          if (flushed && !_disposed) {
-            await _notificationService.ackPendingEvents(upTo);
-          }
-        }
-        if (drain.ready) break;
-      }
-    } catch (e, stack) {
-      debugPrint(
-        'NotificationProvider: Draining queued events failed: $e\n$stack',
-      );
-    }
-  }
+  /// App icons the native side sent with its signals (owned by [_drain]).
+  Map<String, String> get _liveIcons => _drain.liveIcons;
 
   // Make method public
   Future<void> loadNotifications() => _loadNotifications();
@@ -993,7 +888,7 @@ class NotificationProvider with ChangeNotifier {
       _enqueueEvent,
     );
     _signalSubscription = _notificationService.pendingEventSignals.listen(
-      _onPendingSignal,
+      _drain.onPendingSignal,
     );
   }
 
@@ -1142,39 +1037,20 @@ class NotificationProvider with ChangeNotifier {
   }
 
   /// Whether Android currently lets this app read notifications.
-  Future<bool> hasNotificationAccess() =>
-      _notificationService.isPermissionGranted();
+  Future<bool> hasNotificationAccess() => _capture.hasNotificationAccess();
 
   // Open notification listener settings directly
-  Future<void> openNotificationSettings() async {
-    await _notificationService.openNotificationSettings();
-  }
+  Future<void> openNotificationSettings() =>
+      _capture.openNotificationSettings();
 
   // Request notification listening permission
-  Future<bool> requestPermission() async {
-    final permissionGranted = await _notificationService.requestPermission();
-    if (permissionGranted) {
-      // Granting access starts capture, so the user's earlier pause is over.
-      await _setUserPaused(false);
-      await _notificationService.startListening();
-      notifyListeners();
-    }
-    return permissionGranted;
-  }
+  Future<bool> requestPermission() => _capture.requestPermission();
 
   // Start notification listening
-  Future<void> startListening() async {
-    await _setUserPaused(false);
-    await _notificationService.startListening();
-    notifyListeners();
-  }
+  Future<void> startListening() => _capture.startListening();
 
   // Stop notification listening
-  Future<void> stopListening() async {
-    await _setUserPaused(true);
-    await _notificationService.stopListening();
-    notifyListeners();
-  }
+  Future<void> stopListening() => _capture.stopListening();
 
   void setRemoveIfSourceAppRemoves(bool value) {
     _notificationService.setRemoveIfSourceAppRemoves(value);
@@ -1315,7 +1191,7 @@ class NotificationProvider with ChangeNotifier {
   }) async {
     debugPrint('NotificationProvider: Sending test notification...');
     try {
-      await _setUserPaused(false);
+      await _capture.setUserPaused(false);
       await _notificationService.startListening();
       await _notificationService.sendTestNotification(title: title, body: body);
       debugPrint('NotificationProvider: Test notification sent successfully.');
@@ -1540,27 +1416,7 @@ class NotificationProvider with ChangeNotifier {
     if (state == AppLifecycleState.resumed) {
       // A timer may not have run while the app was in the background.
       _ledger.expireHeld();
-      unawaited(_tracked(_recheckPermissionOnResume));
-    }
-  }
-
-  Future<void> _recheckPermissionOnResume() async {
-    final hasPermission = await _notificationService.isPermissionGranted();
-    if (_disposed) return;
-    if (hasPermission &&
-        !_notificationService.isListening &&
-        !await _isUserPaused()) {
-      debugPrint(
-        'NotificationProvider: Permission granted on resume, starting listener.',
-      );
-      await _notificationService.startListening();
-      notifyListeners();
-    } else if (!hasPermission && _notificationService.isListening) {
-      debugPrint(
-        'NotificationProvider: Permission revoked on resume, stopping listener.',
-      );
-      await _notificationService.stopListening();
-      notifyListeners();
+      unawaited(_tracked(_capture.recheckPermissionOnResume));
     }
   }
 
