@@ -11,6 +11,7 @@ import '../models/notification_model.dart'
 import '../services/notification_service.dart' show NotificationService;
 import '../services/backup_service.dart'
     show BackupContents, BackupImportResult, BackupService;
+import '../services/backup_importer.dart' show BackupImporter, RuleMergeCounts;
 import '../services/export_service.dart' show ExportService;
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../database/app_database.dart'
@@ -22,12 +23,7 @@ import '../database/app_database.dart'
         legacyHeldKey,
         legacySnoozedKey;
 import '../services/notification_store.dart'
-    show
-        DeadlineStore,
-        DriftNotificationStore,
-        HistoryImporter,
-        MessageStore,
-        NotificationStore;
+    show DeadlineStore, DriftNotificationStore, MessageStore, NotificationStore;
 import '../models/blocked_entry.dart' show BlockedEntry, BlockedReason;
 import '../models/message_key.dart' show MessageKey;
 import '../models/rule_model.dart' show Rule;
@@ -2186,76 +2182,27 @@ class NotificationProvider with ChangeNotifier {
   Future<BackupImportResult> importBackup(BackupContents contents) =>
       _serial(() => _importBackupNow(contents));
 
-  Future<BackupImportResult> _importBackupNow(BackupContents contents) async {
-    // One message is its package, id, title, text and time (whole seconds:
-    // the database keeps seconds, a live row ms). The same message is never
-    // added twice, so importing a file again adds nothing. Another message
-    // under the same package and id is a different message and is added with
-    // its own id unchanged.
-    final stored = <String, List<AppNotification>>{};
-    for (final n in await _store.getAllNotifications()) {
-      final m = _fromDbNotification(n);
-      (stored[MessageKey.of(m).dedupeKey] ??= []).add(m);
-    }
-    for (final n in await _store.getAllHistory()) {
-      final m = _fromDbNotificationHistory(n);
-      (stored[MessageKey.of(m).dedupeKey] ??= []).add(m);
-    }
+  Future<BackupImportResult> _importBackupNow(BackupContents contents) =>
+      _backupImporter.run(
+        contents,
+        mergeRetention: _retention.merge,
+        mergeRules: _mergeBackupRules,
+        reload: () async {
+          await loadNotifications();
+          await loadHistory();
+        },
+      );
 
-    final fresh = <AppNotification>[];
-    final toBookmark = <AppNotification>[];
-    var alreadyPresent = 0;
-    for (final n in contents.notifications) {
-      final key = MessageKey.of(n).dedupeKey;
-      final existing = stored[key];
-      if (existing == null) {
-        stored[key] = [n];
-        fresh.add(n);
-      } else {
-        alreadyPresent++;
-        if (n.saved && !existing.any((m) => m.saved)) {
-          toBookmark.add(existing.first);
-        }
-      }
-    }
+  late final BackupImporter _backupImporter = BackupImporter(
+    store: _store,
+    fromActiveRow: _fromDbNotification,
+    fromHistoryRow: _fromDbNotificationHistory,
+    toHistoryRow: _toDbHistory,
+    setStoredSaved: _setStoredSaved,
+  );
 
-    // Before any row is inserted or any cleanup runs, so imported history of an
-    // app the user keeps forever is never cleaned by the default retention.
-    var retentionApplied = 0;
-    var retentionUnreadable = false;
-    if (contents.retention.isNotEmpty) {
-      final merged = await _retention.merge(contents.retention);
-      retentionApplied = merged.applied;
-      retentionUnreadable = merged.unreadable;
-    }
-
-    final now = DateTime.now();
-    final rows = [
-      for (final n in fresh)
-        // Icons are never read from a backup; archivedAt starts the history
-        // retention from the import time.
-        _toDbHistory(n).copyWith(archivedAt: Value(now)),
-    ];
-    final store = _store;
-    var added = 0;
-    if (store is HistoryImporter) {
-      added = await (store as HistoryImporter).importHistory(rows);
-    } else {
-      for (final row in rows) {
-        await _store.insertHistory(row);
-        added++;
-      }
-    }
-    var bookmarks = 0;
-    for (final n in toBookmark) {
-      try {
-        await _setStoredSaved(n, true);
-        bookmarks++;
-      } catch (e) {
-        debugPrint('NotificationProvider: Failed to bookmark ${n.id}: $e');
-      }
-    }
-
+  /// The rules part of a backup import (see [BackupImporter.run]).
+  Future<RuleMergeCounts> _mergeBackupRules(BackupContents contents) async {
     var rulesAdded = 0;
     var rulesPresent = 0;
     var rulesSkipped = contents.skippedRules;
@@ -2285,20 +2232,7 @@ class NotificationProvider with ChangeNotifier {
         }
       });
     }
-
-    await loadNotifications();
-    await loadHistory();
-    return BackupImportResult(
-      imported: added,
-      alreadyPresent: alreadyPresent + (fresh.length - added),
-      skipped: contents.skippedNotifications + contents.duplicatesInFile,
-      bookmarksRestored: bookmarks,
-      rulesImported: rulesAdded,
-      rulesAlreadyPresent: rulesPresent,
-      rulesSkipped: rulesSkipped,
-      retentionApplied: retentionApplied,
-      retentionUnreadable: retentionUnreadable,
-    );
+    return (added: rulesAdded, present: rulesPresent, skipped: rulesSkipped);
   }
 
   /// True when any message with this package and id is bookmarked. An app can
