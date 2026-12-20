@@ -123,6 +123,7 @@ class NotificationDetailScreen extends StatelessWidget {
             PrivacyReveal(
               packageName: notification.packageName,
               id: notification.id,
+              text: notification.body,
               builder:
                   (context, masked, reveal) => Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

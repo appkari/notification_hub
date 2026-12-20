@@ -10,6 +10,10 @@ import '../../utils/message_masking.dart' show revealKeyFor;
 class PrivacyReveal extends StatelessWidget {
   final String packageName;
   final String id;
+
+  /// The hidden text. A reveal holds for this text only, not for a later one
+  /// posted under the same [id].
+  final String text;
   final Widget Function(BuildContext context, bool masked, VoidCallback reveal)
   builder;
 
@@ -17,13 +21,14 @@ class PrivacyReveal extends StatelessWidget {
     super.key,
     required this.packageName,
     required this.id,
+    this.text = '',
     required this.builder,
   });
 
   @override
   Widget build(BuildContext context) {
     final controller = PrivacyScope.maybeOf(context);
-    final key = revealKeyFor(packageName, id);
+    final key = revealKeyFor(packageName, id, text);
     final masked = controller?.isMasked(key) ?? false;
     return builder(context, masked, () => controller?.reveal(key));
   }

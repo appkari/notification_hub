@@ -66,7 +66,12 @@ class ExportService {
     'saved',
   ];
 
-  /// One entry per package + id, active entries first, newest first.
+  /// One entry per message, active entries first, newest first.
+  ///
+  /// A message is its package, id, title, text and time (to the second, as the
+  /// database keeps it). The same id with other content is another message: an
+  /// app that reuses an id leaves the older one in history while the new one is
+  /// active, and both must be in an export or a backup.
   static List<AppNotification> merge(
     Iterable<AppNotification> active,
     Iterable<AppNotification> history,
@@ -74,7 +79,10 @@ class ExportService {
     final seen = <String>{};
     final result = <AppNotification>[];
     for (final n in [...active, ...history]) {
-      if (seen.add('${n.packageName}|${n.id}')) result.add(n);
+      final key =
+          '${n.packageName}|${n.id}\u0000${n.title}\u0000${n.body}\u0000'
+          '${n.timestamp.millisecondsSinceEpoch ~/ 1000}';
+      if (seen.add(key)) result.add(n);
     }
     result.sort((a, b) => b.timestamp.compareTo(a.timestamp));
     return result;

@@ -1234,7 +1234,13 @@ class NotificationProvider with ChangeNotifier {
   /// stop capture.
   void _logBlockedByRule(AppNotification notification) {
     final now = DateTime.now();
-    final stored = firstIgnoringRule(_rules, notification, now);
+    // Judged at the same time as the decision to ignore it: a replayed post
+    // matched its rule's hours at the time it was posted.
+    final stored = firstIgnoringRule(
+      _rules,
+      notification,
+      _ruleTime(notification),
+    );
     // No matching rule to name: nothing honest to log.
     if (stored == null) return;
     try {
@@ -2041,7 +2047,7 @@ class NotificationProvider with ChangeNotifier {
   }
 
   /// Everything stored: active (including snoozed) and history, one entry per
-  /// package + id, newest first. Used for export.
+  /// message (see [ExportService.merge]), newest first. Used for export.
   List<AppNotification> get exportableNotifications =>
       ExportService.merge(_notifications, _notificationHistory);
 
