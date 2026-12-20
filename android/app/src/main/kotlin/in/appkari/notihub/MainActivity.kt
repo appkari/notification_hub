@@ -88,11 +88,9 @@ class MainActivity : FlutterFragmentActivity() {
                     // Allows Flutter to control whether notifications are removed from the system tray
                     val remove = call.argument<Boolean>("remove")
                     if (remove != null) {
-                        NotiHubNotificationService.shouldRemoveSystemTrayNotification = remove
-                        if (remove) {
-                            // When enabling, clear all notifications from system tray immediately
-                            NotiHubNotificationService.clearAllNotifications()
-                        }
+                        // The app sends this on every start. Only a real change from off
+                        // to on sweeps the tray, and the sweep saves before it removes.
+                        NotiHubNotificationService.setRemoveFromTray(this, remove)
                         result.success(null)
                     } else {
                         result.error("INVALID_ARGUMENT", "Argument 'remove' is null", null)

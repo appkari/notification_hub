@@ -639,31 +639,15 @@ class NotificationService {
       debugPrint(
         'Sent removeSystemTrayNotification setting to native: $remove',
       );
-      if (remove) {
-        // Remove all notifications from system tray, but keep them in the app
-        await clearAllNotificationsFromSystemTrayOnly();
-      }
+      // Sweeping the tray is decided natively: only a change from off to on does
+      // it, and it saves each notification in the app first. Sending the same
+      // value again (every app start) never touches the tray.
       _removeSystemTrayNotification = remove;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('removeSystemTrayNotification', remove);
     } on PlatformException catch (e) {
       debugPrint(
         'Failed to send removeSystemTrayNotification setting: ${e.message}',
-      );
-    }
-  }
-
-  /// Removes all notifications from the system tray, but keeps them in the app list
-  Future<void> clearAllNotificationsFromSystemTrayOnly() async {
-    try {
-      // Instead, just call the platform to clear all notifications
-      await _notificationChannel.invokeMethod('clearAllNotifications');
-      debugPrint(
-        'NotificationService: Cleared all notifications from system tray only.',
-      );
-    } catch (e) {
-      debugPrint(
-        'NotificationService: Failed to clear all notifications from system tray: $e',
       );
     }
   }
