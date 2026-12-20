@@ -496,11 +496,11 @@ Purpose: turn a sentence into one rule JSON using an OpenAI chat completion with
 ### 9.3 Subscription check
 
 - Google service account signs a JWT, gets an access token (reused for 50 minutes per isolate), and calls the Play Developer API `subscriptionsv2` for the token. Active or in-grace-period subscriptions pass; a cancelled one passes until its expiry time. The product id must match. A 400, 404 or 410 from Play is a clear "no"; other failures return 502. A 401 from Google is retried once with a new access token. A purchase made by a license tester (`testPurchase`) counts only when `ALLOW_TEST_PURCHASES` is `"true"`.
-- Before Play is asked, the request is checked against a per-address limit (`VERIFY_IP_LIMIT`; IPv6 by /64) that only real Play calls count against. Answers are cached in KV under `v:<HMAC of the token>`: a valid one for 1 hour (a cancelled subscription can therefore work up to an hour longer), an invalid one for 10 minutes. Errors are not cached.
+- A cached answer is used first and costs nothing. On a cache miss, before Play is asked, the request is checked against a per-address limit (`VERIFY_IP_LIMIT`; IPv6 by /64) that only real Play calls count against. Answers are cached in KV under `v:<HMAC of the token>`: a valid one for 1 hour (a cancelled subscription can therefore work up to an hour longer), an invalid one for 10 minutes. Errors are not cached.
 
 ### 9.4 Daily limit
 
-- Counted in KV `RATE` under `u:<HMAC-SHA-256 (key `RATE_SALT`) of caller>:<UTC date>` with a 2 day TTL. The caller is the purchase token when the check is on, the connecting IP address (IPv6: its /64) when it is off. A global counter `g:<UTC date>` caps all callers together (`GLOBAL_DAILY_LIMIT`); the OpenAI request has an output token cap. A use is reserved before the AI call and given back if the call fails. KV read or write problems let the request through. KV is eventually consistent, so the limit is approximate under parallel requests.
+- Counted in KV `RATE` under `u:<HMAC-SHA-256 (key `RATE_SALT`) of caller>:<UTC date>` with a 2 day TTL. The caller is the purchase token when the check is on, the connecting IP address (IPv6: its /64) when it is off. A global counter `g:<UTC date>` caps all callers together (`GLOBAL_DAILY_LIMIT`); the OpenAI request has an output token cap. A use is reserved before the AI call and given back if OpenAI never answered; an answer that cannot be used (cut off, empty, not JSON) was billed and stays counted. KV read or write problems let the request through. KV is eventually consistent, so the limit is approximate under parallel requests.
 - Without the `RATE` binding there is no limit. The binding is currently present in `wrangler.toml` (PR #113).
 
 ### 9.5 Prompt safety

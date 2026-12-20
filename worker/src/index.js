@@ -24,7 +24,8 @@ function debugAllowed(request, env) {
   return env.REQUIRE_SUBSCRIPTION === "false" && sameSecret(request.headers.get("x-debug-token"), env.DEBUG_TOKEN);
 }
 
-// Daily use. A use is reserved before the AI call and given back if it fails.
+// Daily use. A use is reserved before the AI call and given back if OpenAI never
+// answered (an answer that cannot be used was still billed, so it stays counted).
 // Counted per caller and across all callers; KV is eventually consistent, so
 // the limits are approximate under many parallel requests.
 async function reserve(env, who) {
@@ -39,14 +40,15 @@ async function giveBack(env, who) {
 
 // With the subscription check on, decides whether the purchase token is a live
 // subscription. Returns true or false, or throws when Play cannot be asked.
-// The per-address limit is checked first and only a real Play call counts
-// against it, so made-up tokens cannot use up the Play quota that real
-// subscribers need, and a cached answer costs nothing.
+// A cached answer is used first and costs nothing, so a real subscriber is
+// never locked out by other people on the same address. Only a cache miss is
+// checked against the per-address limit before Play is asked, and only real
+// Play calls count against it, so made-up tokens cannot use up the Play quota.
 async function subscribed(env, token, ip, fetchFn) {
-  const ipKeyName = await ipLimitKey(env, ip);
-  if (await isOver(env, ipKeyName, int(env.VERIFY_IP_LIMIT, 60))) return "limit";
   const cached = await cachedVerification(env, token);
   if (cached !== null) return cached;
+  const ipKeyName = await ipLimitKey(env, ip);
+  if (await isOver(env, ipKeyName, int(env.VERIFY_IP_LIMIT, 60))) return "limit";
   await add(env, ipKeyName, 1);
   const ok = await verifySubscription(env, token, fetchFn);
   await cacheVerification(env, token, ok);
@@ -109,7 +111,8 @@ export async function handle(request, env, fetchFn = fetch) {
     const rule = await askOpenAI(env, text, cleanApps(body?.apps), fetchFn);
     return json({ rule });
   } catch (e) {
-    await giveBack(env, who);
+    // OpenAI bills an answer it sent even if it is unusable, so that use stays counted.
+    if (!e?.billed) await giveBack(env, who);
     // Details only for a caller with the debug token while the check is off.
     const detail = debugAllowed(request, env) ? String(e?.message || e).slice(0, 400) : undefined;
     return json({ error: "ai_failed", detail }, 502);
