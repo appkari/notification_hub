@@ -31,6 +31,7 @@ import '../services/ingest_pipeline.dart' show IngestAction, IngestPipeline;
 import '../services/rule_store.dart' show RuleStore;
 import '../services/rules_controller.dart'
     show RulesController, StopBlockingResult;
+import '../services/inbox_mutations.dart' show InboxMutations;
 import '../services/home_widget_sync.dart' show HomeWidgetSync;
 import '../services/summary_sync.dart' show SummarySync;
 import '../utils/quiet_hours.dart' show DigestSummary, QuietHoursConfig;
@@ -184,6 +185,32 @@ class NotificationProvider with ChangeNotifier {
     },
     onChanged: notifyListeners,
   );
+
+  /// Removing, clearing, excluding, archiving and restoring messages.
+  late final InboxMutations _mutations = InboxMutations(
+    store: _store,
+    foldedTrayKeys: _foldedTrayKeys,
+    active: () => _notifications,
+    history: () => _notificationHistory,
+    visible: () => _visible,
+    keyOf: _snoozeKey,
+    sameRow: _sameRow,
+    toHistoryRow: _toDbHistory,
+    toActiveRow: _toDbNotification,
+    newRowId: _newRowId,
+    removeFromSystemTray: _notificationService.removeNotificationFromSystemTray,
+    clearSystemTray: _notificationService.clearAllNotifications,
+    excludeAppInService: _notificationService.excludeApp,
+    dropSnoozes: _dropSnoozes,
+    removeSnooze: _removeSnooze,
+    removeHold: _ledger.removeHold,
+    updateSummary: _updatePersistentSummaryNotification,
+    onChanged: notifyListeners,
+    loadHistoryIfStale: _loadHistoryIfStale,
+    loadNotifications: loadNotifications,
+    loadHistory: loadHistory,
+    isDisposed: () => _disposed,
+  );
   bool _isInitialized = false;
   bool _disposed = false;
   StreamSubscription<AppNotification>? _subscription;
@@ -291,10 +318,7 @@ class NotificationProvider with ChangeNotifier {
           : a.packageName == b.packageName && a.id == b.id;
 
   /// Deletes the stored row of [n]; other rows of its package and id stay.
-  Future<void> _deleteRow(AppNotification n) async {
-    final rowId = n.rowId;
-    if (rowId != null) await _store.deleteNotificationRow(rowId);
-  }
+  Future<void> _deleteRow(AppNotification n) => _mutations.deleteRow(n);
 
   /// Which active row a post or a removal from the source app is about, or -1.
   ///
@@ -827,17 +851,6 @@ class NotificationProvider with ChangeNotifier {
     }
   }
 
-  /// Removes [n] from the tray, and the earlier posts folded into it.
-  Future<void> _removeFromTray(AppNotification n) async {
-    final folded = _foldedTrayKeys.remove(_snoozeKey(n));
-    await _notificationService.removeNotificationFromSystemTray(n.key);
-    for (final key in folded ?? const <String>{}) {
-      if (key != n.key) {
-        await _notificationService.removeNotificationFromSystemTray(key);
-      }
-    }
-  }
-
   /// A tray key that is posted again is live again, so it must no longer be
   /// cancelled together with the row it was once folded into: apps reuse ids
   /// for unrelated messages.
@@ -1243,30 +1256,7 @@ class NotificationProvider with ChangeNotifier {
   Future<List<AppNotification>> clearAllNotifications() =>
       _serial(_clearAllNow);
 
-  Future<List<AppNotification>> _clearAllNow() async {
-    debugPrint('NotificationProvider: Clearing all notifications...');
-    final cleared = List<AppNotification>.from(_visible);
-    final clearedKeys = {for (final n in cleared) _snoozeKey(n)};
-    clearedKeys.forEach(_foldedTrayKeys.remove);
-
-    // Add the snapshot to history in the database
-    await _archiveNotifications(cleared);
-
-    // Delete only the snapshot rows, never the whole table
-    for (final n in cleared) {
-      await _deleteRow(n);
-    }
-
-    // Clear all notifications from the system tray
-    await _notificationService.clearAllNotifications();
-    if (_disposed) return cleared;
-
-    // Remove only the snapshot items from the in-memory list
-    _notifications.removeWhere((n) => clearedKeys.contains(_snoozeKey(n)));
-    _updatePersistentSummaryNotification();
-    notifyListeners();
-    return cleared;
-  }
+  Future<List<AppNotification>> _clearAllNow() => _mutations.clearAll();
 
   // Get list of excluded app package names
   Future<Set<String>> getExcludedApps() async {
@@ -1280,34 +1270,8 @@ class NotificationProvider with ChangeNotifier {
 
   // Exclude an app from notification capture.
   // Returns the list of removed notifications so the caller can offer undo.
-  Future<List<AppNotification>> excludeApp(String packageName) async {
-    await _notificationService.excludeApp(packageName);
-
-    debugPrint(
-      'NotificationProvider: Excluding app $packageName, removing existing notifications...',
-    );
-
-    // Remove existing notifications for this app from the active list
-    final removed =
-        _notifications.where((n) => n.packageName == packageName).toList();
-    _notifications.removeWhere((n) => n.packageName == packageName);
-
-    // Archive to history and clean up from DB / system tray
-    await _archiveNotifications(removed);
-    for (final notification in removed) {
-      await _removeFromTray(notification);
-      await _deleteRow(notification);
-    }
-    _dropSnoozes(removed);
-
-    _updatePersistentSummaryNotification();
-    notifyListeners();
-
-    debugPrint(
-      'NotificationProvider: Removed ${removed.length} notifications for excluded app $packageName.',
-    );
-    return removed;
-  }
+  Future<List<AppNotification>> excludeApp(String packageName) =>
+      _mutations.excludeApp(packageName);
 
   // Include a previously excluded app
   Future<void> includeApp(String packageName) async {
@@ -1357,32 +1321,8 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Clear notifications for a specific app, returns the cleared list for undo
-  Future<List<AppNotification>> clearAppNotifications(
-    String packageName,
-  ) async {
-    debugPrint(
-      'NotificationProvider: Clearing notifications for app: $packageName...',
-    );
-    // Find all notifications for this app
-    final appNotifications =
-        _notifications.where((n) => n.packageName == packageName).toList();
-
-    // Remove from in-memory list first to avoid intermediate rebuilds
-    // while the dismissed Dismissible is still in the tree.
-    _notifications.removeWhere((n) => n.packageName == packageName);
-    _updatePersistentSummaryNotification();
-    notifyListeners();
-
-    // Archive to history and clean up system tray / DB
-    await _archiveNotifications(appNotifications);
-    for (final notification in appNotifications) {
-      await _removeFromTray(notification);
-      await _deleteRow(notification);
-    }
-    _dropSnoozes(appNotifications);
-
-    return appNotifications;
-  }
+  Future<List<AppNotification>> clearAppNotifications(String packageName) =>
+      _mutations.clearApp(packageName);
 
   /// Queued with the other changes, so a post that arrives meanwhile is
   /// handled before or after it, never in between.
@@ -1391,27 +1331,8 @@ class NotificationProvider with ChangeNotifier {
     required String channelId,
   }) => _serial(() => _clearChannelNow(packageName, channelId));
 
-  Future<void> _clearChannelNow(String packageName, String channelId) async {
-    final channelNotifications =
-        _notifications
-            .where(
-              (n) => n.packageName == packageName && n.channelId == channelId,
-            )
-            .toList();
-    // Only these rows go from memory: others may arrive during the awaits.
-    final clearedKeys = {for (final n in channelNotifications) _snoozeKey(n)};
-
-    await _archiveNotifications(channelNotifications);
-    for (final notification in channelNotifications) {
-      await _removeFromTray(notification);
-      await _deleteRow(notification);
-    }
-
-    _notifications.removeWhere((n) => clearedKeys.contains(_snoozeKey(n)));
-    _dropSnoozes(channelNotifications);
-    _updatePersistentSummaryNotification();
-    notifyListeners();
-  }
+  Future<void> _clearChannelNow(String packageName, String channelId) =>
+      _mutations.clearChannel(packageName, channelId);
 
   /// Dismisses one notification. Pass [rowId] (from [AppNotification.rowId])
   /// to name the exact row; without it the newest row with this id (and
@@ -1427,65 +1348,7 @@ class NotificationProvider with ChangeNotifier {
     String? packageName, {
     int? rowId,
     bool batch = false,
-  }) async {
-    debugPrint('NotificationProvider: Removing notification with id: $id...');
-    try {
-      // Without a row id the newest match is taken: the live message when an
-      // app reused an id.
-      var index = -1;
-      for (var i = 0; i < _notifications.length; i++) {
-        final n = _notifications[i];
-        if (n.id != id ||
-            (packageName != null && n.packageName != packageName) ||
-            (rowId != null && n.rowId != rowId)) {
-          continue;
-        }
-        if (index == -1 ||
-            n.timestamp.isAfter(_notifications[index].timestamp)) {
-          index = i;
-        }
-      }
-      if (index == -1) {
-        debugPrint(
-          'NotificationProvider: Notification $id not found, skipping removal.',
-        );
-        return;
-      }
-      final notification = _notifications[index];
-
-      // Persist to history DB and update in-memory history directly — avoids
-      // a full DB reload (loadHistory) for every single notification removal.
-      await _store.insertHistory(_toDbHistory(notification));
-      // The store keeps one row per message; so does the list.
-      final archivedKey = MessageKey.of(notification).dedupeKey;
-      _notificationHistory.removeWhere(
-        (n) => MessageKey.of(n).dedupeKey == archivedKey,
-      );
-      _notificationHistory.insert(0, notification);
-
-      await _removeFromTray(notification);
-
-      // Remove from active notifications (by identity: the list may have changed
-      // during the awaits above, so the earlier index can point at another item).
-      _notifications.removeWhere((n) => _sameRow(n, notification));
-      _removeSnooze(notification);
-      _ledger.removeHold(_snoozeKey(notification));
-      // _removeFromTray above already dropped the row's folded tray keys.
-      debugPrint(
-        'NotificationProvider: Deleting notification $id from active database...',
-      );
-      await _deleteRow(notification);
-      debugPrint(
-        'NotificationProvider: Notification $id deleted from active database.',
-      );
-      if (!batch) {
-        _updatePersistentSummaryNotification();
-        notifyListeners();
-      }
-    } catch (e) {
-      debugPrint('NotificationProvider: Error removing notification $id: $e');
-    }
-  }
+  }) => _mutations.remove(id, packageName, rowId: rowId, batch: batch);
 
   /// Dismisses the notifications with these package + id pairs, the same way
   /// as swiping one away (history, tray, database, snooze). An app that reuses
@@ -1493,39 +1356,11 @@ class NotificationProvider with ChangeNotifier {
   /// chosen rows only, use [dismissItems]. Returns those that were removed, for
   /// undo; unknown or already removed ones are skipped.
   Future<List<AppNotification>> dismissMany(List<(String, String)> refs) =>
-      _serial(() {
-        final wanted = refs.toSet();
-        return _dismissRows(
-          _notifications
-              .where((n) => wanted.contains((n.packageName, n.id)))
-              .toList(),
-        );
-      });
+      _serial(() => _mutations.dismissMany(refs));
 
   /// Like [dismissMany], for exactly these rows (matched by row id).
   Future<List<AppNotification>> dismissItems(List<AppNotification> items) =>
-      _serial(
-        () => _dismissRows([
-          for (final n in _notifications)
-            if (items.any((m) => _sameRow(m, n))) n,
-        ]),
-      );
-
-  Future<List<AppNotification>> _dismissRows(
-    List<AppNotification> targets,
-  ) async {
-    final removed = <AppNotification>[];
-    for (final n in targets) {
-      await _removeNow(n.id, n.packageName, rowId: n.rowId, batch: true);
-      final gone = !_notifications.any((m) => _sameRow(m, n));
-      if (gone) removed.add(n);
-    }
-    if (removed.isNotEmpty && !_disposed) {
-      _updatePersistentSummaryNotification();
-      notifyListeners();
-    }
-    return removed;
-  }
+      _serial(() => _mutations.dismissItems(items));
 
   Map<String, List<AppNotification>> getNotificationsByApp({
     int page = 0,
@@ -1739,85 +1574,21 @@ class NotificationProvider with ChangeNotifier {
   Future<void> addToHistory(
     AppNotification notification, {
     bool reloadHistory = false,
-  }) async {
-    debugPrint(
-      'NotificationProvider: Adding notification \\${notification.id} to history database...',
-    );
-    await _store.insertHistory(_toDbHistory(notification));
-    debugPrint(
-      'NotificationProvider: Notification \\${notification.id} added to history database.',
-    );
-    if (_disposed) return;
-    if (reloadHistory) {
-      await loadHistory();
-    } else {
-      _recordArchived(notification);
-      notifyListeners();
-      await _loadHistoryIfStale();
-    }
-  }
-
-  /// Puts [notification] at the top of the in-memory history. It was archived
-  /// just now, so it is inside any retention window. A copy of the same message
-  /// (see [MessageKey]) is replaced, and keeps its bookmark, as the store does.
-  void _recordArchived(AppNotification notification) {
-    final key = MessageKey.of(notification).dedupeKey;
-    var saved = notification.saved;
-    _notificationHistory.removeWhere((n) {
-      if (MessageKey.of(n).dedupeKey != key) return false;
-      saved = saved || n.saved;
-      return true;
-    });
-    _notificationHistory.insert(
-      0,
-      saved == notification.saved
-          ? notification
-          : notification.copyWith(saved: saved),
-    );
-  }
+  }) => _mutations.addToHistory(notification, reloadHistory: reloadHistory);
 
   // Restore a notification from history (undo)
   Future<void> restoreNotification(AppNotification notification) =>
       _serial(() => _restoreOneNow(notification));
 
-  Future<void> _restoreOneNow(AppNotification notification) async {
-    debugPrint(
-      'NotificationProvider: Restoring notification ${notification.id} from history...',
-    );
-    await _store.restoreFromHistory([_restoredRow(notification)]);
-    debugPrint(
-      'NotificationProvider: Notification ${notification.id} deleted from history database.',
-    );
-    await loadNotifications();
-    await loadHistory();
-    debugPrint(
-      'NotificationProvider: Notification ${notification.id} restored and lists reloaded.',
-    );
-  }
-
-  /// The active row an undo brings back. It gets a row id of its own, so it
-  /// never replaces a newer message under the same package and id, and no tray
-  /// key: it is not in the tray any more, so its app cannot update or remove
-  /// it, and its old key (which a newer post may be using) must not be used to
-  /// cancel or open that other notification. See [_liveIndex].
-  NotificationsCompanion _restoredRow(AppNotification n) =>
-      _toDbNotification(n.copyWith(rowId: _newRowId(), clearKey: true));
+  Future<void> _restoreOneNow(AppNotification notification) =>
+      _mutations.restoreOne(notification);
 
   // Restore multiple notifications from history (bulk undo)
   Future<void> restoreNotifications(List<AppNotification> notifications) =>
       _serial(() => _restoreManyNow(notifications));
 
-  Future<void> _restoreManyNow(List<AppNotification> notifications) async {
-    debugPrint(
-      'NotificationProvider: Restoring ${notifications.length} notifications from history...',
-    );
-    await _store.restoreFromHistory(notifications.map(_restoredRow).toList());
-    await loadNotifications();
-    await loadHistory();
-    debugPrint(
-      'NotificationProvider: ${notifications.length} notifications restored and lists reloaded.',
-    );
-  }
+  Future<void> _restoreManyNow(List<AppNotification> notifications) =>
+      _mutations.restoreMany(notifications);
 
   /// Bookmarked messages from the active list and history, newest first. An
   /// app that reuses an id can have several messages; each is listed on its own.
@@ -2120,17 +1891,5 @@ class NotificationProvider with ChangeNotifier {
       _notificationService.dispose();
     }
     super.dispose();
-  }
-
-  Future<void> _archiveNotifications(
-    List<AppNotification> notifications,
-  ) async {
-    for (final notification in notifications) {
-      await _store.insertHistory(_toDbHistory(notification));
-      if (_disposed) return;
-      _recordArchived(notification);
-    }
-    notifyListeners();
-    await _loadHistoryIfStale();
   }
 }
