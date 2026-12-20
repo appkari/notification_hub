@@ -18,11 +18,15 @@ class NotiHubBootReceiver : BroadcastReceiver() {
                     showEnableNotificationListenerNotification(context)
                 }
             } else {
-                if (NotiHubKeepaliveService.wasListeningEnabled(context)) {
-                    Log.d("NotiHubBootReceiver", "Notification listener is enabled and listening was active before reboot.")
+                if (KeepalivePolicy.shouldRun(
+                        NotiHubKeepaliveService.wasListeningEnabled(context),
+                        NotiHubKeepaliveService.isKeepaliveEnabled(context),
+                    )
+                ) {
+                    Log.d("NotiHubBootReceiver", "Listening was active before reboot and the keepalive setting is on.")
                     NotiHubKeepaliveService.start(context)
                 } else {
-                    Log.d("NotiHubBootReceiver", "Skipping keepalive start: listening was not active before reboot.")
+                    Log.d("NotiHubBootReceiver", "Skipping keepalive start: listening was off or the keepalive setting is off.")
                 }
             }
         }

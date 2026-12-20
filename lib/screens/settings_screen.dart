@@ -36,6 +36,7 @@ class SettingsScreenState extends State<SettingsScreen>
   bool? _hasAccess;
   bool _removeSystemTrayNotification = true; // Default to no removal
   static const _removeSystemTrayKey = 'removeSystemTrayNotification';
+  bool _keepaliveEnabled = false;
 
   // Cached so a provider rebuild does not restart the reads; refreshed
   // explicitly after the user changes the underlying data.
@@ -83,6 +84,8 @@ class SettingsScreenState extends State<SettingsScreen>
     setState(() {
       _removeSystemTrayNotification =
           prefs.getBool(_removeSystemTrayKey) ?? true; // Default to false
+      _keepaliveEnabled =
+          prefs.getBool(NotificationService.keepaliveKey) ?? false;
     });
   }
 
@@ -408,6 +411,25 @@ class SettingsScreenState extends State<SettingsScreen>
                   await NotificationService().updateRemoveSystemTraySetting(
                     value,
                   );
+                },
+              ),
+
+              SwitchListTile(
+                title: const Text('Keep App Running in Background'),
+                subtitle: const Text(
+                  'Shows a persistent notification with your saved count and app icons, and runs a foreground service so Android is less likely to stop the app. It also lets the app tell you when a new app is installed. Uses a little more battery. Off by default; capture works without it, but some phones stop the app more often.',
+                ),
+                value: _keepaliveEnabled,
+                onChanged: (value) async {
+                  setState(() {
+                    _keepaliveEnabled = value;
+                  });
+                  await NotificationService().updateKeepaliveSetting(value);
+                  if (!mounted) return;
+                  // Show what was really applied (the call is undone on failure).
+                  setState(() {
+                    _keepaliveEnabled = NotificationService().keepaliveEnabled;
+                  });
                 },
               ),
 

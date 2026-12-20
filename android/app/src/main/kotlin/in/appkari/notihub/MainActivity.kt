@@ -144,12 +144,28 @@ class MainActivity : FlutterFragmentActivity() {
                     NotiHubNotificationService.isListening = true
                     try {
                         NotiHubKeepaliveService.setListeningEnabled(this, true)
-                        NotiHubKeepaliveService.start(this)
+                        // Starts the keepalive only when the user turned it on.
+                        NotiHubKeepaliveService.syncRunning(this)
                     } catch (e: Exception) {
                         // Listening still works without the keepalive service.
                         Log.e("MainActivity", "Could not start the keepalive service: ${e.message}")
                     }
                     result.success(true)
+                }
+                "updateKeepaliveSetting" -> {
+                    // The app sends this at every start and when the switch changes.
+                    val enabled = call.argument<Boolean>("enabled")
+                    if (enabled != null) {
+                        try {
+                            NotiHubKeepaliveService.setKeepaliveEnabled(this, enabled)
+                            result.success(null)
+                        } catch (e: Exception) {
+                            Log.e("MainActivity", "Could not apply the keepalive setting: ${e.message}")
+                            result.error("KEEPALIVE_ERROR", "Could not apply the keepalive setting", null)
+                        }
+                    } else {
+                        result.error("INVALID_ARGUMENT", "Argument 'enabled' is null", null)
+                    }
                 }
                 "updateSummary" -> {
                     val count = call.argument<Int>("count") ?: 0
