@@ -110,6 +110,9 @@ class _NoAuth implements LockAuthenticator {
 
 class _FailingService implements NotificationService {
   @override
+  Stream<Map<String, String>> get pendingEventSignals => const Stream.empty();
+
+  @override
   Future<Set<String>> getExcludedApps() async => throw StateError('boom');
 
   @override

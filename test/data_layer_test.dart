@@ -69,9 +69,13 @@ class FakeService implements NotificationService {
   final queued = <AppNotification>[];
   bool listenerAtDrain = false;
   void Function()? onAck;
+  final signals = StreamController<Map<String, String>>.broadcast();
+  Completer<void>? drainGate;
 
   @override
   Stream<AppNotification> get notificationsStream => controller.stream;
+  @override
+  Stream<Map<String, String>> get pendingEventSignals => signals.stream;
   @override
   bool get isListening => true;
   @override
@@ -101,6 +105,7 @@ class FakeService implements NotificationService {
     bool force = false,
   }) async {
     calls.add('drainPendingEvents');
+    await drainGate?.future;
     listenerAtDrain = controller.hasListener;
     final count = queued.length;
     for (final n in queued) {
@@ -775,6 +780,67 @@ void main() {
       expect(storedAtAck, {'com.a|2'});
       expect(historyAtAck, {'com.a|1'});
       expect(h.provider.notifications.map((n) => n.title), ['second']);
+    });
+
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 200 && !done(); i++) {
+        await pumpEventQueue();
+      }
+    }
+
+    test('a live signal drains the queue and acks only after the event is '
+        'stored', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      h.service.calls.clear();
+      Set<String>? storedAtAck;
+      h.service.onAck = () => storedAtAck = h.store.active.keys.toSet();
+      h.service.queued.add(note('9', title: 'live'));
+      h.service.signals.add({});
+      await until(() => h.service.calls.contains('ack 7'));
+      expect(h.service.calls, ['drainPendingEvents', 'ack 7']);
+      expect(storedAtAck, {'com.a|9'});
+      expect(h.provider.notifications.map((n) => n.title), ['live']);
+    });
+
+    test('signals during a drain cost one more drain, and nothing is '
+        'lost', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      h.service.calls.clear();
+      h.service.drainGate = Completer<void>();
+      h.service.queued.add(note('1', title: 'a'));
+      h.service.signals.add({});
+      await pumpEventQueue();
+      h.service.queued.add(note('2', title: 'b'));
+      h.service.signals.add({});
+      h.service.signals.add({});
+      await pumpEventQueue();
+      h.service.drainGate!.complete();
+      await until(
+        () =>
+            h.service.calls.where((c) => c == 'drainPendingEvents').length == 2,
+      );
+      await settle(h.provider);
+      expect(h.service.calls, [
+        'drainPendingEvents',
+        'ack 7',
+        'drainPendingEvents',
+      ]);
+      expect(h.provider.notifications.map((n) => n.title).toSet(), {'a', 'b'});
+    });
+
+    test('an icon sent with a signal is used for events without one', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      h.service.queued.add(note('3', title: 'iconless'));
+      h.service.signals.add({'com.a': 'ICON64'});
+      await until(() => h.provider.notifications.isNotEmpty);
+      await settle(h.provider);
+      expect(h.provider.notifications.single.iconData, 'ICON64');
     });
   });
 
