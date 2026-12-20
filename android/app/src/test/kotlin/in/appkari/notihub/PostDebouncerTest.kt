@@ -79,4 +79,13 @@ class PostDebouncerTest {
         assertTrue(d.onPost("k1", "again"))
         assertFalse(d.onPost("k4", "update"))
     }
+
+    @Test fun evictingAKnownKeyKeepsItsHeldUpdate() {
+        val d = PostDebouncer<String>(maxKnownKeys = 2)
+        assertTrue(d.onPost("k1", "a"))
+        assertFalse(d.onPost("k1", "b"))
+        assertTrue(d.onPost("k2", "x"))
+        assertTrue(d.onPost("k3", "y")) // pushes k1 out of the known set
+        assertEquals("b", d.onTimer("k1"))
+    }
 }

@@ -550,7 +550,7 @@ class NotiHubNotificationService : NotificationListenerService() {
         pendingRunnables.remove(key)?.let { debounceHandler.removeCallbacks(it) }
         val pendingPost = debouncer.onRemoved(key)
         if (pendingPost != null && isListening) {
-            forwardPostedNotification(pendingPost)
+            forwardSafely(pendingPost)
         }
 
         if (!isListening) {
