@@ -665,7 +665,7 @@ class NotiHubNotificationService : NotificationListenerService() {
 
     private fun handleNotificationRemoved(sbn: StatusBarNotification) {
         // Note: onNotificationRemoved is called for both user and programmatic removals.
-        // Dart side now ignores programmatic removals using a key tracking set.
+        // Dart ignores a removal that carries the "programmatic" flag, set below from ProgrammaticRemovals.
         Log.d("NotiHubService", "Notification removed: \\${sbn.key}")
 
         // An update still waiting for its debounce is forwarded first, whoever

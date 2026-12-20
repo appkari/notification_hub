@@ -48,6 +48,6 @@ class ProgrammaticRemovals(
     }
 
     companion object {
-        const val DEFAULT_TTL_MS = 10_000L
+        const val DEFAULT_TTL_MS = 30_000L
     }
 }
