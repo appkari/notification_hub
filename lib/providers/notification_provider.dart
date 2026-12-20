@@ -40,11 +40,7 @@ import '../services/home_widget_sync.dart' show HomeWidgetSync;
 import '../utils/quiet_hours.dart'
     show DigestSummary, QuietHoursConfig, summarizeDigest;
 import '../utils/widget_summary.dart' show WidgetSummary;
-import '../utils/history_retention.dart'
-    show
-        encodeRetentionOverrides,
-        historyRetentionOverridesKey,
-        parseRetentionOverrides;
+import '../services/retention_controller.dart' show RetentionController;
 
 import '../services/rule_suggestions.dart'
     show RuleSuggestion, SuggestionEngine;
@@ -177,12 +173,11 @@ class NotificationProvider with ChangeNotifier {
   final Map<String, Set<String>> _foldedTrayKeys = {};
   List<AppNotification> _notifications = [];
   List<AppNotification> _notificationHistory = [];
-  int _historyDays = 7;
 
-  /// Per-app history retention in days (0 = forever), last read from
-  /// SharedPreferences. Null until read once without error.
-  Map<String, int>? _retentionOverrides;
-  Future<void> _retentionWrite = Future<void>.value();
+  /// History retention settings and pruning.
+  late final RetentionController _retention = RetentionController(
+    store: _store,
+  );
   bool _isInitialized = false;
   bool _disposed = false;
   StreamSubscription<AppNotification>? _subscription;
@@ -797,7 +792,7 @@ class NotificationProvider with ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (_disposed) return;
-      _historyDays = prefs.getInt('historyDays') ?? 7;
+      _retention.readHistoryDays(prefs);
       _collapseRepeats = prefs.getBool(_collapseRepeatsKey) ?? true;
       _widgetShowItems = prefs.getBool(HomeWidgetSync.showItemsKey) ?? false;
       await _loadQuietHours(prefs);
@@ -977,89 +972,29 @@ class NotificationProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  /// When history was last pruned and with which retention settings. Pruning
-  /// deletes rows in the database, so it runs once per app start, at most once
-  /// an hour after that, and at once when a retention setting changed. Reading
-  /// history (settings screens, import, restore) does not prune every time.
-  DateTime? _lastPruneAt;
-  String? _lastPruneKey;
-  static const _pruneInterval = Duration(hours: 1);
-
-  /// When history was last read through [loadHistory] (which prunes when due).
-  /// An archive reloads once this is older than [_pruneInterval], so a process
-  /// that stays alive for days still prunes about once an hour. A retention
-  /// change clears it, so the next archive applies the change.
-  DateTime? _lastHistoryLoadAt;
-
   @visibleForTesting
-  set debugLastHistoryLoadAt(DateTime? value) => _lastHistoryLoadAt = value;
+  set debugLastHistoryLoadAt(DateTime? value) =>
+      _retention.lastHistoryLoadAt = value;
 
   Future<void> _loadHistoryIfStale() async {
-    final last = _lastHistoryLoadAt;
+    final due = _retention.historyReloadDue;
     if (_disposed) return;
-    if (last == null || DateTime.now().difference(last) >= _pruneInterval) {
+    if (due) {
       await loadHistory();
     }
   }
 
-  bool _pruneDue(String key) {
-    final last = _lastPruneAt;
-    return last == null ||
-        key != _lastPruneKey ||
-        DateTime.now().difference(last) >= _pruneInterval;
-  }
-
   Future<void> loadHistory() async {
     debugPrint('NotificationProvider: Loading history from database...');
-    _lastHistoryLoadAt = DateTime.now();
+    _retention.lastHistoryLoadAt = DateTime.now();
     // Re-read the retention settings so changes from the settings screens
     // take effect without restarting the app.
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      _historyDays = prefs.getInt('historyDays') ?? _historyDays;
-      final overrides = parseRetentionOverrides(
-        prefs.getString(historyRetentionOverridesKey),
-      );
-      if (overrides == null) {
-        debugPrint(
-          'NotificationProvider: Per-app retention setting is unreadable, '
-          '${_retentionOverrides == null ? 'skipping pruning' : 'using the last good value'}.',
-        );
-      } else {
-        _retentionOverrides = overrides;
-      }
-    } catch (e) {
-      debugPrint(
-        'NotificationProvider: Failed to read retention preferences, using existing values ($_historyDays): $e',
-      );
-    }
+    await _retention.refreshSettings();
     if (_disposed) return;
 
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        // Without the per-app settings we cannot tell which apps the user
-        // wanted kept longer, so nothing is deleted this time.
-        final overrides = _retentionOverrides;
-        final pruneKey =
-            '$_historyDays|${encodeRetentionOverrides(overrides ?? const {})}';
-        if (overrides != null && _pruneDue(pruneKey)) {
-          final now = DateTime.now();
-          DateTime? cutoffFor(int days) =>
-              days > 0 ? now.subtract(Duration(days: days)) : null;
-          final defaultCutoff = cutoffFor(_historyDays);
-          final overrideCutoffs = {
-            for (final e in overrides.entries) e.key: cutoffFor(e.value),
-          };
-          if (defaultCutoff != null ||
-              overrideCutoffs.values.any((c) => c != null)) {
-            await _store.pruneHistory(
-              defaultCutoff: defaultCutoff,
-              overrideCutoffs: overrideCutoffs,
-            );
-          }
-          _lastPruneAt = now;
-          _lastPruneKey = pruneKey;
-        }
+        await _retention.pruneIfDue();
         // "Forever" (0), globally or for one app, is never pruned.
         final rows = await _store.getAllHistory();
         if (_disposed) return;
@@ -1096,140 +1031,32 @@ class NotificationProvider with ChangeNotifier {
 
   /// How many days history is kept for apps without their own setting.
   /// 0 means forever.
-  int get historyDays => _historyDays;
+  int get historyDays => _retention.historyDays;
 
   /// Per-app history retention in days, by package name. 0 means forever.
   /// Apps without an entry use the global setting.
-  Future<Map<String, int>> getHistoryRetentionOverrides() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return parseRetentionOverrides(
-            prefs.getString(historyRetentionOverridesKey),
-          ) ??
-          <String, int>{};
-    } catch (e) {
-      debugPrint('NotificationProvider: Could not read retention: $e');
-      return <String, int>{};
-    }
-  }
+  Future<Map<String, int>> getHistoryRetentionOverrides() =>
+      _retention.overrides();
 
   /// Sets how long history of one app is kept; [days] 0 means forever and
   /// null removes the override, so the global setting applies again.
   ///
   /// Nothing is deleted here. Older entries go at the next history cleanup
   /// ([loadHistory]), which skips saved entries.
-  Future<void> setHistoryRetention(String packageName, int? days) {
-    if (packageName.trim().isEmpty) {
-      throw ArgumentError.value(
-        packageName,
-        'packageName',
-        'must not be blank',
-      );
-    }
-    if (days != null && days < 0) {
-      throw ArgumentError.value(days, 'days', 'must not be negative');
-    }
-    return _retentionSerial(() async {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(historyRetentionOverridesKey);
-      final current = parseRetentionOverrides(raw);
-      if (current == null) {
-        // Never overwrite a value we cannot read: it may hold other apps. Only
-        // [resetHistoryRetentionOverrides] replaces it.
-        throw StateError('Stored retention settings are unreadable');
-      }
-      if (days == null) {
-        current.remove(packageName);
-      } else {
-        current[packageName] = days;
-      }
-      final saved = await prefs.setString(
-        historyRetentionOverridesKey,
-        encodeRetentionOverrides(current),
-      );
-      if (!saved) throw StateError('Could not save retention settings');
-      _retentionOverrides = current;
-      // The next archive reads history again, which prunes with the new setting.
-      _lastHistoryLoadAt = null;
-    });
-  }
-
-  /// Runs [task] after the earlier retention writes. Writes run one after
-  /// another so two quick changes do not lose one.
-  Future<T> _retentionSerial<T>(Future<T> Function() task) {
-    final done = Completer<T>();
-    _retentionWrite = _retentionWrite.then((_) async {
-      try {
-        done.complete(await task());
-      } catch (e, stack) {
-        done.completeError(e, stack);
-      }
-    });
-    return done.future;
-  }
+  Future<void> setHistoryRetention(String packageName, int? days) =>
+      _retention.setOverride(packageName, days);
 
   /// True when the stored per-app settings cannot be read. History cleanup is
   /// paused until [resetHistoryRetentionOverrides] clears them.
-  Future<bool> retentionSettingsUnreadable() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return parseRetentionOverrides(
-            prefs.getString(historyRetentionOverridesKey),
-          ) ==
-          null;
-    } catch (e) {
-      debugPrint('NotificationProvider: Could not read retention: $e');
-      return false;
-    }
-  }
+  Future<bool> retentionSettingsUnreadable() => _retention.settingsUnreadable();
 
   /// Removes every per-app setting, so all apps use the default retention, and
   /// runs the history cleanup that was paused while they were unreadable. The
   /// only way to replace an unreadable stored value.
   Future<void> resetHistoryRetentionOverrides() async {
-    await _retentionSerial(() async {
-      final prefs = await SharedPreferences.getInstance();
-      final removed = await prefs.remove(historyRetentionOverridesKey);
-      if (!removed) throw StateError('Could not reset retention settings');
-      _retentionOverrides = <String, int>{};
-    });
+    await _retention.resetOverrides();
     await loadHistory();
   }
-
-  /// Adds [incoming] settings for apps without a local one, skipping any that
-  /// would keep history for less time than the default. Returns how many
-  /// were added; [unreadable] is true when the stored value cannot be read, in
-  /// which case it is left untouched.
-  Future<({int applied, bool unreadable})> _mergeRetention(
-    Map<String, int> incoming,
-  ) => _retentionSerial(() async {
-    final prefs = await SharedPreferences.getInstance();
-    final current = parseRetentionOverrides(
-      prefs.getString(historyRetentionOverridesKey),
-    );
-    if (current == null) return (applied: 0, unreadable: true);
-    final defaultDays = prefs.getInt('historyDays') ?? _historyDays;
-    var applied = 0;
-    for (final e in incoming.entries) {
-      if (e.key.trim().isEmpty || e.value < 0) continue;
-      if (current.containsKey(e.key)) continue; // the local choice wins
-      // An import may only keep history longer than this phone's default,
-      // never shorten it, because the next cleanup would delete the older rows.
-      final keepsAtLeastDefault =
-          e.value == 0 || (defaultDays != 0 && e.value >= defaultDays);
-      if (!keepsAtLeastDefault) continue;
-      current[e.key] = e.value;
-      applied++;
-    }
-    if (applied == 0) return (applied: 0, unreadable: false);
-    final saved = await prefs.setString(
-      historyRetentionOverridesKey,
-      encodeRetentionOverrides(current),
-    );
-    if (!saved) throw StateError('Could not save retention settings');
-    _retentionOverrides = current;
-    return (applied: applied, unreadable: false);
-  });
 
   /// Retries both database reads, for the Retry button.
   Future<void> reloadAll() async {
@@ -2397,7 +2224,7 @@ class NotificationProvider with ChangeNotifier {
     var retentionApplied = 0;
     var retentionUnreadable = false;
     if (contents.retention.isNotEmpty) {
-      final merged = await _mergeRetention(contents.retention);
+      final merged = await _retention.merge(contents.retention);
       retentionApplied = merged.applied;
       retentionUnreadable = merged.unreadable;
     }
