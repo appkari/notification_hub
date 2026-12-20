@@ -42,10 +42,11 @@ class AppNotification {
     this.rowId,
   });
 
-  /// Names this row in lists, selections and maps. Two rows can share a
-  /// package and id, so the row id is part of it once the row is stored.
+  /// Names this row in lists and selections. Two rows can share a package and
+  /// id, so the row id is used once the row is stored; it does not include the
+  /// id, so it survives a fold (the row takes the id of the newer post).
   String get rowKey =>
-      rowId == null ? '$packageName|$id' : '$packageName|$id#$rowId';
+      rowId == null ? '$packageName|$id' : '$packageName#$rowId';
 
   factory AppNotification.fromMap(Map<String, dynamic> map) {
     // Apps may reuse the same id with different tags (e.g. chat apps), so a

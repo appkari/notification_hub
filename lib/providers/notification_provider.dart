@@ -266,7 +266,10 @@ class NotificationProvider with ChangeNotifier {
   /// Names one active row in the snooze, hold and tray-key maps. The row id
   /// is part of it: two rows can share a package and id (see [_liveIndex]), and
   /// a snooze on one must not hide the other.
-  String _snoozeKey(AppNotification n) => n.rowKey;
+  String _snoozeKey(AppNotification n) =>
+      n.rowId == null
+          ? '${n.packageName}|${n.id}'
+          : '${n.packageName}|${n.id}#${n.rowId}';
 
   /// The last row id handed out. Ids come from the clock in microseconds, kept
   /// strictly increasing, and are raised above every stored id when the list
@@ -1186,7 +1189,8 @@ class NotificationProvider with ChangeNotifier {
     // keys stay with it; a new message gets a row id of its own.
     late final AppNotification stored;
     if (folded != null) {
-      final keys = _foldedTrayKeys[_snoozeKey(folded)] ?? <String>{};
+      final oldKey = _snoozeKey(folded);
+      final keys = _foldedTrayKeys.remove(oldKey) ?? <String>{};
       final oldTrayKey = folded.key;
       if (oldTrayKey != null) keys.add(oldTrayKey);
       stored = notification.copyWith(
@@ -1194,7 +1198,19 @@ class NotificationProvider with ChangeNotifier {
         saved: folded.saved,
         rowId: folded.rowId ?? _newRowId(),
       );
-      if (keys.isNotEmpty) _foldedTrayKeys[_snoozeKey(stored)] = keys;
+      // The key names the id too, so the row's entries move to the new key:
+      // the original snooze deadline is kept (not restarted), the hold is
+      // judged again below, and no entry stays behind under the old key.
+      final newKey = _snoozeKey(stored);
+      if (keys.isNotEmpty) _foldedTrayKeys[newKey] = keys;
+      if (newKey != oldKey) {
+        final snoozed = _snoozedUntil.remove(oldKey);
+        if (snoozed != null) {
+          _snoozedUntil[newKey] = snoozed;
+          _saveSnoozed();
+        }
+        if (_heldUntil.remove(oldKey) != null) _saveHeld();
+      }
       _notifications[repeatIdx] = stored;
       if (shouldLog) {
         debugPrint(
@@ -1749,12 +1765,21 @@ class NotificationProvider with ChangeNotifier {
   }) async {
     debugPrint('NotificationProvider: Removing notification with id: $id...');
     try {
-      final index = _notifications.indexWhere(
-        (n) =>
-            n.id == id &&
-            (packageName == null || n.packageName == packageName) &&
-            (rowId == null || n.rowId == rowId),
-      );
+      // Without a row id the newest match is taken: the live message when an
+      // app reused an id.
+      var index = -1;
+      for (var i = 0; i < _notifications.length; i++) {
+        final n = _notifications[i];
+        if (n.id != id ||
+            (packageName != null && n.packageName != packageName) ||
+            (rowId != null && n.rowId != rowId)) {
+          continue;
+        }
+        if (index == -1 ||
+            n.timestamp.isAfter(_notifications[index].timestamp)) {
+          index = i;
+        }
+      }
       if (index == -1) {
         debugPrint(
           'NotificationProvider: Notification $id not found, skipping removal.',
