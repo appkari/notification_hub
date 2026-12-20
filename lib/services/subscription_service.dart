@@ -249,6 +249,10 @@ class SubscriptionService extends ChangeNotifier
   /// Play completed a restore without the monthly product: forget the token
   /// and the premium record. Runs on the purchase queue.
   Future<void> _dropPremium() async {
+    // Checked again here, on the queue: a purchase event that was queued after
+    // the restore looked (a fresh purchase racing the restore) was handled
+    // before this task runs, and must not be wiped.
+    if (_restoreSawPurchase || _restoreSawError) return;
     final hadToken = _purchaseToken != null;
     _purchaseToken = null;
     final record = _currentSubscription;
@@ -331,7 +335,10 @@ class SubscriptionService extends ChangeNotifier
       // Always acknowledge, even when saving failed: Play refunds a purchase
       // that is not acknowledged within 3 days. The next restore rebuilds the
       // record from what Play still reports.
-      if (purchaseDetails.pendingCompletePurchase) {
+      // A pending purchase is not acknowledged yet (Play rejects it); the
+      // purchased event that follows is.
+      if (purchaseDetails.status != PurchaseStatus.pending &&
+          purchaseDetails.pendingCompletePurchase) {
         try {
           await _inAppPurchase.completePurchase(purchaseDetails);
         } catch (e) {

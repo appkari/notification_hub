@@ -52,9 +52,9 @@ class SubscriptionProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   /// Looks at Play again when the app returns to the foreground, so the token
-  /// is current without being stored. The service does nothing unless the
-  /// premium gate is on or the stored status is premium, throttles repeats and
-  /// joins a restore already running. This does not touch [isLoading].
+  /// is current without being stored, picks up a purchase made elsewhere and
+  /// drops premium that Play no longer reports. The service throttles repeats
+  /// and joins a restore already running. This does not touch [isLoading].
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {

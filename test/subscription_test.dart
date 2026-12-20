@@ -439,6 +439,16 @@ void main() {
       expect(service.currentSubscription.isPremium, isTrue);
     });
 
+    test('a pending purchase is not acknowledged', () async {
+      await service.initialize();
+      iap.emit([
+        iap.purchase('GPA.1', PurchaseStatus.pending)
+          ..pendingCompletePurchase = true,
+      ]);
+      await settle();
+      expect(iap.completed, isEmpty);
+    });
+
     test('pending sets the flag, canceled and error clear it', () async {
       await service.initialize();
       iap.emit([iap.purchase('GPA.1', PurchaseStatus.pending)]);
@@ -837,6 +847,20 @@ void main() {
           ];
           await svc.refreshFromPlay();
           expect(svc.currentSubscription.isPremium, isTrue);
+        });
+
+        test('an earlier error event does not stop a later clear', () async {
+          final svc = await premiumStart();
+          // An error from a purchase flow outside any restore.
+          iap.emit([
+            iap.purchase('GPA.1', PurchaseStatus.error)
+              ..pendingCompletePurchase = false,
+          ]);
+          await settle();
+          expect(svc.currentSubscription.isPremium, isTrue);
+          iap.owned = [];
+          await svc.refreshFromPlay();
+          expect(svc.currentSubscription.isPremium, isFalse);
         });
 
         test('a failed clear keeps the record and tries again', () async {
