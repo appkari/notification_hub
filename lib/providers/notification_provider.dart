@@ -1,5 +1,4 @@
 import 'dart:async' show Completer, StreamSubscription, Timer, unawaited;
-import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter/foundation.dart'
@@ -19,23 +18,21 @@ import '../database/app_database.dart'
         Notification,
         NotificationHistoryData,
         NotificationsCompanion,
-        NotificationHistoryCompanion,
-        legacyHeldKey,
-        legacySnoozedKey;
+        NotificationHistoryCompanion;
 import '../services/notification_store.dart'
-    show DeadlineStore, DriftNotificationStore, MessageStore, NotificationStore;
+    show DriftNotificationStore, MessageStore, NotificationStore;
 import '../models/blocked_entry.dart' show BlockedEntry;
 import '../models/message_key.dart' show MessageKey;
 import '../models/rule_model.dart' show Rule;
 import '../services/blocked_log_store.dart' show BlockedLogStore;
 import '../services/rule_engine.dart' show StoredRule, evaluateRules;
+import '../services/deadline_ledger.dart' show DeadlineLedger;
 import '../services/ingest_pipeline.dart' show IngestAction, IngestPipeline;
 import '../services/rule_store.dart' show RuleStore;
 import '../services/rules_controller.dart'
     show RulesController, StopBlockingResult;
 import '../services/home_widget_sync.dart' show HomeWidgetSync;
-import '../utils/quiet_hours.dart'
-    show DigestSummary, QuietHoursConfig, summarizeDigest;
+import '../utils/quiet_hours.dart' show DigestSummary, QuietHoursConfig;
 import '../utils/widget_summary.dart' show WidgetSummary;
 import '../services/retention_controller.dart' show RetentionController;
 
@@ -103,18 +100,26 @@ class NotificationProvider with ChangeNotifier {
   bool _quietUnreadable = false;
   Set<String> _lowPriorityApps = {};
 
-  /// Notifications held by quiet hours, as "package|id" to the epoch millis
-  /// when the window ends. Held items stay in [_notifications] (and in the
-  /// database); they are only left out of the main list until then.
-  final Map<String, int> _heldUntil = {};
-  Timer? _holdTimer;
   static const _lowPriorityKey = 'quiet_hours_low_priority_apps';
-  static const _heldKey = legacyHeldKey;
 
-  /// Notifications hidden by a snooze rule, as "package|id" to epoch millis.
-  final Map<String, int> _snoozedUntil = {};
-  Timer? _snoozeTimer;
-  static const _snoozedKey = legacySnoozedKey;
+  /// Snooze and quiet-hours hold deadlines: the maps, their timers and how
+  /// they are saved. Holds are notifications held by quiet hours; held items
+  /// stay in [_notifications] (and in the database), they are only left out of
+  /// the main list until the window ends.
+  late final DeadlineLedger _ledger = DeadlineLedger(
+    store: _store,
+    clock: _clock,
+    wallClock: DateTime.now,
+    notifications: () => _notifications,
+    keyOf: _snoozeKey,
+    quietHasWindow: () => _quiet.hasWindow,
+    isDisposed: () => _disposed,
+    track: _tracked,
+    onExpired: () {
+      _updatePersistentSummaryNotification();
+      _scheduleNotifyListeners();
+    },
+  );
   final bool _enableSummaryNotificationUpdates;
 
   /// How close in time two posts must be to count as the same message.
@@ -230,21 +235,12 @@ class NotificationProvider with ChangeNotifier {
   }
 
   /// Forgets the snoozes of [items], saving once.
-  void _dropSnoozes(Iterable<AppNotification> items) {
-    var changed = false;
-    var heldChanged = false;
-    for (final n in items) {
-      changed = _snoozedUntil.remove(_snoozeKey(n)) != null || changed;
-      // A quiet-hours hold on a removed row would only be left behind.
-      heldChanged = _heldUntil.remove(_snoozeKey(n)) != null || heldChanged;
-    }
-    if (changed) _saveSnoozed();
-    if (heldChanged) _saveHeld();
-  }
+  void _dropSnoozes(Iterable<AppNotification> items) =>
+      _ledger.dropKeys(items.map(_snoozeKey));
 
   /// The keys of the held rows, for tests.
   @visibleForTesting
-  Set<String> get heldKeysForTest => _heldUntil.keys.toSet();
+  Set<String> get heldKeysForTest => _ledger.heldKeys;
 
   /// The folded tray keys by row key, for tests.
   @visibleForTesting
@@ -253,11 +249,7 @@ class NotificationProvider with ChangeNotifier {
   };
 
   /// Forgets the snooze of [n]. Returns true when there was one.
-  bool _removeSnooze(AppNotification n) {
-    final had = _snoozedUntil.remove(_snoozeKey(n)) != null;
-    if (had) _saveSnoozed();
-    return had;
-  }
+  bool _removeSnooze(AppNotification n) => _ledger.removeSnooze(_snoozeKey(n));
 
   /// Names one active row in the snooze, hold and tray-key maps. The row id
   /// is part of it: two rows can share a package and id (see [_liveIndex]), and
@@ -308,18 +300,7 @@ class NotificationProvider with ChangeNotifier {
 
   /// The saved notifications, without the ones a snooze rule is hiding and
   /// the ones quiet hours are holding for the digest.
-  List<AppNotification> get _visible {
-    if (_snoozedUntil.isEmpty && _heldUntil.isEmpty) return _notifications;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final heldNow = _clock().millisecondsSinceEpoch;
-    return _notifications
-        .where(
-          (n) =>
-              (_snoozedUntil[_snoozeKey(n)] ?? 0) <= now &&
-              (_heldUntil[_snoozeKey(n)] ?? 0) <= heldNow,
-        )
-        .toList();
-  }
+  List<AppNotification> get _visible => _ledger.visible();
 
   /// Quiet hours settings. Off until the user turns them on.
   QuietHoursConfig get quietHours => _quiet;
@@ -336,143 +317,13 @@ class NotificationProvider with ChangeNotifier {
 
   /// Notifications held right now (newest first). They are still saved,
   /// searchable and exported; the digest card shows them.
-  List<AppNotification> get heldNotifications {
-    if (_heldUntil.isEmpty) return const [];
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final heldNow = _clock().millisecondsSinceEpoch;
-    return _notifications
-        .where(
-          (n) =>
-              !n.isRemoved &&
-              (_heldUntil[_snoozeKey(n)] ?? 0) > heldNow &&
-              (_snoozedUntil[_snoozeKey(n)] ?? 0) <= now,
-        )
-        .toList()
-      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
-  }
+  List<AppNotification> get heldNotifications => _ledger.heldNotifications();
 
   /// One summary of everything held now.
-  DigestSummary get digestSummary => summarizeDigest(heldNotifications);
+  DigestSummary get digestSummary => _ledger.digestSummary;
 
   /// When the earliest running hold ends, or null when nothing is held.
-  DateTime? get digestReleaseAt {
-    final held = heldNotifications;
-    if (held.isEmpty) return null;
-    final ms = held
-        .map((n) => _heldUntil[_snoozeKey(n)]!)
-        .reduce((a, b) => a < b ? a : b);
-    return DateTime.fromMillisecondsSinceEpoch(ms);
-  }
-
-  Future<void> _saveHeld() => _tracked(() async {
-    if (await _saveDeadlines(held: true)) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_heldKey, jsonEncode(_heldUntil));
-    } catch (e) {
-      debugPrint('NotificationProvider: could not save held list: $e');
-    }
-  });
-
-  // Snooze and hold deadlines (schema 10). With a [DeadlineStore] they are
-  // columns of the message row, written in the database with the rest of the
-  // message; other stores keep the schema 9 SharedPreferences maps. The row ids
-  // last written, so only what changed is sent.
-  final Map<int, int> _writtenSnoozed = {};
-  final Map<int, int> _writtenHeld = {};
-  Future<void> _deadlineTail = Future<void>.value();
-
-  /// The entries of a deadline map that name a stored row, by row id.
-  Map<int, int> _byRowId(Map<String, int> map) {
-    final result = <int, int>{};
-    for (final e in map.entries) {
-      final at = e.key.lastIndexOf('#');
-      final rowId = at < 0 ? null : int.tryParse(e.key.substring(at + 1));
-      if (rowId != null) result[rowId] = e.value;
-    }
-    return result;
-  }
-
-  /// Writes the changes of the snooze (or hold) map to the store, one write at
-  /// a time and from the map as it is when the write starts, so the latest
-  /// state always wins. Returns false when the store has no deadline columns.
-  Future<bool> _saveDeadlines({required bool held}) async {
-    final store = _store;
-    if (store is! DeadlineStore) return false;
-    final deadlines = store as DeadlineStore;
-    final run = _deadlineTail.then((_) async {
-      final written = held ? _writtenHeld : _writtenSnoozed;
-      final current = _byRowId(held ? _heldUntil : _snoozedUntil);
-      final changes = <int, int?>{
-        for (final e in current.entries)
-          if (written[e.key] != e.value) e.key: e.value,
-        for (final id in written.keys)
-          if (!current.containsKey(id)) id: null,
-      };
-      if (changes.isEmpty) return;
-      try {
-        await (held
-            ? deadlines.setHolds(changes)
-            : deadlines.setSnoozes(changes));
-        written
-          ..clear()
-          ..addAll(current);
-      } catch (e) {
-        debugPrint(
-          'NotificationProvider: could not save ${held ? 'held' : 'snoozed'} '
-          'list: $e',
-        );
-      }
-    });
-    _deadlineTail = run;
-    await run;
-    return true;
-  }
-
-  /// Takes the snooze and hold deadlines stored with [rows] into the maps (what
-  /// is in memory wins), applies the quiet-hours rule that holds only mean
-  /// something while a window can exist, and arms the timers.
-  void _adoptDeadlines(List<Notification> rows) {
-    if (_store is! DeadlineStore) return;
-    for (final row in rows) {
-      final key = '${row.packageName}|${row.id}#${row.rowId}';
-      final snoozed = row.snoozedUntil;
-      if (snoozed != null) {
-        _snoozedUntil.putIfAbsent(key, () => snoozed);
-        _writtenSnoozed[row.rowId] = snoozed;
-      }
-      final held = row.heldUntil;
-      if (held != null) {
-        _heldUntil.putIfAbsent(key, () => held);
-        _writtenHeld[row.rowId] = held;
-      }
-    }
-    if (!_quiet.hasWindow && _heldUntil.isNotEmpty) {
-      _heldUntil.clear();
-      _saveHeld();
-    }
-    _expireHeld(notify: false);
-    _expireSnoozed();
-  }
-
-  bool _legacyDeadlineKeysChecked = false;
-
-  /// Removes the schema 9 snooze and hold keys from SharedPreferences. Runs
-  /// after the first successful database read, so the migration that moves
-  /// them into the columns has run (it reads them when the database opens).
-  /// Normally the migration removed them already; this covers a crash between
-  /// its commit and that removal.
-  Future<void> _removeLegacyDeadlineKeys() async {
-    if (_legacyDeadlineKeysChecked || _store is! DeadlineStore) return;
-    _legacyDeadlineKeysChecked = true;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_snoozedKey);
-      await prefs.remove(_heldKey);
-    } catch (e) {
-      debugPrint('NotificationProvider: could not remove old deadlines: $e');
-    }
-  }
+  DateTime? get digestReleaseAt => _ledger.digestReleaseAt;
 
   /// Reads quiet hours settings. Any problem leaves quiet hours off.
   Future<void> _loadQuietHours(SharedPreferences prefs) async {
@@ -481,60 +332,25 @@ class NotificationProvider with ChangeNotifier {
     _quietUnreadable = read.unreadable;
     try {
       _lowPriorityApps = (prefs.getStringList(_lowPriorityKey) ?? []).toSet();
-      final raw = _store is DeadlineStore ? null : prefs.getString(_heldKey);
-      if (raw != null) {
-        final map = jsonDecode(raw);
-        if (map is Map) {
-          map.forEach((k, v) {
-            if (k is String && v is int) _heldUntil[k] = v;
-          });
-        }
-      }
+      _ledger.readLegacyHeld(prefs);
     } catch (e) {
       // Holding nothing is the safe answer when the lists cannot be read.
       debugPrint('NotificationProvider: could not read quiet hours: $e');
       _lowPriorityApps = {};
-      _heldUntil.clear();
+      _ledger.clearHeld();
       _quiet = QuietHoursConfig.disabled;
       _quietUnreadable = true;
     }
     // Holds only mean something while a window can exist. With unreadable,
     // invalid or switched-off settings nothing may stay hidden.
-    if (!_quiet.hasWindow && _heldUntil.isNotEmpty) {
-      _heldUntil.clear();
-      _saveHeld();
-    }
-    _expireHeld(notify: false);
-  }
-
-  /// Drops finished holds and arms a timer for the next one to end. Items
-  /// whose hold ended simply show in the main list again.
-  void _expireHeld({bool notify = true}) {
-    if (_disposed) return;
-    _holdTimer?.cancel();
-    _holdTimer = null;
-    final now = _clock().millisecondsSinceEpoch;
-    final before = _heldUntil.length;
-    _heldUntil.removeWhere((_, until) => until <= now);
-    if (_heldUntil.length != before) {
-      _saveHeld();
-      if (notify) {
-        _updatePersistentSummaryNotification();
-        _scheduleNotifyListeners();
-      }
-    }
-    if (_heldUntil.isEmpty) return;
-    final next = _heldUntil.values.reduce((a, b) => a < b ? a : b);
-    _holdTimer = Timer(Duration(milliseconds: next - now + 50), _expireHeld);
+    _ledger.settleHolds();
   }
 
   /// Moves everything held into the main list now. Nothing is deleted.
   Future<void> releaseHeld({bool Function(String key)? only}) async {
-    final before = _heldUntil.length;
-    _heldUntil.removeWhere((k, _) => only == null || only(k));
-    if (_heldUntil.length == before) return;
-    await _saveHeld();
-    _expireHeld(notify: false);
+    if (!_ledger.removeHeldWhere((k) => only == null || only(k))) return;
+    await _ledger.saveHeld();
+    _ledger.expireHeld(notify: false);
     _updatePersistentSummaryNotification();
     notifyListeners();
   }
@@ -595,50 +411,11 @@ class NotificationProvider with ChangeNotifier {
     await _rulesController.load();
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = _store is DeadlineStore ? null : prefs.getString(_snoozedKey);
-      if (raw != null) {
-        final map = jsonDecode(raw);
-        if (map is Map) {
-          map.forEach((k, v) {
-            if (k is String && v is int) _snoozedUntil[k] = v;
-          });
-        }
-      }
+      _ledger.readLegacySnoozed(prefs);
     } catch (e) {
       debugPrint('NotificationProvider: could not read snoozed list: $e');
     }
-    _expireSnoozed();
-  }
-
-  Future<void> _saveSnoozed() => _tracked(() async {
-    if (await _saveDeadlines(held: false)) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_snoozedKey, jsonEncode(_snoozedUntil));
-    } catch (e) {
-      debugPrint('NotificationProvider: could not save snoozed list: $e');
-    }
-  });
-
-  /// Drops finished snoozes and arms a timer for the next one to end.
-  void _expireSnoozed() {
-    if (_disposed) return;
-    _snoozeTimer?.cancel();
-    _snoozeTimer = null;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final before = _snoozedUntil.length;
-    _snoozedUntil.removeWhere((_, until) => until <= now);
-    if (_snoozedUntil.length != before) {
-      _saveSnoozed();
-      _updatePersistentSummaryNotification();
-      _scheduleNotifyListeners();
-    }
-    if (_snoozedUntil.isEmpty) return;
-    final next = _snoozedUntil.values.reduce((a, b) => a < b ? a : b);
-    _snoozeTimer = Timer(
-      Duration(milliseconds: next - now + 50),
-      _expireSnoozed,
-    );
+    _ledger.expireSnoozed();
   }
 
   /// Rule changes run one at a time (see [RulesController.enqueue]).
@@ -883,8 +660,8 @@ class NotificationProvider with ChangeNotifier {
         for (final row in dbNotifs) {
           if (row.rowId > _lastRowId) _lastRowId = row.rowId;
         }
-        _adoptDeadlines(dbNotifs);
-        unawaited(_removeLegacyDeadlineKeys());
+        _ledger.adopt(dbNotifs);
+        unawaited(_ledger.removeLegacyKeys());
         final excludedApps = exclusionSets[0];
         final excludedChannels = exclusionSets[1];
         final loaded =
@@ -1093,7 +870,7 @@ class NotificationProvider with ChangeNotifier {
         final gone = _notifications[decision.index];
         _notifications.removeWhere((n) => _sameRow(n, gone));
         _removeSnooze(gone);
-        if (_heldUntil.remove(_snoozeKey(gone)) != null) _saveHeld();
+        _ledger.removeHold(_snoozeKey(gone));
         await _deleteRow(gone);
       }
       return false;
@@ -1119,7 +896,7 @@ class NotificationProvider with ChangeNotifier {
         decision.action == IngestAction.fold ? decision.index : -1;
     if (repeatIdx != -1) {
       folded = _notifications[repeatIdx];
-      carriedSnooze = _snoozedUntil[_snoozeKey(folded)];
+      carriedSnooze = _ledger.snoozeDeadline(_snoozeKey(folded));
     }
 
     // The row this post is stored in. A folded post takes over the row of the
@@ -1142,12 +919,7 @@ class NotificationProvider with ChangeNotifier {
       final newKey = _snoozeKey(stored);
       if (keys.isNotEmpty) _foldedTrayKeys[newKey] = keys;
       if (newKey != oldKey) {
-        final snoozed = _snoozedUntil.remove(oldKey);
-        if (snoozed != null) {
-          _snoozedUntil[newKey] = snoozed;
-          _saveSnoozed();
-        }
-        if (_heldUntil.remove(oldKey) != null) _saveHeld();
+        _ledger.moveKey(oldKey, newKey);
       }
       _notifications[repeatIdx] = stored;
       if (shouldLog) {
@@ -1187,14 +959,12 @@ class NotificationProvider with ChangeNotifier {
       _removeSnooze(stored);
     } else {
       final key = _snoozeKey(stored);
-      final running = _snoozedUntil[key];
+      final running = _ledger.snoozeDeadline(key);
       // A running snooze is not pushed back by each update of the same item.
       if (decision.restartRunningSnooze ||
           running == null ||
           running <= decision.snoozeNowMs) {
-        _snoozedUntil[key] = decision.snoozeUntilMs;
-        _saveSnoozed();
-        _expireSnoozed();
+        _ledger.setSnooze(key, decision.snoozeUntilMs);
       }
     }
     // Quiet hours: judged on every post, so an older hold for the same app and
@@ -1202,16 +972,14 @@ class NotificationProvider with ChangeNotifier {
     final holdEnd = decision.holdEnd;
     final holdKey = _snoozeKey(stored);
     if (holdEnd == null) {
-      if (_heldUntil.remove(holdKey) != null) _saveHeld();
+      _ledger.removeHold(holdKey);
     } else {
-      _heldUntil[holdKey] = holdEnd.millisecondsSinceEpoch;
-      _saveHeld();
-      _expireHeld(notify: false);
+      _ledger.setHold(holdKey, holdEnd.millisecondsSinceEpoch);
     }
     // One write: a new row, or the same row id rewritten (an update, or a fold
     // that gives the row its new id). Nothing else needs deleting.
     await _store.insertNotification(_toDbNotification(stored));
-    if (folded != null && carriedSnooze != null) _saveSnoozed();
+    if (folded != null && carriedSnooze != null) _ledger.saveSnoozed();
     if (shouldLog) {
       debugPrint(
         'NotificationProvider: Notification \\${notification.id} saved to database.',
@@ -1404,7 +1172,7 @@ class NotificationProvider with ChangeNotifier {
     // remove by identity, not by the index found earlier.
     _notifications.removeWhere((n) => _sameRow(n, removedNotif));
     _removeSnooze(removedNotif);
-    if (_heldUntil.remove(_snoozeKey(removedNotif)) != null) _saveHeld();
+    _ledger.removeHold(_snoozeKey(removedNotif));
     _foldedTrayKeys.remove(_snoozeKey(removedNotif));
     if (shouldLog) {
       debugPrint(
@@ -1685,7 +1453,7 @@ class NotificationProvider with ChangeNotifier {
       // during the awaits above, so the earlier index can point at another item).
       _notifications.removeWhere((n) => _sameRow(n, notification));
       _removeSnooze(notification);
-      if (_heldUntil.remove(_snoozeKey(notification)) != null) _saveHeld();
+      _ledger.removeHold(_snoozeKey(notification));
       // _removeFromTray above already dropped the row's folded tray keys.
       debugPrint(
         'NotificationProvider: Deleting notification $id from active database...',
@@ -2378,7 +2146,7 @@ class NotificationProvider with ChangeNotifier {
   void _onAppLifecycleStateChange(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       // A timer may not have run while the app was in the background.
-      _expireHeld();
+      _ledger.expireHeld();
       unawaited(_tracked(_recheckPermissionOnResume));
     }
   }
@@ -2409,8 +2177,7 @@ class NotificationProvider with ChangeNotifier {
     if (!_startupGate.isCompleted) _startupGate.complete();
     _lifecycleListener?.dispose();
     _notifyThrottle?.cancel();
-    _snoozeTimer?.cancel();
-    _holdTimer?.cancel();
+    _ledger.dispose();
     _widgetSync.dispose();
     _subscription?.cancel();
     _signalSubscription?.cancel();
