@@ -297,7 +297,7 @@ Status: history 1.0; search and OTP 1.4.4 (PR #44); per-app retention 1.4.8 (PR 
 - Cleared and dismissed notifications go to `notification_history` with an `archivedAt` time. History screen groups by app, newest first, with a search box (title, text, app or channel; hidden body excluded).
 - Global retention in Settings "Keep History For": 1, 3, 7 (default), 14, 30 days or Forever (0).
 - Per-app override in Manage Apps: 1, 7, 30, 90 days or Forever. A value that cannot be read becomes Forever, never the default. Lowering retention asks "Keep less history?". If the stored map is unreadable, cleanup is paused and the user can reset per-app settings.
-- Cleanup runs on history load and never deletes bookmarked (`saved`) rows. Overrides are included in backups; on import local settings win and an incoming setting shorter than the default is skipped.
+- Cleanup runs on the first history load after the app starts, then at most once an hour and when a retention setting changed (not on every archive; archiving adds the row to the in-memory list without re-reading the table). It never deletes bookmarked (`saved`) rows. Overrides are included in backups; on import local settings win and an incoming setting shorter than the default is skipped.
 - Acceptance: with 7 days, an unsaved entry archived 8 days ago is removed at next cleanup; a saved one stays; an app set to Forever is kept.
 
 ### 6.10 Saved notifications (bookmarks)

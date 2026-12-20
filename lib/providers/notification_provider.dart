@@ -895,6 +895,21 @@ class NotificationProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// When history was last pruned and with which retention settings. Pruning
+  /// deletes rows in the database, so it runs once per app start, at most once
+  /// an hour after that, and at once when a retention setting changed. Reading
+  /// history (settings screens, import, restore) does not prune every time.
+  DateTime? _lastPruneAt;
+  String? _lastPruneKey;
+  static const _pruneInterval = Duration(hours: 1);
+
+  bool _pruneDue(String key) {
+    final last = _lastPruneAt;
+    return last == null ||
+        key != _lastPruneKey ||
+        DateTime.now().difference(last) >= _pruneInterval;
+  }
+
   Future<void> loadHistory() async {
     debugPrint('NotificationProvider: Loading history from database...');
     // Re-read the retention settings so changes from the settings screens
@@ -925,7 +940,9 @@ class NotificationProvider with ChangeNotifier {
         // Without the per-app settings we cannot tell which apps the user
         // wanted kept longer, so nothing is deleted this time.
         final overrides = _retentionOverrides;
-        if (overrides != null) {
+        final pruneKey =
+            '$_historyDays|${encodeRetentionOverrides(overrides ?? const {})}';
+        if (overrides != null && _pruneDue(pruneKey)) {
           final now = DateTime.now();
           DateTime? cutoffFor(int days) =>
               days > 0 ? now.subtract(Duration(days: days)) : null;
@@ -940,6 +957,8 @@ class NotificationProvider with ChangeNotifier {
               overrideCutoffs: overrideCutoffs,
             );
           }
+          _lastPruneAt = now;
+          _lastPruneKey = pruneKey;
         }
         // "Forever" (0), globally or for one app, is never pruned.
         final rows = await _store.getAllHistory();
@@ -2138,9 +2157,12 @@ class NotificationProvider with ChangeNotifier {
   }
 
   // Add to notification history
+  //
+  // The list in memory is updated in place (newest first, one entry per
+  // message, like the store). Pass [reloadHistory] only to force a full read.
   Future<void> addToHistory(
     AppNotification notification, {
-    bool reloadHistory = true,
+    bool reloadHistory = false,
   }) async {
     debugPrint(
       'NotificationProvider: Adding notification \\${notification.id} to history database...',
@@ -2149,9 +2171,32 @@ class NotificationProvider with ChangeNotifier {
     debugPrint(
       'NotificationProvider: Notification \\${notification.id} added to history database.',
     );
+    if (_disposed) return;
     if (reloadHistory) {
       await loadHistory();
+    } else {
+      _recordArchived(notification);
+      notifyListeners();
     }
+  }
+
+  /// Puts [notification] at the top of the in-memory history. It was archived
+  /// just now, so it is inside any retention window. A copy of the same message
+  /// (see [MessageKey]) is replaced, and keeps its bookmark, as the store does.
+  void _recordArchived(AppNotification notification) {
+    final key = MessageKey.of(notification).dedupeKey;
+    var saved = notification.saved;
+    _notificationHistory.removeWhere((n) {
+      if (MessageKey.of(n).dedupeKey != key) return false;
+      saved = saved || n.saved;
+      return true;
+    });
+    _notificationHistory.insert(
+      0,
+      saved == notification.saved
+          ? notification
+          : notification.copyWith(saved: saved),
+    );
   }
 
   // Restore a notification from history (undo)
@@ -2639,8 +2684,10 @@ class NotificationProvider with ChangeNotifier {
     List<AppNotification> notifications,
   ) async {
     for (final notification in notifications) {
-      await addToHistory(notification, reloadHistory: false);
+      await _store.insertHistory(_toDbHistory(notification));
+      if (_disposed) return;
+      _recordArchived(notification);
     }
-    await loadHistory();
+    notifyListeners();
   }
 }

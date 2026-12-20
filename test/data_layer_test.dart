@@ -427,19 +427,43 @@ class MemStore implements NotificationStore, MessageStore {
   }
 }
 
+/// A [MemStore] that counts how often the whole history is read or pruned.
+class CountingStore extends MemStore {
+  int historyReads = 0;
+  int prunes = 0;
+
+  @override
+  Future<List<db.NotificationHistoryData>> getAllHistory() {
+    historyReads++;
+    return super.getAllHistory();
+  }
+
+  @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) {
+    prunes++;
+    return super.pruneHistory(
+      defaultCutoff: defaultCutoff,
+      overrideCutoffs: overrideCutoffs,
+    );
+  }
+}
+
 class Harness {
-  Harness() {
+  Harness({MemStore? store}) : store = store ?? MemStore() {
     provider = NotificationProvider(
       notificationService: service,
       iconCacheService: icons,
-      store: store,
+      store: this.store,
       autoInitialize: false,
       enableSummaryNotificationUpdates: false,
     );
   }
   final service = FakeService();
   final icons = FakeIcons();
-  final store = MemStore();
+  final MemStore store;
   late final NotificationProvider provider;
 }
 
@@ -1542,5 +1566,80 @@ void main() {
       final version = await d.customSelect('PRAGMA user_version').getSingle();
       expect(version.data.values.single, 9);
     }, skip: sqliteSkip);
+  });
+
+  group('archiving does not reload the whole history', () {
+    test('100 source-app removals read history at most once', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      final readsAfterStart = store.historyReads;
+      expect(readsAfterStart, lessThanOrEqualTo(1));
+      for (var i = 0; i < 100; i++) {
+        h.service.controller.add(note('$i'));
+        h.service.controller.add(note('$i', isRemoved: true));
+      }
+      await settle(h.provider);
+      expect(store.history, hasLength(100));
+      expect(store.historyReads, lessThanOrEqualTo(1));
+      expect(store.prunes, lessThanOrEqualTo(1));
+      final shown = h.provider.notificationHistory;
+      expect(shown, hasLength(100));
+      // Newest archived first.
+      expect(shown.first.id, '99');
+      expect(shown.last.id, '0');
+    });
+
+    test('archiving the same message twice shows it once, on top', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      await h.provider.addToHistory(note('1'));
+      await h.provider.addToHistory(note('2'));
+      await h.provider.addToHistory(note('1'));
+      expect(h.provider.notificationHistory.map((n) => n.id), ['1', '2']);
+      expect(store.history, hasLength(2));
+    });
+
+    test('a bookmark survives archiving the message again', () async {
+      final h = Harness(store: CountingStore());
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      await h.provider.addToHistory(note('1').copyWith(saved: true));
+      await h.provider.addToHistory(note('1'));
+      expect(h.provider.notificationHistory.single.saved, isTrue);
+    });
+
+    test('clearing many rows reads history at most once', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      for (var i = 0; i < 20; i++) {
+        h.service.controller.add(note('$i'));
+      }
+      await settle(h.provider);
+      final before = store.historyReads;
+      await h.provider.clearAllNotifications();
+      expect(store.historyReads, before);
+      expect(h.provider.notificationHistory, hasLength(20));
+    });
+
+    test('an explicit reload still reads, and prunes only when due', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      final reads = store.historyReads;
+      final prunes = store.prunes;
+      await h.provider.loadHistory();
+      expect(store.historyReads, reads + 1);
+      expect(store.prunes, prunes, reason: 'pruned less than an hour ago');
+      SharedPreferences.setMockInitialValues({'historyDays': 1});
+      await h.provider.loadHistory();
+      expect(store.prunes, prunes + 1, reason: 'retention changed');
+    });
   });
 }
