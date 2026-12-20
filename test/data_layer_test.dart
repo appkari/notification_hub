@@ -1627,6 +1627,36 @@ void main() {
       expect(h.provider.notificationHistory, hasLength(20));
     });
 
+    test('an archive after an hour reads and prunes once more', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      await h.provider.addToHistory(note('1'));
+      final reads = store.historyReads;
+      h.provider.debugLastHistoryLoadAt = DateTime.now().subtract(
+        const Duration(minutes: 61),
+      );
+      await h.provider.addToHistory(note('2'));
+      expect(store.historyReads, reads + 1);
+      // The hour starts over.
+      await h.provider.addToHistory(note('3'));
+      expect(store.historyReads, reads + 1);
+      expect(h.provider.notificationHistory, hasLength(3));
+    });
+
+    test('a retention change is applied by the next archive', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      await h.provider.addToHistory(note('1'));
+      final prunes = store.prunes;
+      await h.provider.setHistoryRetention('com.example', 1);
+      await h.provider.addToHistory(note('2'));
+      expect(store.prunes, prunes + 1);
+    });
+
     test('an explicit reload still reads, and prunes only when due', () async {
       final store = CountingStore();
       final h = Harness(store: store);

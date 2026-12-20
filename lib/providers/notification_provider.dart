@@ -903,6 +903,23 @@ class NotificationProvider with ChangeNotifier {
   String? _lastPruneKey;
   static const _pruneInterval = Duration(hours: 1);
 
+  /// When history was last read through [loadHistory] (which prunes when due).
+  /// An archive reloads once this is older than [_pruneInterval], so a process
+  /// that stays alive for days still prunes about once an hour. A retention
+  /// change clears it, so the next archive applies the change.
+  DateTime? _lastHistoryLoadAt;
+
+  @visibleForTesting
+  set debugLastHistoryLoadAt(DateTime? value) => _lastHistoryLoadAt = value;
+
+  Future<void> _loadHistoryIfStale() async {
+    final last = _lastHistoryLoadAt;
+    if (_disposed) return;
+    if (last == null || DateTime.now().difference(last) >= _pruneInterval) {
+      await loadHistory();
+    }
+  }
+
   bool _pruneDue(String key) {
     final last = _lastPruneAt;
     return last == null ||
@@ -912,6 +929,7 @@ class NotificationProvider with ChangeNotifier {
 
   Future<void> loadHistory() async {
     debugPrint('NotificationProvider: Loading history from database...');
+    _lastHistoryLoadAt = DateTime.now();
     // Re-read the retention settings so changes from the settings screens
     // take effect without restarting the app.
     try {
@@ -1044,6 +1062,8 @@ class NotificationProvider with ChangeNotifier {
       );
       if (!saved) throw StateError('Could not save retention settings');
       _retentionOverrides = current;
+      // The next archive reads history again, which prunes with the new setting.
+      _lastHistoryLoadAt = null;
     });
   }
 
@@ -2177,6 +2197,7 @@ class NotificationProvider with ChangeNotifier {
     } else {
       _recordArchived(notification);
       notifyListeners();
+      await _loadHistoryIfStale();
     }
   }
 
@@ -2689,5 +2710,6 @@ class NotificationProvider with ChangeNotifier {
       _recordArchived(notification);
     }
     notifyListeners();
+    await _loadHistoryIfStale();
   }
 }
