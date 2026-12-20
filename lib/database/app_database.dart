@@ -131,13 +131,13 @@ class AppDatabase extends _$AppDatabase {
         } else if (from == 9) {
           await _migrateFrom9(m, legacy!);
         }
+        // Same transaction as the copy: the new shape and its version number
+        // are committed together or not at all (drift writes the number again
+        // after this callback, which then changes nothing).
         // LOAD-BEARING: without this line a kill between the commit and
         // drift's own version write would leave schema 10 tables under
         // user_version 9, and the next start would try to migrate again from
         // tables that are gone.
-        // Same transaction as the copy: the new shape and its version number
-        // are committed together or not at all (drift writes the number again
-        // after this callback, which then changes nothing).
         await customStatement('PRAGMA user_version = 10');
       });
       if (legacy != null) {

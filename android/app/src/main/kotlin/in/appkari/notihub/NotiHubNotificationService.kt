@@ -115,11 +115,13 @@ class NotiHubNotificationService : NotificationListenerService() {
             return sweep
         }
         // The "stopped" notice waits for the listener to stay away for a while. The policy
-        // runs on SystemClock.elapsedRealtime(), the same clock Handler.postDelayed uses, so
-        // a wall-clock change cannot make it forget a stop. A process kill inside the wait
+        // runs on SystemClock.elapsedRealtime() on purpose: unlike uptimeMillis, which
+        // Handler.postDelayed uses and which pauses in deep sleep, it keeps counting, and a
+        // wall-clock change cannot make it forget a stop. Because elapsed time is never less
+        // than uptime, the policy has always waited at least as long as the delayed runnable
+        // when it fires, so the notice cannot be missed. A process kill inside the wait
         // loses the notice (the state is in memory), as a kill never ran onDestroy before.
-        // The
-        // handler and policy live here, not on the instance, because the system
+        // The handler and policy live here, not on the instance, because the system
         // destroys the service and a new instance reconnects.
         private val stoppedNoticePolicy = StoppedNoticePolicy()
         private val noticeHandler = Handler(Looper.getMainLooper())
