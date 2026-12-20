@@ -102,15 +102,12 @@ flutter run --flavor development -t lib/main_development.dart
 
 # Production
 flutter run --flavor production -t lib/main_production.dart
-
-# Using pnpm (sets up env.local.json)
-pnpm start consumer    # development flavor
 ```
 
 ### Codegen & Lint
 ```bash
 flutter pub get                          # get deps
-flutter build runner                     # run build_runner
+dart run build_runner build               # run build_runner
 flutter analyze                          # analyze/lint
 dart format .                            # format
 flutter test                             # run tests

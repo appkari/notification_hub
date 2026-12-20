@@ -596,7 +596,6 @@ The Play purchase token is never stored on the device; it exists in memory while
 - Ongoing notifications cannot be removed by any app; snoozing them relies on Android and may be refused.
 - Some apps cannot be opened by `launchApp` even with the 3-step fallback (platform limit; `TODO.md` lists this as the top bug).
 - The blocked log covers rules only, not exclusions.
-- Stale or misleading documentation: `SUBSCRIPTION_SETUP.md` lists premium features that do not exist (cloud backup, custom themes, priority support, analytics); `CODEBASE_REVIEW.md` and `APP_EXCLUSION_AND_CODEBASE_REVIEW.md` are point-in-time reviews (Flutter 3.32 era) and several findings have been fixed since (for example PRs #12 to #31, #80, #108); `TODO.md` still lists shipped items as open (search, bulk select, snooze rules, widget, duplicate detection, lock mode, auto cleanup); the `AGENTS.md` test count is stale, and `README.md` still advertises "Dashmon Integration" while no Dashmon code exists in `lib/` (the Dashboard screen is the nearest feature).
 - `scripts/release.sh` pushes to `main` directly, which a protected branch workflow cannot use (#137).
 - Defects found in the 2026-12-20 review are listed in section 15 with their issues.
 
@@ -612,12 +611,11 @@ The Play purchase token is never stored on the device; it exists in memory while
 5. Test the purchase flow with a Play license tester account before announcing. Test purchases are refused by default: set `ALLOW_TEST_PURCHASES = "true"` for the test and back to `"false"` for production.
 
 Open questions
-- Price and free tier: `SUBSCRIPTION_SETUP.md` mentions 1 INR; is that the intended price, and what remains free (manual rules, blocked log, suggestions are gated by the same switch)?
+- Price and free tier: what is the price, and what remains free (manual rules, blocked log, suggestions are gated by the same switch)?
 - Should rule suggestions stay behind premium? They currently share the AI switch.
 - The purchase token is no longer stored (memory only, re-read from Play). Should expiry be verified server side at app start rather than estimated locally?
 - Is Play Billing the only way to unlock, and is a restore path needed outside Play?
 - Does the `QUERY_ALL_PACKAGES` justification pass Play review?
-- Should the stale docs in section 12 be refreshed or removed?
 
 ### 13.2 Items from `TODO.md` still open (as listed, some partly done)
 
@@ -625,7 +623,6 @@ Open questions
 - Favorites / pinned notifications; Tag / label system; Notification notes; Advanced multi-criteria filtering; Enhanced dashboard analytics (heatmap, leaderboard, trends); Dark theme polish.
 - Notification forwarding (Telegram, email, webhook); Regex filtering; Category tab bar (All, Unread, Saved, Alerts); Read receipts; Markdown rendering; In-app expandable preview; Quick action shortcuts.
 - Tech debt: icon cache size management (LRU shipped, PR #13), list virtualization (pagination shipped), surfacing `sendTestNotification` errors, more tests for capture, launch and filtering, a CI pipeline (shipped), and keeping the target SDK current.
-- Items in `TODO.md` that are now shipped but unchecked: save and share, search, bulk select, snooze (rules), custom alert rules (ignore, snooze, important; no vibrate or LED), home widget, export and backup, duplicate detection (repeat folding), time-based auto cleanup (history retention), lock mode (privacy lock).
 
 ### 13.3 Other follow-ups noted in the repository
 - Run Kotlin unit tests in CI.
@@ -784,4 +781,4 @@ Note: this table groups by theme and uses PR titles as the source; the exact con
 | Worker | `worker/src/index.js`, `rules.js`, `play.js`, `worker/wrangler.toml`, `worker/test/` |
 | CI and release | `codemagic.yaml`, `.github/workflows/android-test.yml`, `promote-play-release.yml`, `scripts/release.sh`, `patch.sh`, `RELEASE_GUIDE.md`, `shorebird.yaml` |
 | Tests | `test/` (40 files), `worker/test/`, `android/app/src/test/kotlin/in/appkari/notihub/PendingEventQueueTest.kt` |
-| Docs | `README.md`, `AGENTS.md`, `TODO.md`, `SUBSCRIPTION_SETUP.md`, `CODEBASE_REVIEW.md`, `APP_EXCLUSION_AND_CODEBASE_REVIEW.md` |
+| Docs | `README.md`, `AGENTS.md`, `TODO.md`, `SUBSCRIPTION_SETUP.md` |

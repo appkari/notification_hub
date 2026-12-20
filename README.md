@@ -19,7 +19,7 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 
 ## Roadmap
 
-See [TODO.md](TODO.md) for the planned features, bug tracker, and tech debt backlog.
+See [TODO.md](TODO.md) for the open backlog; open work is tracked in the GitHub issues.
 
 For what the app does as built at 1.4.9 (requirements, data model, backend, privacy, known limitations), see [docs/PRD.md](docs/PRD.md).
 
@@ -33,7 +33,6 @@ For what the app does as built at 1.4.9 (requirements, data model, backend, priv
 
 2. **Additional Steps for Some Devices**:
    - On some Android versions, you may need to enable additional permissions in Settings > Apps > Notification Hub > Permissions
-   - Ensure "Display over other apps" is enabled if available
 
 3. **Battery Optimization**:
    - To ensure reliable background operation, disable battery optimization for Notification Hub
@@ -62,7 +61,7 @@ For what the app does as built at 1.4.9 (requirements, data model, backend, priv
 This project is built with Flutter and uses:
 
 - Provider pattern for state management
-- SharedPreferences for local storage
+- Drift (SQLite) for notifications and history, SharedPreferences for settings
 - Flutter Local Notifications for notification handling
 
 ## Development Flavors
