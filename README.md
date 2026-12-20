@@ -22,6 +22,8 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 
 See [TODO.md](TODO.md) for the planned features, bug tracker, and tech debt backlog.
 
+For what the app does as built at 1.4.9 (requirements, data model, backend, privacy, known limitations), see [docs/PRD.md](docs/PRD.md).
+
 ## Device Setup
 
 ### Android Setup
