@@ -1815,7 +1815,7 @@ class NotificationProvider with ChangeNotifier {
       _notifications.removeWhere((n) => _sameRow(n, notification));
       _removeSnooze(notification);
       if (_heldUntil.remove(_snoozeKey(notification)) != null) _saveHeld();
-      _foldedTrayKeys.remove(_snoozeKey(notification));
+      // _removeFromTray above already dropped the row's folded tray keys.
       debugPrint(
         'NotificationProvider: Deleting notification $id from active database...',
       );
