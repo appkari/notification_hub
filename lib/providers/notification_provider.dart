@@ -1179,7 +1179,9 @@ class NotificationProvider with ChangeNotifier {
   }
 
   /// Saves one new or updated notification, after the rules had their say.
-  Future<void> _ingestSaved(
+  /// Returns whether the app now holds it (a row stored, updated or folded);
+  /// false when a rule ignored it, so the caller leaves it in the tray.
+  Future<bool> _ingestSaved(
     AppNotification notification,
     bool shouldLog, {
     bool applyRules = true,
@@ -1212,7 +1214,7 @@ class NotificationProvider with ChangeNotifier {
         if (_heldUntil.remove(_snoozeKey(gone)) != null) _saveHeld();
         await _deleteRow(gone);
       }
-      return;
+      return false;
     }
 
     // The same message under a new id: fold it into the row already shown.
@@ -1228,7 +1230,7 @@ class NotificationProvider with ChangeNotifier {
         if (k != null) {
           (_foldedTrayKeys[_snoozeKey(existing)] ??= <String>{}).add(k);
         }
-        return;
+        return true;
       }
       folded = existing;
       carriedSnooze = _snoozedUntil[_snoozeKey(existing)];
@@ -1272,7 +1274,7 @@ class NotificationProvider with ChangeNotifier {
       // A replayed post older than the stored one must not overwrite it.
       if (notification.fromQueue &&
           notification.timestamp.isBefore(existing.timestamp)) {
-        return;
+        return true;
       }
       // Ongoing notification updated in place (e.g. download/install progress).
       // A replayed post has no icon; keep the one already known.
@@ -1337,6 +1339,7 @@ class NotificationProvider with ChangeNotifier {
         'NotificationProvider: Notification \\${notification.id} saved to database.',
       );
     }
+    return true;
   }
 
   /// Notes a rule-ignored notification in the blocked log. It does not wait for
@@ -1544,7 +1547,15 @@ class NotificationProvider with ChangeNotifier {
         }
         if (_disposed) return;
       }
-      await _ingestSaved(notification, shouldLog);
+      final kept = await _ingestSaved(notification, shouldLog);
+      // The app decided to keep it and has stored it: only now does it leave the
+      // shade. One a rule ignored stays there, and is in the blocked log.
+      if (kept &&
+          !_disposed &&
+          notification.key != null &&
+          _notificationService.removeSystemTrayNotification) {
+        await _notificationService.removeSavedFromSystemTray(notification.key);
+      }
     }
     if (_disposed) return;
     if (shouldLog) {

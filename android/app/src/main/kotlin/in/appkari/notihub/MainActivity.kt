@@ -51,6 +51,15 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("INVALID_KEY", "Key is null", null)
                     }
                 }
+                "removeSavedNotification" -> {
+                    // The app stored this notification: take it out of the tray.
+                    val key = call.argument<String>("key")
+                    if (key != null) {
+                        result.success(NotiHubNotificationService.removeSavedFromTray(key))
+                    } else {
+                        result.error("INVALID_KEY", "Key is null", null)
+                    }
+                }
                 "setSecureWindow" -> {
                     // FLAG_SECURE blanks the recents thumbnail and blocks screenshots.
                     val secure = call.argument<Boolean>("secure") ?: false
