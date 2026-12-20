@@ -721,8 +721,10 @@ class NotificationProvider with ChangeNotifier {
 
   // Exclude an app from notification capture.
   // Returns the list of removed notifications so the caller can offer undo.
+  // Queued with the other changes: a post for this app that arrives meanwhile
+  // is handled before or after it, never between its awaits.
   Future<List<AppNotification>> excludeApp(String packageName) =>
-      _mutations.excludeApp(packageName);
+      _serial(() => _mutations.excludeApp(packageName));
 
   // Include a previously excluded app
   Future<void> includeApp(String packageName) =>
@@ -751,8 +753,9 @@ class NotificationProvider with ChangeNotifier {
   ) => _loader.getPaginatedNotifications(page, pageSize);
 
   // Clear notifications for a specific app, returns the cleared list for undo
+  // Queued with the other changes, like [clearChannelNotifications].
   Future<List<AppNotification>> clearAppNotifications(String packageName) =>
-      _mutations.clearApp(packageName);
+      _serial(() => _mutations.clearApp(packageName));
 
   /// Queued with the other changes, so a post that arrives meanwhile is
   /// handled before or after it, never in between.
