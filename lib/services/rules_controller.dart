@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import '../models/blocked_entry.dart' show BlockedEntry, BlockedReason;
 import '../models/notification_model.dart' show AppNotification;
 import '../models/rule_model.dart' show Rule;
+import 'backup_importer.dart' show RuleMergeCounts;
+import 'backup_service.dart' show BackupContents, BackupService;
 import 'blocked_log_store.dart' show BlockedLogStore;
 import 'ingest_pipeline.dart' show IngestPipeline;
 import 'rule_engine.dart' show StoredRule, firstIgnoringRule;
@@ -117,6 +119,42 @@ class RulesController {
       for (final r in _rules) r.id == id ? r.copyWith(enabled: enabled) : r,
     ]),
   );
+
+  /// The rules part of a backup import (see `BackupImporter.run`): adds the
+  /// file's rules in one queued step, newest first, skipping identical rules
+  /// and stopping at the rule limit. Ids from the file are never reused.
+  Future<RuleMergeCounts> mergeBackup(BackupContents contents) async {
+    var rulesAdded = 0;
+    var rulesPresent = 0;
+    var rulesSkipped = contents.skippedRules;
+    if (contents.rules.isNotEmpty) {
+      await enqueue(() async {
+        final known = {for (final r in _rules) BackupService.ruleKey(r)};
+        final ids = {for (final r in _rules) r.id};
+        final newRules = <StoredRule>[];
+        var next = DateTime.now().microsecondsSinceEpoch;
+        for (final r in contents.rules) {
+          if (!known.add(BackupService.ruleKey(r))) {
+            rulesPresent++;
+          } else if (_rules.length + newRules.length >= RuleStore.maxRules) {
+            rulesSkipped++;
+          } else {
+            // Ids from another phone may clash with ours: always mint a new one.
+            while (!ids.add('${++next}')) {}
+            newRules.add(
+              StoredRule(id: '$next', rule: r.rule, enabled: r.enabled),
+            );
+          }
+        }
+        if (newRules.isNotEmpty) {
+          final updated = [...newRules.reversed, ..._rules];
+          await commit(updated);
+          rulesAdded = newRules.length;
+        }
+      });
+    }
+    return (added: rulesAdded, present: rulesPresent, skipped: rulesSkipped);
+  }
 
   /// Notes a rule-ignored notification in the blocked log. It does not wait for
   /// the write and never throws: the log is best effort and must not slow or

@@ -1,33 +1,26 @@
 import 'dart:async' show Completer, StreamSubscription, Timer, unawaited;
-import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter/foundation.dart'
     show ChangeNotifier, debugPrint, visibleForTesting;
-import 'package:flutter/widgets.dart' show AppLifecycleListener;
 
 import '../models/notification_model.dart'
     show AppNotification, NotificationChannelInfo;
 import '../services/notification_service.dart' show NotificationService;
 import '../services/backup_service.dart'
-    show BackupContents, BackupImportResult, BackupService;
-import '../services/backup_importer.dart' show BackupImporter, RuleMergeCounts;
+    show BackupContents, BackupImportResult;
+import '../services/backup_importer.dart' show BackupImporter;
 import '../services/export_service.dart' show ExportService;
 import '../services/icon_cache_service.dart' show IconCacheService;
-import '../database/app_database.dart'
-    show
-        Notification,
-        NotificationHistoryData,
-        NotificationsCompanion,
-        NotificationHistoryCompanion;
 import '../services/notification_store.dart'
     show DriftNotificationStore, MessageStore, NotificationStore;
 import '../models/blocked_entry.dart' show BlockedEntry;
 import '../models/message_key.dart' show MessageKey;
 import '../models/rule_model.dart' show Rule;
 import '../services/blocked_log_store.dart' show BlockedLogStore;
-import '../services/rule_engine.dart' show StoredRule, evaluateRules;
+import '../services/rule_engine.dart' show StoredRule;
 import '../services/deadline_ledger.dart' show DeadlineLedger;
-import '../services/ingest_pipeline.dart' show IngestAction, IngestPipeline;
+import '../services/quiet_hours_controller.dart' show QuietHoursController;
+import '../services/suggestions_controller.dart' show SuggestionsController;
 import '../services/rule_store.dart' show RuleStore;
 import '../services/rules_controller.dart'
     show RulesController, StopBlockingResult;
@@ -56,17 +49,21 @@ import '../services/inbox_loader.dart' show InboxLoader;
 import '../services/capture_control.dart' show CaptureControl;
 import '../services/native_queue_drain.dart' show NativeQueueDrain;
 import '../services/startup_controller.dart' show StartupController;
+import '../services/inbox_ingest.dart' show InboxIngest, RestoreResult;
+import '../services/persisted_flag.dart' show PersistedFlag;
+import '../services/app_lifecycle_watcher.dart' show AppLifecycleWatcher;
+import '../services/exclusion_control.dart' show ExclusionControl;
+import '../services/app_actions.dart' show AppActions;
+import '../services/row_identity.dart' show RowIdentity;
+import '../services/work_queue.dart' show WorkQueue;
 
-import '../services/rule_suggestions.dart'
-    show RuleSuggestion, SuggestionEngine;
+import '../services/rule_suggestions.dart' show RuleSuggestion;
 import '../services/suggestion_store.dart' show SuggestionStore;
 import 'package:shared_preferences/shared_preferences.dart'
     show SharedPreferences;
 
+export '../services/inbox_ingest.dart' show RestoreResult;
 export '../services/rules_controller.dart' show StopBlockingResult;
-
-/// What [NotificationProvider.restoreBlocked] did.
-enum RestoreResult { restored, newerExists }
 
 class NotificationProvider with ChangeNotifier {
   NotificationProvider({
@@ -123,11 +120,16 @@ class NotificationProvider with ChangeNotifier {
   /// Time source for quiet hours. Replaced in tests.
   final DateTime Function() _clock;
 
-  QuietHoursConfig _quiet = QuietHoursConfig.disabled;
-  bool _quietUnreadable = false;
-  Set<String> _lowPriorityApps = {};
+  /// Quiet hours, low priority apps and the digest.
+  late final QuietHoursController _quietHours = QuietHoursController(
+    ledger: _ledger,
+    rules: () => _rules,
+    onChanged: notifyListeners,
+    onReleased: _updatePersistentSummaryNotification,
+  );
 
-  static const _lowPriorityKey = 'quiet_hours_low_priority_apps';
+  QuietHoursConfig get _quiet => _quietHours.config;
+  Set<String> get _lowPriorityApps => _quietHours.lowPriorityApps;
 
   /// Snooze and quiet-hours hold deadlines: the maps, their timers and how
   /// they are saved. Holds are notifications held by quiet hours; held items
@@ -138,7 +140,7 @@ class NotificationProvider with ChangeNotifier {
     clock: _clock,
     wallClock: DateTime.now,
     notifications: () => _notifications,
-    keyOf: _snoozeKey,
+    keyOf: _rows.snoozeKey,
     quietHasWindow: () => _quiet.hasWindow,
     isDisposed: () => _disposed,
     track: _tracked,
@@ -150,12 +152,16 @@ class NotificationProvider with ChangeNotifier {
 
   /// How close in time two posts must be to count as the same message.
   static const repeatWindow = Duration(seconds: 60);
-  static const _collapseRepeatsKey = 'collapseRepeats';
-  bool _collapseRepeats = true;
+  late final PersistedFlag _collapse = PersistedFlag(
+    key: 'collapseRepeats',
+    label: 'collapseRepeats',
+    initial: true,
+    onChanged: notifyListeners,
+  );
 
   /// Whether the same message posted again under a new id, within
   /// [repeatWindow], is folded into the row already shown. On by default.
-  bool get collapseRepeats => _collapseRepeats;
+  bool get collapseRepeats => _collapse.value;
 
   /// Home widget and summary notification.
   late final SummarySync _summarySync;
@@ -164,20 +170,24 @@ class NotificationProvider with ChangeNotifier {
   /// count. Off by default because the widget shows on the lock screen.
   bool get widgetShowItems => _summarySync.widgetShowItems;
 
-  Future<void> setWidgetShowItems(bool value) async {
-    _summarySync.widgetShowItems = value;
-    notifyListeners();
-    _updateHomeWidget();
-    // Turning it off must not wait for the debounce: item text must leave the
-    // widget's storage right away, even if the app is killed a moment later.
-    if (!value) await _summarySync.flushWidget();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(HomeWidgetSync.showItemsKey, value);
-    } catch (e) {
-      debugPrint('NotificationProvider: could not save widgetShowItems: $e');
-    }
-  }
+  late final PersistedFlag _widgetItems = PersistedFlag(
+    key: HomeWidgetSync.showItemsKey,
+    label: 'widgetShowItems',
+    initial: false,
+    onChanged: notifyListeners,
+    onStore: (value) => _summarySync.widgetShowItems = value,
+  );
+
+  Future<void> setWidgetShowItems(bool value) => _widgetItems.set(
+    value,
+    afterNotify: () {
+      _updateHomeWidget();
+      // Turning it off must not wait for the debounce: item text must
+      // leave the widget's storage right away, even if the app is killed
+      // a moment later.
+      return value ? null : _summarySync.flushWidget();
+    },
+  );
 
   void _updateHomeWidget() => _summarySync.updateHomeWidget();
 
@@ -211,11 +221,11 @@ class NotificationProvider with ChangeNotifier {
     active: () => _notifications,
     history: () => _notificationHistory,
     visible: () => _visible,
-    keyOf: _snoozeKey,
-    sameRow: _sameRow,
-    toHistoryRow: _toDbHistory,
-    toActiveRow: _toDbNotification,
-    newRowId: _newRowId,
+    keyOf: _rows.snoozeKey,
+    sameRow: _rows.sameRow,
+    toHistoryRow: toDbHistory,
+    toActiveRow: toDbNotification,
+    newRowId: _rows.newRowId,
     removeFromSystemTray: _notificationService.removeNotificationFromSystemTray,
     clearSystemTray: _notificationService.clearAllNotifications,
     excludeAppInService: _notificationService.excludeApp,
@@ -234,18 +244,16 @@ class NotificationProvider with ChangeNotifier {
   late final InboxLoader _loader = InboxLoader(
     store: _store,
     retention: _retention,
-    fromRow: _fromDbNotification,
-    fromHistoryRow: _fromDbNotificationHistory,
-    keyOf: _snoozeKey,
+    fromRow: fromDbNotification,
+    fromHistoryRow: fromDbNotificationHistory,
+    keyOf: _rows.snoozeKey,
     isAllowed: _isNotificationAllowed,
     excludedApps: () => _notificationService.getExcludedApps(),
     excludedChannels: () => _notificationService.getExcludedChannelKeys(),
     active: () => _notifications,
     replaceActive: (active) => _notifications = active,
     replaceHistory: (history) => _notificationHistory = history,
-    noteRowId: (rowId) {
-      if (rowId > _lastRowId) _lastRowId = rowId;
-    },
+    noteRowId: _rows.noteRowId,
     adoptStored: (rows) {
       _ledger.adopt(rows);
       unawaited(_ledger.removeLegacyKeys());
@@ -255,6 +263,45 @@ class NotificationProvider with ChangeNotifier {
     onActiveLoaded: _updatePersistentSummaryNotification,
     onChanged: notifyListeners,
   );
+
+  /// The live capture path: one event from the listener, the rules, folding,
+  /// snooze, hold and the writes. Runs inside the serial queue.
+  late final InboxIngest _ingest = InboxIngest(
+    store: _store,
+    ledger: _ledger,
+    foldedTrayKeys: _foldedTrayKeys,
+    liveIcons: _liveIcons,
+    repeatWindow: repeatWindow,
+    active: () => _notifications,
+    rules: () => _rules,
+    collapseRepeats: () => _collapse.value,
+    quiet: () => _quiet,
+    lowPriorityApps: () => _lowPriorityApps,
+    keyOf: _rows.snoozeKey,
+    sameRow: _rows.sameRow,
+    toActiveRow: toDbNotification,
+    newRowId: _rows.newRowId,
+    awaitStartup:
+        () => _startupGate.future.timeout(startupGateTimeout, onTimeout: () {}),
+    cacheIcon:
+        (packageName, iconData) =>
+            _iconCacheService.cacheIcon(packageName, iconData),
+    removeIfSourceAppRemoves:
+        () => _notificationService.removeIfSourceAppRemoves,
+    removeSystemTrayNotification:
+        () => _notificationService.removeSystemTrayNotification,
+    removeSavedFromSystemTray:
+        (key) => _notificationService.removeSavedFromSystemTray(key),
+    logBlocked: (n) => _rulesController.logBlockedByRule(n),
+    deleteRow: _deleteRow,
+    addToHistory: (n) => addToHistory(n),
+    removeBlocked: (test) => _blockedLog.removeWhere(test),
+    updateSummary: _updatePersistentSummaryNotification,
+    scheduleNotify: _scheduleNotifyListeners,
+    onChanged: notifyListeners,
+    isDisposed: () => _disposed,
+    clock: _clock,
+  );
   bool _disposed = false;
   StreamSubscription<AppNotification>? _subscription;
   StreamSubscription<Map<String, String>>? _signalSubscription;
@@ -262,7 +309,7 @@ class NotificationProvider with ChangeNotifier {
   // Events from the listener run one after another, in arrival order, so a
   // removal can never overtake the post it belongs to. They wait for the first
   // load so the load does not overwrite them.
-  Future<void> _eventQueue = Future<void>.value();
+  final WorkQueue _queue = WorkQueue();
   final Completer<void> _startupGate = Completer<void>();
 
   /// Wait before the single automatic retry of a failed database read.
@@ -281,7 +328,15 @@ class NotificationProvider with ChangeNotifier {
   bool _hasPendingUiUpdate = false;
   static const _notifyDebounceDuration = Duration(milliseconds: 100);
 
-  AppLifecycleListener? _lifecycleListener;
+  /// Expires holds and rechecks the permission when the app comes back.
+  late final AppLifecycleWatcher _lifecycle = AppLifecycleWatcher(
+    isDisposed: () => _disposed,
+    onResumed: () {
+      // A timer may not have run while the app was in the background.
+      _ledger.expireHeld();
+      unawaited(_tracked(_capture.recheckPermissionOnResume));
+    },
+  );
 
   // Getters
   List<AppNotification> get notifications => _visible;
@@ -291,10 +346,6 @@ class NotificationProvider with ChangeNotifier {
   bool get isListening => _notificationService.isListening;
   bool get isInitialized => _startup.isInitialized;
   NotificationService get notificationService => _notificationService;
-
-  // Rate limiting for debug logs
-  DateTime? _lastLogTime;
-  String? _lastLoggedNotificationId;
 
   bool get isLoadingMore => _loader.isLoadingMore;
   bool get hasMoreData => _loader.hasMoreData;
@@ -314,7 +365,7 @@ class NotificationProvider with ChangeNotifier {
 
   /// Forgets the snoozes of [items], saving once.
   void _dropSnoozes(Iterable<AppNotification> items) =>
-      _ledger.dropKeys(items.map(_snoozeKey));
+      _ledger.dropKeys(items.map(_rows.snoozeKey));
 
   /// The keys of the held rows, for tests.
   @visibleForTesting
@@ -327,147 +378,67 @@ class NotificationProvider with ChangeNotifier {
   };
 
   /// Forgets the snooze of [n]. Returns true when there was one.
-  bool _removeSnooze(AppNotification n) => _ledger.removeSnooze(_snoozeKey(n));
+  bool _removeSnooze(AppNotification n) =>
+      _ledger.removeSnooze(_rows.snoozeKey(n));
 
-  /// Names one active row in the snooze, hold and tray-key maps. The row id
-  /// is part of it: two rows can share a package and id (see [_liveIndex]), and
-  /// a snooze on one must not hide the other.
-  String _snoozeKey(AppNotification n) =>
-      n.rowId == null
-          ? '${n.packageName}|${n.id}'
-          : '${n.packageName}|${n.id}#${n.rowId}';
-
-  /// The last row id handed out. Ids come from the clock in microseconds, kept
-  /// strictly increasing, and are raised above every stored id when the list
-  /// loads, so a row never gets the id of another one, living or dismissed.
-  int _lastRowId = 0;
-
-  int _newRowId() {
-    final now = DateTime.now().microsecondsSinceEpoch;
-    return _lastRowId = now > _lastRowId ? now : _lastRowId + 1;
-  }
-
-  /// The same row: by row id when both have one, else by package and id.
-  bool _sameRow(AppNotification a, AppNotification b) =>
-      a.rowId != null && b.rowId != null
-          ? a.rowId == b.rowId
-          : a.packageName == b.packageName && a.id == b.id;
+  final RowIdentity<AppNotification> _rows = RowIdentity(
+    packageOf: (n) => n.packageName,
+    idOf: (n) => n.id,
+    rowIdOf: (n) => n.rowId,
+  );
 
   /// Deletes the stored row of [n]; other rows of its package and id stay.
   Future<void> _deleteRow(AppNotification n) => _mutations.deleteRow(n);
-
-  /// Which active row a post or a removal from the source app is about, or -1.
-  ///
-  /// The Android notification is told apart by package, id (the tag is part of
-  /// the id) and tray key, and only a notification that is in the tray can be
-  /// updated or removed by its app. Rows here are of two kinds:
-  ///  - a posted row has the tray key of its post;
-  ///  - a restored row (undo) has no key: it came back from history, it is not
-  ///    in the tray, and its app can no longer update it.
-  /// So [n] belongs to the row with the same package and id and the same key.
-  /// Several rows may share package and id (an undo brings one back next to a
-  /// newer message); the newest of those with this key is taken. A post without
-  /// a key (only a test or an old caller sends one) falls back to the newest
-  /// row with this package and id. Anything else is another message and gets a
-  /// row of its own.
-  int _liveIndex(AppNotification n) =>
-      IngestPipeline.liveIndex(_notifications, n);
 
   /// The saved notifications, without the ones a snooze rule is hiding and
   /// the ones quiet hours are holding for the digest.
   List<AppNotification> get _visible => _ledger.visible();
 
   /// Quiet hours settings. Off until the user turns them on.
-  QuietHoursConfig get quietHours => _quiet;
+  QuietHoursConfig get quietHours => _quietHours.config;
 
   /// True when the saved quiet hours settings could not be read or were out
   /// of range. Quiet hours then stay off and nothing is held.
-  bool get quietHoursUnreadable => _quietUnreadable;
+  bool get quietHoursUnreadable => _quietHours.unreadable;
 
   /// Apps the user marked low priority. Only these are held.
-  Set<String> get lowPriorityApps => Set.unmodifiable(_lowPriorityApps);
+  Set<String> get lowPriorityApps =>
+      Set.unmodifiable(_quietHours.lowPriorityApps);
 
   bool isLowPriority(String packageName) =>
-      _lowPriorityApps.contains(packageName);
+      _quietHours.isLowPriority(packageName);
 
   /// Notifications held right now (newest first). They are still saved,
   /// searchable and exported; the digest card shows them.
-  List<AppNotification> get heldNotifications => _ledger.heldNotifications();
+  List<AppNotification> get heldNotifications => _quietHours.heldNotifications;
 
   /// One summary of everything held now.
-  DigestSummary get digestSummary => _ledger.digestSummary;
+  DigestSummary get digestSummary => _quietHours.digestSummary;
 
   /// When the earliest running hold ends, or null when nothing is held.
-  DateTime? get digestReleaseAt => _ledger.digestReleaseAt;
+  DateTime? get digestReleaseAt => _quietHours.digestReleaseAt;
 
   /// Reads quiet hours settings. Any problem leaves quiet hours off.
   Future<void> _loadQuietHours(SharedPreferences prefs) async {
-    final read = QuietHoursConfig.read(prefs);
-    _quiet = read.config;
-    _quietUnreadable = read.unreadable;
-    try {
-      _lowPriorityApps = (prefs.getStringList(_lowPriorityKey) ?? []).toSet();
-      _ledger.readLegacyHeld(prefs);
-    } catch (e) {
-      // Holding nothing is the safe answer when the lists cannot be read.
-      debugPrint('NotificationProvider: could not read quiet hours: $e');
-      _lowPriorityApps = {};
-      _ledger.clearHeld();
-      _quiet = QuietHoursConfig.disabled;
-      _quietUnreadable = true;
-    }
-    // Holds only mean something while a window can exist. With unreadable,
-    // invalid or switched-off settings nothing may stay hidden.
-    _ledger.settleHolds();
+    _quietHours.load(prefs);
   }
 
   /// Moves everything held into the main list now. Nothing is deleted.
-  Future<void> releaseHeld({bool Function(String key)? only}) async {
-    if (!_ledger.removeHeldWhere((k) => only == null || only(k))) return;
-    await _ledger.saveHeld();
-    _ledger.expireHeld(notify: false);
-    _updatePersistentSummaryNotification();
-    notifyListeners();
-  }
+  Future<void> releaseHeld({bool Function(String key)? only}) =>
+      _quietHours.releaseHeld(only: only);
 
   /// Saves new quiet hours settings. Held items are released first, so a
   /// change (including turning the feature off) never leaves anything hidden.
-  Future<void> setQuietHours(QuietHoursConfig config) async {
-    if (!config.isValid) return;
-    _quiet = config;
-    _quietUnreadable = false;
-    final release = releaseHeld();
-    notifyListeners();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await config.write(prefs);
-    } catch (e) {
-      debugPrint('NotificationProvider: could not save quiet hours: $e');
-    }
-    await release;
-  }
+  Future<void> setQuietHours(QuietHoursConfig config) =>
+      _quietHours.setQuietHours(config);
 
   /// Marks or unmarks an app as low priority. Unmarking releases what is held
   /// from that app.
-  Future<void> setLowPriority(String packageName, bool value) async {
-    final next = {..._lowPriorityApps};
-    if (value ? !next.add(packageName) : !next.remove(packageName)) return;
-    _lowPriorityApps = next;
-    notifyListeners();
-    if (!value) {
-      await releaseHeld(only: (k) => k.startsWith('$packageName|'));
-    }
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(_lowPriorityKey, next.toList()..sort());
-    } catch (e) {
-      debugPrint('NotificationProvider: could not save low priority: $e');
-    }
-  }
+  Future<void> setLowPriority(String packageName, bool value) =>
+      _quietHours.setLowPriority(packageName, value);
 
   /// True when an enabled "important" rule matches [n].
-  bool isImportant(AppNotification n) =>
-      evaluateRules(_rules, n, DateTime.now()).important;
+  bool isImportant(AppNotification n) => _quietHours.isImportant(n);
 
   /// Names of the apps seen so far, sent to the AI to help it match app names.
   List<String> get knownAppNames {
@@ -493,13 +464,6 @@ class NotificationProvider with ChangeNotifier {
     _ledger.expireSnoozed();
   }
 
-  /// Rule changes run one at a time (see [RulesController.enqueue]).
-  Future<T> _ruleQueue<T>(Future<T> Function() task) =>
-      _rulesController.enqueue(task);
-
-  Future<void> _commitRules(List<StoredRule> next) =>
-      _rulesController.commit(next);
-
   /// Adds a rule. Returns false when the limit is reached (extra rules would be
   /// dropped from disk on the next start).
   Future<bool> addRule(Rule rule) => _rulesController.add(rule);
@@ -511,32 +475,19 @@ class NotificationProvider with ChangeNotifier {
 
   /// Rules worth offering, worked out on this phone from the archived history.
   /// Read-only: it changes nothing, and any failure gives an empty list.
-  Future<List<RuleSuggestion>> loadSuggestions({DateTime? now}) async {
-    try {
-      final at = now ?? DateTime.now();
-      final excluded = await _notificationService.getExcludedApps();
-      final dismissed = await _suggestionStore.activeDismissed(at);
-      return SuggestionEngine.suggest(
-        history: List.of(_notificationHistory),
-        rules: _rules,
-        now: at,
-        dismissedIds: dismissed,
-        excludedPackages: excluded,
-      );
-    } catch (e) {
-      debugPrint('NotificationProvider: could not load suggestions: $e');
-      return const [];
-    }
-  }
+  Future<List<RuleSuggestion>> loadSuggestions({DateTime? now}) =>
+      _suggestions.load(now: now);
 
   /// "Not now": hides the suggestion for 30 days. A failed write is ignored.
-  Future<void> dismissSuggestion(String id, {DateTime? now}) async {
-    try {
-      await _suggestionStore.dismiss(id, now ?? DateTime.now());
-    } catch (e) {
-      debugPrint('NotificationProvider: could not save dismissal: $e');
-    }
-  }
+  Future<void> dismissSuggestion(String id, {DateTime? now}) =>
+      _suggestions.dismiss(id, now: now);
+
+  late final SuggestionsController _suggestions = SuggestionsController(
+    store: _suggestionStore,
+    excludedApps: () => _notificationService.getExcludedApps(),
+    history: () => _notificationHistory,
+    rules: () => _rules,
+  );
 
   Future<void> removeRule(String id) => _rulesController.remove(id);
 
@@ -569,6 +520,24 @@ class NotificationProvider with ChangeNotifier {
     return _initialize();
   }
 
+  /// Excluded apps and channels.
+  late final ExclusionControl _exclusions = ExclusionControl(
+    service: _notificationService,
+    clearChannel:
+        ({required packageName, required channelId}) =>
+            clearChannelNotifications(
+              packageName: packageName,
+              channelId: channelId,
+            ),
+    onChanged: notifyListeners,
+  );
+
+  /// Opening other apps and screens, and the test notification.
+  late final AppActions _actions = AppActions(
+    service: _notificationService,
+    unpauseCapture: () => _capture.setUserPaused(false),
+  );
+
   /// Whether capture runs: the pause switch, the permission, start and stop.
   late final CaptureControl _capture = CaptureControl(
     service: _notificationService,
@@ -592,15 +561,14 @@ class NotificationProvider with ChangeNotifier {
     subscribe: _startListeningToNotifications,
     readSettings: (prefs) {
       _retention.readHistoryDays(prefs);
-      _collapseRepeats = prefs.getBool(_collapseRepeatsKey) ?? true;
-      _summarySync.widgetShowItems =
-          prefs.getBool(HomeWidgetSync.showItemsKey) ?? false;
+      _collapse.read(prefs);
+      _widgetItems.read(prefs);
     },
     loadQuietHours: (prefs) => _loadQuietHours(prefs),
     loadRules: () => _loadRules(),
     loadNotifications: () => _loadNotifications(merge: true),
     loadHistory: () => loadHistory(),
-    setupLifecycle: _setupLifecycleListener,
+    setupLifecycle: () => _lifecycle.start(),
     openGate: () {
       if (!_startupGate.isCompleted) _startupGate.complete();
     },
@@ -665,207 +633,12 @@ class NotificationProvider with ChangeNotifier {
   }
 
   /// Turns repeat suppression on or off and remembers the choice.
-  Future<void> setCollapseRepeats(bool value) async {
-    _collapseRepeats = value;
-    notifyListeners();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_collapseRepeatsKey, value);
-    } catch (e) {
-      debugPrint('NotificationProvider: could not save collapseRepeats: $e');
-    }
-  }
+  Future<void> setCollapseRepeats(bool value) => _collapse.set(value);
 
-  /// A tray key that is posted again is live again, so it must no longer be
-  /// cancelled together with the row it was once folded into: apps reuse ids
-  /// for unrelated messages.
-  void _forgetFoldedTrayKey(String? key) {
-    if (key == null || _foldedTrayKeys.isEmpty) return;
-    _foldedTrayKeys.removeWhere((_, keys) {
-      keys.remove(key);
-      return keys.isEmpty;
-    });
-  }
-
-  /// Saves one new or updated notification, after the rules had their say.
-  /// Returns whether the app now holds it (a row stored, updated or folded);
-  /// false when a rule ignored it, so the caller leaves it in the tray.
-  Future<bool> _ingestSaved(
-    AppNotification notification,
-    bool shouldLog, {
-    bool applyRules = true,
-  }) async {
-    _forgetFoldedTrayKey(notification.key);
-    // The pure decision (see [IngestPipeline.decide]); everything below only
-    // carries it out. Nothing changes the rows between the two.
-    final decision = IngestPipeline.decide(
-      post: notification,
-      rows: _notifications,
-      rules: _rules,
-      applyRules: applyRules,
-      collapseRepeats: _collapseRepeats,
-      repeatWindow: repeatWindow,
-      quiet: _quiet,
-      lowPriorityApps: _lowPriorityApps,
-      now: _clock(),
-      wallNowMs: DateTime.now().millisecondsSinceEpoch,
-    );
-    final isUpdate = decision.action == IngestAction.update;
-    if (decision.action == IngestAction.ignore) {
-      // A rule says not to keep this one. Note it in the blocked log.
-      _logBlockedByRule(notification);
-      if (shouldLog) {
-        debugPrint(
-          'NotificationProvider: Notification \\${notification.id} ignored by a rule.',
-        );
-      }
-      if (decision.index != -1) {
-        // The stored version must not stay once the new text is ignored.
-        final gone = _notifications[decision.index];
-        _notifications.removeWhere((n) => _sameRow(n, gone));
-        _removeSnooze(gone);
-        _ledger.removeHold(_snoozeKey(gone));
-        await _deleteRow(gone);
-      }
-      return false;
-    }
-
-    AppNotification? folded;
-    int? carriedSnooze;
-    if (decision.action == IngestAction.lateRepeat) {
-      // A late, older copy: nothing to show, but its tray entry must still
-      // go when the row is dismissed.
-      final existing = _notifications[decision.index];
-      final k = notification.key;
-      if (k != null) {
-        (_foldedTrayKeys[_snoozeKey(existing)] ??= <String>{}).add(k);
-      }
-      return true;
-    }
-    if (decision.action == IngestAction.staleReplay) {
-      // A replayed post older than the stored one must not overwrite it.
-      return true;
-    }
-    final repeatIdx =
-        decision.action == IngestAction.fold ? decision.index : -1;
-    if (repeatIdx != -1) {
-      folded = _notifications[repeatIdx];
-      carriedSnooze = _ledger.snoozeDeadline(_snoozeKey(folded));
-    }
-
-    // The row this post is stored in. A folded post takes over the row of the
-    // earlier one (same row id, new text and id), so its snooze, hold and tray
-    // keys stay with it; a new message gets a row id of its own.
-    late final AppNotification stored;
-    if (folded != null) {
-      final oldKey = _snoozeKey(folded);
-      final keys = _foldedTrayKeys.remove(oldKey) ?? <String>{};
-      final oldTrayKey = folded.key;
-      if (oldTrayKey != null) keys.add(oldTrayKey);
-      stored = notification.copyWith(
-        iconData: notification.iconData ?? folded.iconData,
-        saved: folded.saved,
-        rowId: folded.rowId ?? _newRowId(),
-      );
-      // The key names the id too, so the row's entries move to the new key:
-      // the original snooze deadline is kept (not restarted), the hold is
-      // judged again below, and no entry stays behind under the old key.
-      final newKey = _snoozeKey(stored);
-      if (keys.isNotEmpty) _foldedTrayKeys[newKey] = keys;
-      if (newKey != oldKey) {
-        _ledger.moveKey(oldKey, newKey);
-      }
-      _notifications[repeatIdx] = stored;
-      if (shouldLog) {
-        debugPrint(
-          'NotificationProvider: Notification \${notification.id} repeats \${folded.id}, folded into it.',
-        );
-      }
-    } else if (isUpdate) {
-      final existing = _notifications[decision.index];
-      // Ongoing notification updated in place (e.g. download/install progress).
-      // A replayed post has no icon; keep the one already known.
-      // The incoming post never carries the user's bookmark, so keep it.
-      stored = notification.copyWith(
-        iconData: notification.iconData ?? existing.iconData,
-        saved: existing.saved,
-        rowId: existing.rowId ?? _newRowId(),
-      );
-      _notifications[decision.index] = stored;
-      if (shouldLog) {
-        debugPrint(
-          'NotificationProvider: Updated existing notification \\${notification.id} in place.',
-        );
-      }
-    } else {
-      // New notification - insert at top
-      stored = notification.copyWith(rowId: _newRowId());
-      _notifications.insert(0, stored);
-      if (shouldLog) {
-        debugPrint(
-          'NotificationProvider: Inserting new notification \\${notification.id} into database...',
-        );
-      }
-    }
-
-    if (decision.snoozeMinutes == null) {
-      // An older snooze on this row must not hide the new post.
-      _removeSnooze(stored);
-    } else {
-      final key = _snoozeKey(stored);
-      final running = _ledger.snoozeDeadline(key);
-      // A running snooze is not pushed back by each update of the same item.
-      if (decision.restartRunningSnooze ||
-          running == null ||
-          running <= decision.snoozeNowMs) {
-        _ledger.setSnooze(key, decision.snoozeUntilMs);
-      }
-    }
-    // Quiet hours: judged on every post, so an older hold for the same app and
-    // id never outlives the window it was made for.
-    final holdEnd = decision.holdEnd;
-    final holdKey = _snoozeKey(stored);
-    if (holdEnd == null) {
-      _ledger.removeHold(holdKey);
-    } else {
-      _ledger.setHold(holdKey, holdEnd.millisecondsSinceEpoch);
-    }
-    // One write: a new row, or the same row id rewritten (an update, or a fold
-    // that gives the row its new id). Nothing else needs deleting.
-    await _store.insertNotification(_toDbNotification(stored));
-    if (folded != null && carriedSnooze != null) _ledger.saveSnoozed();
-    if (shouldLog) {
-      debugPrint(
-        'NotificationProvider: Notification \\${notification.id} saved to database.',
-      );
-    }
-    return true;
-  }
-
-  void _logBlockedByRule(AppNotification notification) =>
-      _rulesController.logBlockedByRule(notification);
-
-  /// Puts a blocked notification back among the visible ones. It is saved like
-  /// any other notification; rules are not applied again, or the rule that hid
-  /// it would hide it again. A visible notification of the same app and id that
-  /// is newer than the entry is not overwritten: the result is
-  /// [RestoreResult.newerExists] and the log entry stays.
-  Future<RestoreResult> restoreBlocked(BlockedEntry entry) => _serial(() async {
-    final notification = entry.toNotification();
-    final hasNewer = _notifications.any(
-      (n) =>
-          n.id == notification.id &&
-          n.packageName == notification.packageName &&
-          n.timestamp.isAfter(notification.timestamp),
-    );
-    if (hasNewer) return RestoreResult.newerExists;
-    await _ingestSaved(notification, false, applyRules: false);
-    _notifications.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-    await _blockedLog.removeWhere((e) => e.identity == entry.identity);
-    _updatePersistentSummaryNotification();
-    notifyListeners();
-    return RestoreResult.restored;
-  });
+  /// Puts a blocked notification back among the visible ones; see
+  /// [InboxIngest.restoreBlocked].
+  Future<RestoreResult> restoreBlocked(BlockedEntry entry) =>
+      _serial(() => _ingest.restoreBlocked(entry));
 
   /// Turns off the rule that hid [entry], so the change can be undone from the
   /// Rules screen, then removes every log entry of that rule.
@@ -875,7 +648,7 @@ class NotificationProvider with ChangeNotifier {
   /// Runs the same path as a notification arriving from the listener.
   @visibleForTesting
   Future<void> debugIngest(AppNotification notification) =>
-      _serial(() => _ingestSaved(notification, false));
+      _serial(() => _ingest.ingestSaved(notification, false));
 
   // Start listening to notification stream. Does nothing when already
   // subscribed or disposed, so a retry can call it again.
@@ -893,7 +666,7 @@ class NotificationProvider with ChangeNotifier {
   }
 
   void _enqueueEvent(AppNotification notification) {
-    _serial(() => _handleEvent(notification)).catchError((
+    _serial(() => _ingest.handleEvent(notification)).catchError((
       Object e,
       StackTrace stack,
     ) {
@@ -901,140 +674,17 @@ class NotificationProvider with ChangeNotifier {
     });
   }
 
-  /// Writes started without anyone waiting for them (saved lists, the blocked
-  /// log). Tracked so a test can wait for them; see [debugFlushEvents].
-  final Set<Future<void>> _background = {};
-
-  Future<void> _tracked(Future<void> Function() task) {
-    late final Future<void> f;
-    f = task().whenComplete(() => _background.remove(f));
-    _background.add(f);
-    return f;
-  }
+  Future<void> _tracked(Future<void> Function() task) => _queue.tracked(task);
 
   /// Waits until every event already sent to the provider has been handled and
   /// every background write has finished. Events reach the queue one event-loop
   /// turn after `controller.add`, so let that turn pass first (for example with
   /// `pumpEventQueue`). Tests use this instead of sleeping.
   @visibleForTesting
-  Future<void> debugFlushEvents() async {
-    while (true) {
-      final queue = _eventQueue;
-      await queue;
-      if (_background.isNotEmpty) await Future.wait(_background.toList());
-      if (identical(queue, _eventQueue) && _background.isEmpty) return;
-    }
-  }
+  Future<void> debugFlushEvents() => _queue.flush();
 
-  /// Runs [task] after everything queued before it. The result or error goes to
-  /// the caller; the queue itself never breaks. Tasks must not wait on another
-  /// queued task.
-  Future<T> _serial<T>(Future<T> Function() task) {
-    final done = Completer<T>();
-    _eventQueue = _eventQueue.then((_) async {
-      try {
-        done.complete(await task());
-      } catch (e, stack) {
-        done.completeError(e, stack);
-      }
-    });
-    return done.future;
-  }
-
-  Future<void> _handleEvent(AppNotification notification) async {
-    // A hung start must not stall the queue for ever.
-    await _startupGate.future.timeout(startupGateTimeout, onTimeout: () {});
-    if (_disposed) return;
-    // Rate limiting for debug logs - only log once per second for the same notification
-    final now = DateTime.now();
-    final shouldLog =
-        _lastLogTime == null ||
-        _lastLoggedNotificationId != notification.id ||
-        now.difference(_lastLogTime!).inSeconds >= 1;
-
-    if (shouldLog && notification.title.isNotEmpty) {
-      debugPrint(
-        'Provider received notification: \\${notification.title} from \\${notification.packageName}',
-      );
-      _lastLogTime = now;
-      _lastLoggedNotificationId = notification.id;
-    }
-
-    if (notification.isRemoved) {
-      await _handleRemovalEvent(notification, shouldLog);
-    } else {
-      if (notification.iconData == null) {
-        final known = _liveIcons[notification.packageName];
-        if (known != null) {
-          notification = notification.copyWith(iconData: known);
-        }
-      }
-      if (notification.iconData != null) {
-        try {
-          await _iconCacheService.cacheIcon(
-            notification.packageName,
-            notification.iconData!,
-          );
-        } catch (e) {
-          debugPrint('NotificationProvider: Could not cache icon: $e');
-        }
-        if (_disposed) return;
-      }
-      final kept = await _ingestSaved(notification, shouldLog);
-      // The app decided to keep it and has stored it: only now does it leave the
-      // shade. One a rule ignored stays there, and is in the blocked log.
-      if (kept &&
-          !_disposed &&
-          notification.key != null &&
-          _notificationService.removeSystemTrayNotification) {
-        await _notificationService.removeSavedFromSystemTray(notification.key);
-      }
-    }
-    if (_disposed) return;
-    if (shouldLog) {
-      debugPrint(
-        'Provider notifications list now has \\${_notifications.length} items',
-      );
-    }
-    _updatePersistentSummaryNotification();
-    // Debounce UI rebuilds so rapid-fire updates (e.g. progress bars) are
-    // coalesced into a single frame instead of causing continuous redraws.
-    _scheduleNotifyListeners();
-  }
-
-  Future<void> _handleRemovalEvent(
-    AppNotification notification,
-    bool shouldLog,
-  ) async {
-    // Package, id and tray key name the row (see [_liveIndex]): sbn.id is not
-    // unique across apps, and a restored message of the same id is not the one
-    // the app just removed.
-    final idx = _liveIndex(notification);
-    if (idx == -1) return;
-    if (!_notificationService.removeIfSourceAppRemoves) {
-      if (shouldLog) {
-        debugPrint(
-          'NotificationProvider: Source app removed notification, but setting is off. Keeping in app.',
-        );
-      }
-      return;
-    }
-    final removedNotif = _notifications[idx].copyWith(isRemoved: true);
-    await addToHistory(removedNotif);
-    await _deleteRow(removedNotif);
-    // Other calls may have changed the list during the awaits above, so
-    // remove by identity, not by the index found earlier.
-    _notifications.removeWhere((n) => _sameRow(n, removedNotif));
-    _removeSnooze(removedNotif);
-    _ledger.removeHold(_snoozeKey(removedNotif));
-    _foldedTrayKeys.remove(_snoozeKey(removedNotif));
-    if (shouldLog) {
-      debugPrint(
-        'NotificationProvider: Notification \\${removedNotif.id} deleted from active database due to source app removal.',
-      );
-    }
-    notifyListeners();
-  }
+  /// Runs [task] after everything queued before it; see [WorkQueue.serial].
+  Future<T> _serial<T>(Future<T> Function() task) => _queue.serial(task);
 
   /// Whether Android currently lets this app read notifications.
   Future<bool> hasNotificationAccess() => _capture.hasNotificationAccess();
@@ -1052,10 +702,8 @@ class NotificationProvider with ChangeNotifier {
   // Stop notification listening
   Future<void> stopListening() => _capture.stopListening();
 
-  void setRemoveIfSourceAppRemoves(bool value) {
-    _notificationService.setRemoveIfSourceAppRemoves(value);
-    notifyListeners();
-  }
+  void setRemoveIfSourceAppRemoves(bool value) =>
+      _exclusions.setRemoveIfSourceAppRemoves(value);
 
   // Clear all visible notifications, returns the cleared list for undo.
   // Snoozed (hidden) ones and ones that arrive during the awaits are kept.
@@ -1065,14 +713,11 @@ class NotificationProvider with ChangeNotifier {
   Future<List<AppNotification>> _clearAllNow() => _mutations.clearAll();
 
   // Get list of excluded app package names
-  Future<Set<String>> getExcludedApps() async {
-    return await _notificationService.getExcludedApps();
-  }
+  Future<Set<String>> getExcludedApps() => _exclusions.excludedApps();
 
   // Check if an app is excluded
-  Future<bool> isAppExcluded(String packageName) async {
-    return await _notificationService.isAppExcluded(packageName);
-  }
+  Future<bool> isAppExcluded(String packageName) =>
+      _exclusions.isAppExcluded(packageName);
 
   // Exclude an app from notification capture.
   // Returns the list of removed notifications so the caller can offer undo.
@@ -1080,35 +725,24 @@ class NotificationProvider with ChangeNotifier {
       _mutations.excludeApp(packageName);
 
   // Include a previously excluded app
-  Future<void> includeApp(String packageName) async {
-    await _notificationService.includeApp(packageName);
-    notifyListeners();
-  }
+  Future<void> includeApp(String packageName) =>
+      _exclusions.includeApp(packageName);
 
-  Future<Set<String>> getExcludedChannelKeys() async {
-    return await _notificationService.getExcludedChannelKeys();
-  }
+  Future<Set<String>> getExcludedChannelKeys() =>
+      _exclusions.excludedChannelKeys();
 
-  Future<bool> isChannelExcluded(String packageName, String channelId) async {
-    return await _notificationService.isChannelExcluded(packageName, channelId);
-  }
+  Future<bool> isChannelExcluded(String packageName, String channelId) =>
+      _exclusions.isChannelExcluded(packageName, channelId);
 
   Future<void> setChannelEnabled({
     required String packageName,
     required String channelId,
     required bool enabled,
-  }) async {
-    if (enabled) {
-      await _notificationService.includeChannel(packageName, channelId);
-    } else {
-      await _notificationService.excludeChannel(packageName, channelId);
-      await clearChannelNotifications(
-        packageName: packageName,
-        channelId: channelId,
-      );
-    }
-    notifyListeners();
-  }
+  }) => _exclusions.setChannelEnabled(
+    packageName: packageName,
+    channelId: channelId,
+    enabled: enabled,
+  );
 
   // Add pagination support
   Future<List<AppNotification>> getPaginatedNotifications(
@@ -1188,27 +822,13 @@ class NotificationProvider with ChangeNotifier {
   Future<void> sendTestNotification({
     String title = 'Test Notification',
     String body = 'This is a test notification',
-  }) async {
-    debugPrint('NotificationProvider: Sending test notification...');
-    try {
-      await _capture.setUserPaused(false);
-      await _notificationService.startListening();
-      await _notificationService.sendTestNotification(title: title, body: body);
-      debugPrint('NotificationProvider: Test notification sent successfully.');
-    } catch (e) {
-      debugPrint('NotificationProvider: Error sending test notification: $e');
-      rethrow;
-    }
-  }
+  }) => _actions.sendTestNotification(title: title, body: body);
 
   // Launch the app that created the notification
-  Future<bool> launchApp(String packageName) async {
-    return await _notificationService.launchApp(packageName);
-  }
+  Future<bool> launchApp(String packageName) => _actions.launchApp(packageName);
 
-  Future<bool> openAppInfo(String packageName) async {
-    return await _notificationService.openAppInfo(packageName);
-  }
+  Future<bool> openAppInfo(String packageName) =>
+      _actions.openAppInfo(packageName);
 
   bool _isNotificationAllowed(
     AppNotification notification,
@@ -1222,24 +842,20 @@ class NotificationProvider with ChangeNotifier {
     excludedChannelKey: _notificationService.excludedChannelKey,
   );
 
-  Future<bool> openAppNotificationSettings(String packageName) async {
-    return await _notificationService.openAppNotificationSettings(packageName);
-  }
+  Future<bool> openAppNotificationSettings(String packageName) =>
+      _actions.openAppNotificationSettings(packageName);
 
   Future<bool> openChannelNotificationSettings({
     required String packageName,
     required String channelId,
-  }) async {
-    return await _notificationService.openChannelNotificationSettings(
-      packageName: packageName,
-      channelId: channelId,
-    );
-  }
+  }) => _actions.openChannelNotificationSettings(
+    packageName: packageName,
+    channelId: channelId,
+  );
 
   // Execute the original notification action
-  Future<bool> executeNotificationAction(String? key) async {
-    return await _notificationService.executeNotificationAction(key);
-  }
+  Future<bool> executeNotificationAction(String? key) =>
+      _actions.executeNotificationAction(key);
 
   // Add to notification history
   //
@@ -1297,7 +913,7 @@ class NotificationProvider with ChangeNotifier {
       _backupImporter.run(
         contents,
         mergeRetention: _retention.merge,
-        mergeRules: _mergeBackupRules,
+        mergeRules: _rulesController.mergeBackup,
         reload: () async {
           await loadNotifications();
           await loadHistory();
@@ -1306,45 +922,11 @@ class NotificationProvider with ChangeNotifier {
 
   late final BackupImporter _backupImporter = BackupImporter(
     store: _store,
-    fromActiveRow: _fromDbNotification,
-    fromHistoryRow: _fromDbNotificationHistory,
-    toHistoryRow: _toDbHistory,
+    fromActiveRow: fromDbNotification,
+    fromHistoryRow: fromDbNotificationHistory,
+    toHistoryRow: toDbHistory,
     setStoredSaved: _setStoredSaved,
   );
-
-  /// The rules part of a backup import (see [BackupImporter.run]).
-  Future<RuleMergeCounts> _mergeBackupRules(BackupContents contents) async {
-    var rulesAdded = 0;
-    var rulesPresent = 0;
-    var rulesSkipped = contents.skippedRules;
-    if (contents.rules.isNotEmpty) {
-      await _ruleQueue(() async {
-        final known = {for (final r in _rules) BackupService.ruleKey(r)};
-        final ids = {for (final r in _rules) r.id};
-        final newRules = <StoredRule>[];
-        var next = DateTime.now().microsecondsSinceEpoch;
-        for (final r in contents.rules) {
-          if (!known.add(BackupService.ruleKey(r))) {
-            rulesPresent++;
-          } else if (_rules.length + newRules.length >= RuleStore.maxRules) {
-            rulesSkipped++;
-          } else {
-            // Ids from another phone may clash with ours: always mint a new one.
-            while (!ids.add('${++next}')) {}
-            newRules.add(
-              StoredRule(id: '$next', rule: r.rule, enabled: r.enabled),
-            );
-          }
-        }
-        if (newRules.isNotEmpty) {
-          final updated = [...newRules.reversed, ..._rules];
-          await _commitRules(updated);
-          rulesAdded = newRules.length;
-        }
-      });
-    }
-    return (added: rulesAdded, present: rulesPresent, skipped: rulesSkipped);
-  }
 
   /// True when any message with this package and id is bookmarked. An app can
   /// reuse an id; to ask about one message use [isMessageSaved].
@@ -1388,43 +970,17 @@ class NotificationProvider with ChangeNotifier {
   Future<int> setSavedItems(List<AppNotification> items, bool saved) =>
       _serial(() => _saved.setMany(items, saved));
 
-  AppNotification _fromDbNotification(Notification n) => fromDbNotification(n);
-
-  AppNotification _fromDbNotificationHistory(NotificationHistoryData n) =>
-      fromDbNotificationHistory(n);
-
-  NotificationsCompanion _toDbNotification(AppNotification n) =>
-      toDbNotification(n);
-
-  NotificationHistoryCompanion _toDbHistory(AppNotification n) =>
-      toDbHistory(n);
-
   String displayChannelName(AppNotification notification) =>
       queries.displayChannelName(notification);
 
   void _updatePersistentSummaryNotification() =>
       _summarySync.updatePersistentSummary();
 
-  void _setupLifecycleListener() {
-    if (_disposed || _lifecycleListener != null) return;
-    _lifecycleListener = AppLifecycleListener(
-      onStateChange: _onAppLifecycleStateChange,
-    );
-  }
-
-  void _onAppLifecycleStateChange(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      // A timer may not have run while the app was in the background.
-      _ledger.expireHeld();
-      unawaited(_tracked(_capture.recheckPermissionOnResume));
-    }
-  }
-
   @override
   void dispose() {
     _disposed = true;
     if (!_startupGate.isCompleted) _startupGate.complete();
-    _lifecycleListener?.dispose();
+    _lifecycle.dispose();
     _notifyThrottle?.cancel();
     _ledger.dispose();
     _summarySync.dispose();
