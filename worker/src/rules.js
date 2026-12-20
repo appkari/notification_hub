@@ -74,10 +74,18 @@ export async function askOpenAI(env, text, apps, fetchFn = fetch) {
     }),
   });
   if (!res.ok) throw new Error(`openai_${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const data = await res.json();
-  // Cut off by the token cap: the JSON is incomplete, so it is not a rule.
-  if (data?.choices?.[0]?.finish_reason === "length") throw new Error("openai_truncated");
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string") throw new Error("openai_empty");
-  return toAppRule(JSON.parse(content));
+  // From here OpenAI has answered and billed the tokens, so a failure is marked
+  // `billed` and the caller keeps the use counted.
+  try {
+    const data = await res.json();
+    // Cut off by the token cap: the JSON is incomplete, so it is not a rule.
+    if (data?.choices?.[0]?.finish_reason === "length") throw new Error("openai_truncated");
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== "string") throw new Error("openai_empty");
+    return toAppRule(JSON.parse(content));
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    err.billed = true;
+    throw err;
+  }
 }

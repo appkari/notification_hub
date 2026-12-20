@@ -46,7 +46,7 @@ test("the OpenAI request has an output token cap, and a cut-off answer is an err
   let sent;
   const spy = async (url, init) => {
     sent = JSON.parse(init.body);
-    return new Response(JSON.stringify({ choices: [{ finish_reason: "length", message: { content: "{" } }] }));
+    return new Response(JSON.stringify({ choices: [{ finish_reason: "length", message: { content: JSON.stringify(rule) } }] }));
   };
   const r = await handle(post("1.1.1.1"), env, spy);
   assert.equal(sent.max_completion_tokens, MAX_OUTPUT_TOKENS);
@@ -116,4 +116,23 @@ test("helpers", () => {
   assert.equal(validToken("a b"), false);
   assert.equal(validToken("a".repeat(1000)), true);
   assert.equal(validToken("a".repeat(1001)), false);
+});
+
+test("an answer that was billed but cannot be used stays counted; a failure before an answer is given back", async () => {
+  const bad = {
+    truncated: async () => new Response(JSON.stringify({ choices: [{ finish_reason: "length", message: { content: JSON.stringify(rule) } }] })),
+    empty: async () => new Response(JSON.stringify({ choices: [{ message: {} }] })),
+    notJson: async () => new Response(JSON.stringify({ choices: [{ message: { content: "nope" } }] })),
+  };
+  for (const [name, fetchFn] of Object.entries(bad)) {
+    const e = { ...env, RATE: kv(), DAILY_LIMIT: "1", GLOBAL_DAILY_LIMIT: "100" };
+    assert.equal((await handle(post("1.1.1.1"), e, fetchFn)).status, 502, name);
+    assert.equal((await handle(post("1.1.1.1"), e, ai())).status, 429, `${name} stays counted`);
+  }
+  const e = { ...env, RATE: kv(), DAILY_LIMIT: "1", GLOBAL_DAILY_LIMIT: "100" };
+  assert.equal((await handle(post("1.1.1.1"), e, async () => new Response("no", { status: 500 }))).status, 502);
+  assert.equal((await handle(post("1.1.1.1"), e, ai())).status, 200);
+  const net = { ...env, RATE: kv(), DAILY_LIMIT: "1", GLOBAL_DAILY_LIMIT: "100" };
+  assert.equal((await handle(post("1.1.1.1"), net, async () => { throw new Error("network"); })).status, 502);
+  assert.equal((await handle(post("1.1.1.1"), net, ai())).status, 200);
 });

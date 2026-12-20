@@ -120,8 +120,24 @@ test("the per-address limit is checked before Play is asked", async () => {
   assert.equal(r.status, 429);
   assert.equal((await r.json()).error, "daily_limit");
   assert.equal(calls.play, 2);
-  // Another address is not affected; a cached answer needs no allowance.
+  // Another address is not affected.
   assert.equal((await handle(post("t4", "9.9.9.9"), e, fetchFn)).status, 402);
+});
+
+test("a cached answer needs no allowance: a subscriber is not locked out by others on the same address", async () => {
+  const e = await setup({ VERIFY_IP_LIMIT: "2" });
+  const good = fakes([{}]);
+  assert.equal((await handle(post("good"), e, good.fetchFn)).status, 200);
+  const bad = fakes([{ status: 404 }]);
+  assert.equal((await handle(post("x1"), e, bad.fetchFn)).status, 402);
+  assert.equal((await handle(post("x2"), e, bad.fetchFn)).status, 429);
+  // The address is now over its limit, but the cached good token still works there.
+  assert.equal((await handle(post("good"), e, good.fetchFn)).status, 200);
+  assert.equal(good.calls.play, 1);
+  // A made-up token that is already cached as invalid also gets its answer, not 429.
+  assert.equal((await handle(post("x1"), e, bad.fetchFn)).status, 402);
+  // A new token from that address is limited.
+  assert.equal((await handle(post("x3"), e, bad.fetchFn)).status, 429);
 });
 
 test("an IPv6 flood inside one /64 shares one allowance", async () => {
