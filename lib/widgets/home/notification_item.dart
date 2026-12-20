@@ -59,9 +59,7 @@ class _DismissibleNotificationItemState
 
     final selection = widget.selection;
     Widget build(bool selecting) => Dismissible(
-      key: ValueKey(
-        '${widget.notification.packageName}|${widget.notification.id}',
-      ),
+      key: ValueKey(widget.notification.rowKey),
       direction:
           selecting ? DismissDirection.none : DismissDirection.horizontal,
       background: _swipeBackground(context, Alignment.centerLeft),
@@ -108,6 +106,7 @@ class _DismissibleNotificationItemState
     await provider.removeNotification(
       widget.notification.id,
       packageName: widget.notification.packageName,
+      rowId: widget.notification.rowId,
     );
 
     if (mounted) {

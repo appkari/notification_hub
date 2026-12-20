@@ -4,9 +4,13 @@ import '../models/message_key.dart' show MessageKey;
 abstract class NotificationStore {
   Future<List<Notification>> getAllNotifications();
 
+  /// Adds an active row, or rewrites the stored one when [entry] has a row id
+  /// that exists already. Active rows are told apart by row id, never by
+  /// package and id: an app can reuse an id for another message.
   Future<void> insertNotification(NotificationsCompanion entry);
 
-  Future<void> deleteNotification(String packageName, String id);
+  /// Deletes one active row; other rows of the same package and id stay.
+  Future<void> deleteNotificationRow(int rowId);
 
   Future<void> clearNotifications();
 
@@ -34,8 +38,9 @@ abstract class NotificationStore {
   /// An app can reuse an id; see [MessageStore] to target one message.
   Future<void> setSaved(String packageName, String id, bool saved);
 
-  /// Moves [entries] back to the active table and removes the history rows
-  /// with the same package and id, in one transaction.
+  /// Moves [entries] back to the active table as new rows and removes the
+  /// history row of each message (see [MessageKey]), in one transaction. A
+  /// message that is active already is not added again.
   Future<void> restoreFromHistory(List<NotificationsCompanion> entries);
 }
 
@@ -94,8 +99,8 @@ class DriftNotificationStore
   );
 
   @override
-  Future<void> deleteNotification(String packageName, String id) =>
-      _database.deleteNotification(packageName, id);
+  Future<void> deleteNotificationRow(int rowId) =>
+      _database.deleteNotificationRow(rowId);
 
   @override
   Future<List<NotificationHistoryData>> getAllHistory() =>

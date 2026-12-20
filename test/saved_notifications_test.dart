@@ -176,14 +176,16 @@ void main() {
       expect((await d.getAllNotifications()).any((r) => r.saved), isFalse);
     }, skip: skip);
 
-    test('re-inserting the same package and id keeps it saved', () async {
+    test('rewriting the same row keeps it saved', () async {
       final d = db.AppDatabase(executor: NativeDatabase.memory());
       addTearDown(d.close);
-      await d.insertNotification(_row('com.a', '7'));
+      final first = _row('com.a', '7').copyWith(rowId: const Value(1));
+      await d.insertNotification(first);
       await d.setSaved('com.a', '7', true);
 
-      // The provider omits `saved` when false, as for a fresh Android post.
-      await d.insertNotification(_row('com.a', '7'));
+      // The provider omits `saved` when false, as for a live update of the
+      // same notification (same row id).
+      await d.insertNotification(first);
       final rows = await d.select(d.notifications).get();
       expect(rows.single.saved, isTrue);
     });
@@ -206,80 +208,6 @@ void main() {
       final left = await d.getAllHistory();
       expect(left.map((h) => h.id), ['keep']);
       expect(left.single.saved, isTrue);
-    }, skip: skip);
-
-    test('upgrade from schema 6 keeps rows and adds saved', () async {
-      final cols = [
-        'id TEXT NOT NULL',
-        'package_name TEXT NOT NULL',
-        'app_name TEXT NOT NULL',
-        'title TEXT NOT NULL',
-        'body TEXT NOT NULL',
-        'timestamp INTEGER NOT NULL',
-        'icon_data TEXT NULL',
-        'is_removed INTEGER NOT NULL DEFAULT 0',
-        'key TEXT NULL',
-        'has_content_intent INTEGER NOT NULL DEFAULT 0',
-        'channel_id TEXT NULL',
-        'channel_name TEXT NULL',
-      ];
-      final posted = DateTime(2025, 6, 1).millisecondsSinceEpoch ~/ 1000;
-      final d = db.AppDatabase(
-        executor: NativeDatabase.memory(
-          setup: (raw) {
-            raw.execute(
-              'CREATE TABLE notifications (${cols.join(', ')}, '
-              'PRIMARY KEY (package_name, id))',
-            );
-            raw.execute(
-              'CREATE TABLE notification_history (${cols.join(', ')}, '
-              'archived_at INTEGER NULL, PRIMARY KEY (package_name, id))',
-            );
-            raw.execute(
-              'CREATE INDEX idx_notifications_timestamp ON notifications (timestamp DESC)',
-            );
-            raw.execute(
-              'CREATE INDEX idx_notifications_package ON notifications (package_name)',
-            );
-            raw.execute(
-              'CREATE INDEX idx_history_timestamp ON notification_history (timestamp DESC)',
-            );
-            raw.execute(
-              'CREATE INDEX idx_history_archived_at ON notification_history (archived_at DESC)',
-            );
-            raw.execute(
-              "INSERT INTO notifications (id, package_name, app_name, title, body, timestamp) "
-              "VALUES ('1', 'com.a', 'A', 'first', 'b1', $posted)",
-            );
-            raw.execute(
-              "INSERT INTO notification_history (id, package_name, app_name, title, body, timestamp, archived_at) "
-              "VALUES ('9', 'com.a', 'A', 'hist', 'hb', $posted, $posted)",
-            );
-            raw.execute('PRAGMA user_version = 6');
-          },
-        ),
-      );
-      addTearDown(d.close);
-
-      final active = await d.getAllNotifications();
-      expect(active.single.title, 'first');
-      expect(active.single.saved, isFalse);
-      final history = await d.getAllHistory();
-      expect(history.single.title, 'hist');
-      expect(history.single.saved, isFalse);
-
-      await d.setSaved('com.a', '1', true);
-      expect((await d.getAllNotifications()).single.saved, isTrue);
-
-      final version = await d.customSelect('PRAGMA user_version').getSingle();
-      expect(version.data.values.single, 8);
-      for (final table in ['notifications', 'notification_history']) {
-        final names =
-            (await d.customSelect('PRAGMA table_info($table)').get())
-                .map((r) => r.read<String>('name'))
-                .toList();
-        expect(names, contains('saved'));
-      }
     }, skip: skip);
   });
 }

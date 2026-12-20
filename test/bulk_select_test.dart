@@ -58,19 +58,21 @@ class _BulkProvider extends FakeNotificationProvider {
   }
 
   @override
-  Future<List<AppNotification>> dismissMany(List<(String, String)> refs) async {
-    dismissed.add(refs);
-    final gone = _items.where((n) => refs.contains((n.packageName, n.id)));
-    final removed = gone.toList();
-    _items.removeWhere(removed.contains);
+  Future<List<AppNotification>> dismissItems(
+    List<AppNotification> items,
+  ) async {
+    dismissed.add([for (final n in items) (n.packageName, n.id)]);
+    final removed = _items.where((n) => items.any((m) => m.rowKey == n.rowKey));
+    final gone = removed.toList();
+    _items.removeWhere(gone.contains);
     notifyListeners();
-    return removed;
+    return gone;
   }
 
   @override
-  Future<int> setSavedMany(List<(String, String)> refs, bool saved) async {
-    saves.add((refs, saved));
-    return refs.length;
+  Future<int> setSavedItems(List<AppNotification> items, bool saved) async {
+    saves.add(([for (final n in items) (n.packageName, n.id)], saved));
+    return items.length;
   }
 
   @override

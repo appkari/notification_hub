@@ -308,7 +308,11 @@ class _FakeExclusionProvider extends NotificationProvider {
   }
 
   @override
-  Future<void> removeNotification(String id, {String? packageName}) async {
+  Future<void> removeNotification(
+    String id, {
+    String? packageName,
+    int? rowId,
+  }) async {
     final index = _notifs.indexWhere(
       (n) =>
           n.id == id && (packageName == null || n.packageName == packageName),
@@ -379,7 +383,7 @@ class _ThrowingNotificationStore implements NotificationStore {
     Map<String, DateTime?> overrideCutoffs = const {},
   }) async {}
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override
@@ -419,7 +423,7 @@ class _CountingNotificationStore implements NotificationStore {
     Map<String, DateTime?> overrideCutoffs = const {},
   }) async {}
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async {
     getAllHistoryCalls++;
@@ -479,7 +483,7 @@ class _NoOpNotificationStore implements NotificationStore {
     Map<String, DateTime?> overrideCutoffs = const {},
   }) async {}
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<List<db.NotificationHistoryData>> getAllHistory() async => [];
   @override

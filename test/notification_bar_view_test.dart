@@ -350,7 +350,7 @@ class _EmptyStore implements NotificationStore {
   @override
   Future<List<db.Notification>> getAllNotifications() async => [];
   @override
-  Future<void> deleteNotification(String packageName, String id) async {}
+  Future<void> deleteNotificationRow(int rowId) async {}
   @override
   Future<void> clearNotifications() async {}
   @override

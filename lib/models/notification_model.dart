@@ -15,6 +15,12 @@ class AppNotification {
   final String? channelName;
   final bool saved; // Bookmarked: kept through history cleanup
 
+  /// Identity of the stored active row. Package plus id is not enough: an app
+  /// can reuse an id, and an undo can bring back a message next to a newer one.
+  /// Null for a post that is not stored yet, and for items that came from
+  /// history. Not part of [toMap].
+  final int? rowId;
+
   /// True for an event replayed from the Android queue. Not stored.
   final bool fromQueue;
 
@@ -33,7 +39,13 @@ class AppNotification {
     this.channelName,
     this.fromQueue = false,
     this.saved = false,
+    this.rowId,
   });
+
+  /// Names this row in lists, selections and maps. Two rows can share a
+  /// package and id, so the row id is part of it once the row is stored.
+  String get rowKey =>
+      rowId == null ? '$packageName|$id' : '$packageName|$id#$rowId';
 
   factory AppNotification.fromMap(Map<String, dynamic> map) {
     // Apps may reuse the same id with different tags (e.g. chat apps), so a
@@ -95,6 +107,8 @@ class AppNotification {
     String? channelId,
     String? channelName,
     bool? saved,
+    int? rowId,
+    bool clearKey = false,
   }) {
     return AppNotification(
       id: id ?? this.id,
@@ -105,12 +119,13 @@ class AppNotification {
       timestamp: timestamp ?? this.timestamp,
       iconData: iconData ?? this.iconData,
       isRemoved: isRemoved ?? this.isRemoved,
-      key: key ?? this.key,
+      key: clearKey ? null : (key ?? this.key),
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
       fromQueue: fromQueue,
       saved: saved ?? this.saved,
+      rowId: rowId ?? this.rowId,
     );
   }
 }
