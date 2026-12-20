@@ -32,9 +32,10 @@ import '../services/rule_store.dart' show RuleStore;
 import '../services/rules_controller.dart'
     show RulesController, StopBlockingResult;
 import '../services/home_widget_sync.dart' show HomeWidgetSync;
+import '../services/summary_sync.dart' show SummarySync;
 import '../utils/quiet_hours.dart' show DigestSummary, QuietHoursConfig;
-import '../utils/widget_summary.dart' show WidgetSummary;
 import '../services/retention_controller.dart' show RetentionController;
+import '../services/saved_messages.dart' show SavedMessages;
 
 import '../services/rule_suggestions.dart'
     show RuleSuggestion, SuggestionEngine;
@@ -61,15 +62,22 @@ class NotificationProvider with ChangeNotifier {
     HomeWidgetSync? widgetSync,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
-       _widgetSync = widgetSync ?? HomeWidgetSync(),
        _notificationService = notificationService ?? NotificationService(),
        _ownsNotificationService = notificationService == null,
        _iconCacheService = iconCacheService ?? IconCacheService(),
        _store = store ?? DriftNotificationStore(),
        _ruleStore = ruleStore ?? RuleStore(),
        _blockedLog = blockedLog ?? BlockedLogStore(),
-       _suggestionStore = suggestionStore ?? SuggestionStore(),
-       _enableSummaryNotificationUpdates = enableSummaryNotificationUpdates {
+       _suggestionStore = suggestionStore ?? SuggestionStore() {
+    _summarySync = SummarySync(
+      widgetSync: widgetSync ?? HomeWidgetSync(),
+      visible: () => _visible,
+      updateSummaryNotification:
+          ({required count, required packages}) => _notificationService
+              .updateSummaryNotification(count: count, packages: packages),
+      isDisposed: () => _disposed,
+      summaryNotificationEnabled: enableSummaryNotificationUpdates,
+    );
     if (autoInitialize) {
       _initialize();
     }
@@ -120,7 +128,6 @@ class NotificationProvider with ChangeNotifier {
       _scheduleNotifyListeners();
     },
   );
-  final bool _enableSummaryNotificationUpdates;
 
   /// How close in time two posts must be to count as the same message.
   static const repeatWindow = Duration(seconds: 60);
@@ -131,20 +138,20 @@ class NotificationProvider with ChangeNotifier {
   /// [repeatWindow], is folded into the row already shown. On by default.
   bool get collapseRepeats => _collapseRepeats;
 
-  final HomeWidgetSync _widgetSync;
-  bool _widgetShowItems = false;
+  /// Home widget and summary notification.
+  late final SummarySync _summarySync;
 
   /// Opt-in: the home screen widget lists the latest items, not just the
   /// count. Off by default because the widget shows on the lock screen.
-  bool get widgetShowItems => _widgetShowItems;
+  bool get widgetShowItems => _summarySync.widgetShowItems;
 
   Future<void> setWidgetShowItems(bool value) async {
-    _widgetShowItems = value;
+    _summarySync.widgetShowItems = value;
     notifyListeners();
     _updateHomeWidget();
     // Turning it off must not wait for the debounce: item text must leave the
     // widget's storage right away, even if the app is killed a moment later.
-    if (!value) await _widgetSync.flush();
+    if (!value) await _summarySync.flushWidget();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(HomeWidgetSync.showItemsKey, value);
@@ -153,11 +160,7 @@ class NotificationProvider with ChangeNotifier {
     }
   }
 
-  void _updateHomeWidget() {
-    _widgetSync.schedule(
-      WidgetSummary.from(_visible, showItems: _widgetShowItems),
-    );
-  }
+  void _updateHomeWidget() => _summarySync.updateHomeWidget();
 
   /// Tray keys of earlier posts folded into a row, as "package|id" to keys.
   /// Kept in memory only: after a restart the old tray entries are not known.
@@ -168,6 +171,18 @@ class NotificationProvider with ChangeNotifier {
   /// History retention settings and pruning.
   late final RetentionController _retention = RetentionController(
     store: _store,
+  );
+
+  /// Bookmarks: the saved flag in the store and on the in-memory lists.
+  late final SavedMessages _saved = SavedMessages(
+    store: _store,
+    active: () => _notifications,
+    history: () => _notificationHistory,
+    replaceLists: (active, history) {
+      _notifications = active;
+      _notificationHistory = history;
+    },
+    onChanged: notifyListeners,
   );
   bool _isInitialized = false;
   bool _disposed = false;
@@ -529,7 +544,8 @@ class NotificationProvider with ChangeNotifier {
       if (_disposed) return;
       _retention.readHistoryDays(prefs);
       _collapseRepeats = prefs.getBool(_collapseRepeatsKey) ?? true;
-      _widgetShowItems = prefs.getBool(HomeWidgetSync.showItemsKey) ?? false;
+      _summarySync.widgetShowItems =
+          prefs.getBool(HomeWidgetSync.showItemsKey) ?? false;
       await _loadQuietHours(prefs);
       await _loadRules();
       if (_disposed) return;
@@ -1805,15 +1821,7 @@ class NotificationProvider with ChangeNotifier {
 
   /// Bookmarked messages from the active list and history, newest first. An
   /// app that reuses an id can have several messages; each is listed on its own.
-  List<AppNotification> get savedNotifications {
-    final seen = <String>{};
-    final result = <AppNotification>[];
-    for (final n in [..._notifications, ..._notificationHistory]) {
-      if (n.saved && seen.add(MessageKey.of(n).dedupeKey)) result.add(n);
-    }
-    result.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-    return result;
-  }
+  List<AppNotification> get savedNotifications => _saved.notifications;
 
   /// Everything stored: active (including snoozed) and history, one entry per
   /// message (see [ExportService.merge]), newest first. Used for export.
@@ -1896,102 +1904,44 @@ class NotificationProvider with ChangeNotifier {
   /// True when any message with this package and id is bookmarked. An app can
   /// reuse an id; to ask about one message use [isMessageSaved].
   bool isSaved(String packageName, String id) =>
-      savedNotifications.any((n) => n.packageName == packageName && n.id == id);
+      _saved.isSaved(packageName, id);
 
   /// True when this message (see [MessageKey]) is bookmarked.
-  bool isMessageSaved(AppNotification n) {
-    final key = MessageKey.of(n).dedupeKey;
-    return savedNotifications.any((m) => MessageKey.of(m).dedupeKey == key);
-  }
+  bool isMessageSaved(AppNotification n) => _saved.isMessageSaved(n);
 
   /// Saves or unsaves the message with this package and id: the active one if
   /// there is one, else the newest in history. Identity is package + id, never
   /// id alone. When an app reuses an id, use [toggleSavedMessage].
   Future<void> toggleSaved(String packageName, String id) => _serial(() {
-    final target = _byPackageAndId(packageName, id);
-    return target == null ? Future<void>.value() : _toggleSavedNow(target);
+    final target = _saved.byPackageAndId(packageName, id);
+    return target == null ? Future<void>.value() : _saved.toggle(target);
   });
 
   /// Saves or unsaves exactly this message, wherever it lives (active list or
   /// history). Another message under the same package and id is not changed.
   Future<void> toggleSavedMessage(AppNotification message) =>
-      _serial(() => _toggleSavedNow(message));
-
-  AppNotification? _byPackageAndId(String packageName, String id) {
-    for (final n in [..._notifications, ..._notificationHistory]) {
-      if (n.packageName == packageName && n.id == id) return n;
-    }
-    return null;
-  }
-
-  Future<void> _toggleSavedNow(AppNotification message) async {
-    final key = MessageKey.of(message).dedupeKey;
-    bool matches(AppNotification n) => MessageKey.of(n).dedupeKey == key;
-    final current = [..._notifications, ..._notificationHistory].where(matches);
-    if (current.isEmpty) return;
-    final saved = !current.any((n) => n.saved);
-    try {
-      await _setStoredSaved(current.first, saved);
-    } catch (e) {
-      debugPrint('NotificationProvider: Failed to save ${message.id}: $e');
-      return;
-    }
-    AppNotification mark(AppNotification n) =>
-        matches(n) ? n.copyWith(saved: saved) : n;
-    _notifications = _notifications.map(mark).toList();
-    _notificationHistory = _notificationHistory.map(mark).toList();
-    notifyListeners();
-  }
+      _serial(() => _saved.toggle(message));
 
   /// Writes the saved flag for one message. Stores without [MessageStore]
   /// only know package + id.
-  Future<void> _setStoredSaved(AppNotification n, bool saved) {
-    final store = _store;
-    if (store is MessageStore) {
-      return (store as MessageStore).setMessageSaved(MessageKey.of(n), saved);
-    }
-    return _store.setSaved(n.packageName, n.id, saved);
-  }
+  Future<void> _setStoredSaved(AppNotification n, bool saved) =>
+      _saved.setStoredSaved(n, saved);
 
   /// Saves or unsaves the messages with these package + id pairs: for each, the
   /// active one if there is one, else the newest in history. Returns how many
   /// were changed. When an app reuses an id, use [setSavedItems] to name the
   /// messages.
   Future<int> setSavedMany(List<(String, String)> refs, bool saved) => _serial(
-    () => _setSavedNow([
+    () => _saved.setMany([
       for (final ref in refs.toSet())
-        if (_byPackageAndId(ref.$1, ref.$2) case final n?) n,
+        if (_saved.byPackageAndId(ref.$1, ref.$2) case final n?) n,
     ], saved),
   );
 
   /// Saves or unsaves exactly these messages (see [MessageKey]). Returns how
   /// many were changed.
   Future<int> setSavedItems(List<AppNotification> items, bool saved) =>
-      _serial(() => _setSavedNow(items, saved));
-
-  Future<int> _setSavedNow(List<AppNotification> targets, bool saved) async {
-    final done = <String>{};
-    for (final n in targets) {
-      if (n.saved == saved) continue;
-      final key = MessageKey.of(n).dedupeKey;
-      if (done.contains(key)) continue;
-      try {
-        await _setStoredSaved(n, saved);
-        done.add(key);
-      } catch (e) {
-        debugPrint('NotificationProvider: Failed to save ${n.id}: $e');
-      }
-    }
-    if (done.isEmpty) return 0;
-    AppNotification mark(AppNotification n) =>
-        done.contains(MessageKey.of(n).dedupeKey)
-            ? n.copyWith(saved: saved)
-            : n;
-    _notifications = _notifications.map(mark).toList();
-    _notificationHistory = _notificationHistory.map(mark).toList();
-    notifyListeners();
-    return done.length;
-  }
+      _serial(() => _saved.setMany(items, saved));
 
   // Helper to convert DB row to AppNotification
   AppNotification _fromDbNotification(Notification n) => AppNotification(
@@ -2118,23 +2068,8 @@ class NotificationProvider with ChangeNotifier {
         .join(' ');
   }
 
-  void _updatePersistentSummaryNotification() {
-    if (_disposed || !_enableSummaryNotificationUpdates) return;
-    _updateHomeWidget();
-    // Held items are left out, like in the home widget: the digest card in
-    // the app is where they show until the window ends.
-    final saved =
-        _visible.where((n) => !n.isRemoved).toList()
-          ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
-    final packages = <String>[];
-    for (final n in saved) {
-      if (!packages.contains(n.packageName)) packages.add(n.packageName);
-    }
-    _notificationService.updateSummaryNotification(
-      count: saved.length,
-      packages: packages.take(8).toList(),
-    );
-  }
+  void _updatePersistentSummaryNotification() =>
+      _summarySync.updatePersistentSummary();
 
   void _setupLifecycleListener() {
     if (_disposed || _lifecycleListener != null) return;
@@ -2178,7 +2113,7 @@ class NotificationProvider with ChangeNotifier {
     _lifecycleListener?.dispose();
     _notifyThrottle?.cancel();
     _ledger.dispose();
-    _widgetSync.dispose();
+    _summarySync.dispose();
     _subscription?.cancel();
     _signalSubscription?.cancel();
     if (_ownsNotificationService) {
