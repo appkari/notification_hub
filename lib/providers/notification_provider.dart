@@ -37,13 +37,27 @@ import '../services/summary_sync.dart' show SummarySync;
 import '../utils/quiet_hours.dart' show DigestSummary, QuietHoursConfig;
 import '../services/retention_controller.dart' show RetentionController;
 import '../services/saved_messages.dart' show SavedMessages;
+import '../services/notification_mapper.dart'
+    show
+        fromDbNotification,
+        fromDbNotificationHistory,
+        toDbHistory,
+        toDbNotification;
+import '../services/notification_queries.dart'
+    show
+        isNotificationAllowed,
+        knownNotificationChannels,
+        notificationsByApp,
+        notificationsByChannel;
+import '../services/notification_queries.dart'
+    as queries
+    show displayChannelName;
 
 import '../services/rule_suggestions.dart'
     show RuleSuggestion, SuggestionEngine;
 import '../services/suggestion_store.dart' show SuggestionStore;
 import 'package:shared_preferences/shared_preferences.dart'
     show SharedPreferences;
-import 'package:drift/drift.dart' show Value;
 
 export '../services/rules_controller.dart' show StopBlockingResult;
 
@@ -1366,87 +1380,14 @@ class NotificationProvider with ChangeNotifier {
     int page = 0,
     // The home screens show every saved notification, so the default is all of them.
     int pageSize = 1 << 30,
-  }) {
-    final groupedNotifications = <String, List<AppNotification>>{};
-    final startIndex = page * pageSize;
-
-    final paginatedNotifications = _visible
-        .where((n) => !n.isRemoved)
-        .skip(startIndex)
-        .take(pageSize);
-
-    for (final notification in paginatedNotifications) {
-      groupedNotifications
-          .putIfAbsent(notification.packageName, () => [])
-          .add(notification);
-    }
-
-    groupedNotifications.forEach((key, list) {
-      list.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-    });
-
-    return groupedNotifications;
-  }
+  }) => notificationsByApp(_visible, page: page, pageSize: pageSize);
 
   Map<String, List<AppNotification>> getNotificationsByChannel(
     List<AppNotification> notifications,
-  ) {
-    final groupedNotifications = <String, List<AppNotification>>{};
+  ) => notificationsByChannel(notifications);
 
-    for (final notification in notifications) {
-      final channelKey = notification.channelId ?? '__uncategorized__';
-      groupedNotifications.putIfAbsent(channelKey, () => []).add(notification);
-    }
-
-    groupedNotifications.forEach((key, list) {
-      list.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-    });
-
-    return groupedNotifications;
-  }
-
-  List<NotificationChannelInfo> getKnownNotificationChannels() {
-    final channels = <String, NotificationChannelInfo>{};
-
-    void collect(AppNotification notification) {
-      final channelId = notification.channelId;
-      if (channelId == null || channelId.isEmpty) {
-        return;
-      }
-
-      final storageKey = '${notification.packageName}|$channelId';
-      final existing = channels[storageKey];
-      channels[storageKey] = NotificationChannelInfo(
-        packageName: notification.packageName,
-        appName: notification.appName,
-        channelId: channelId,
-        channelName: _displayChannelName(notification),
-        notificationCount: (existing?.notificationCount ?? 0) + 1,
-        iconData: existing?.iconData ?? notification.iconData,
-      );
-    }
-
-    for (final notification in _notifications) {
-      collect(notification);
-    }
-    for (final notification in _notificationHistory) {
-      collect(notification);
-    }
-
-    final result =
-        channels.values.toList()..sort((a, b) {
-          final appCompare = a.appName.toLowerCase().compareTo(
-            b.appName.toLowerCase(),
-          );
-          if (appCompare != 0) {
-            return appCompare;
-          }
-          return a.channelName.toLowerCase().compareTo(
-            b.channelName.toLowerCase(),
-          );
-        });
-    return result;
-  }
+  List<NotificationChannelInfo> getKnownNotificationChannels() =>
+      knownNotificationChannels(_notifications, _notificationHistory);
 
   void setLoadingMore(bool value) {
     _isLoadingMore = value;
@@ -1529,24 +1470,13 @@ class NotificationProvider with ChangeNotifier {
     AppNotification notification,
     Set<String> excludedApps,
     Set<String> excludedChannels,
-  ) {
-    // This app's own packages are always in the excluded apps, but the only own
-    // notification that is ever saved is the test one, so it must stay listed.
-    if (excludedApps.contains(notification.packageName) &&
-        !NotificationService.ownPackages.contains(notification.packageName)) {
-      return false;
-    }
-    final channelId = notification.channelId;
-    if (channelId == null) {
-      return true;
-    }
-    return !excludedChannels.contains(
-      _notificationService.excludedChannelKey(
-        notification.packageName,
-        channelId,
-      ),
-    );
-  }
+  ) => isNotificationAllowed(
+    notification,
+    excludedApps,
+    excludedChannels,
+    ownPackages: NotificationService.ownPackages,
+    excludedChannelKey: _notificationService.excludedChannelKey,
+  );
 
   Future<bool> openAppNotificationSettings(String packageName) async {
     return await _notificationService.openAppNotificationSettings(packageName);
@@ -1714,130 +1644,19 @@ class NotificationProvider with ChangeNotifier {
   Future<int> setSavedItems(List<AppNotification> items, bool saved) =>
       _serial(() => _saved.setMany(items, saved));
 
-  // Helper to convert DB row to AppNotification
-  AppNotification _fromDbNotification(Notification n) => AppNotification(
-    id: n.id,
-    packageName: n.packageName,
-    appName: n.appName,
-    title: n.title,
-    body: n.body,
-    timestamp: n.timestamp,
-    iconData: n.iconData,
-    isRemoved: n.isRemoved,
-    key: n.key,
-    hasContentIntent: n.hasContentIntent,
-    channelId: n.channelId,
-    channelName: n.channelName,
-    saved: n.saved,
-    rowId: n.rowId,
-  );
+  AppNotification _fromDbNotification(Notification n) => fromDbNotification(n);
+
   AppNotification _fromDbNotificationHistory(NotificationHistoryData n) =>
-      AppNotification(
-        id: n.id,
-        packageName: n.packageName,
-        appName: n.appName,
-        title: n.title,
-        body: n.body,
-        timestamp: n.timestamp,
-        iconData: n.iconData,
-        isRemoved: n.isRemoved,
-        key: n.key,
-        hasContentIntent: n.hasContentIntent,
-        channelId: n.channelId,
-        channelName: n.channelName,
-        saved: n.saved,
-      );
+      fromDbNotificationHistory(n);
 
-  // Helper to convert AppNotification to NotificationsCompanion
-  NotificationsCompanion _toDbNotification(AppNotification notification) {
-    final rowId = notification.rowId;
-    return NotificationsCompanion(
-      rowId: rowId == null ? const Value.absent() : Value(rowId),
-      id: Value(notification.id),
-      packageName: Value(notification.packageName),
-      appName: Value(notification.appName),
-      title: Value(notification.title),
-      body: Value(notification.body),
-      timestamp: Value(notification.timestamp),
-      iconData: Value(notification.iconData),
-      isRemoved: Value(notification.isRemoved),
-      key: Value(notification.key),
-      hasContentIntent: Value(notification.hasContentIntent),
-      channelId: Value(notification.channelId),
-      channelName: Value(notification.channelName),
-      saved: _savedValue(notification),
-    );
-  }
+  NotificationsCompanion _toDbNotification(AppNotification n) =>
+      toDbNotification(n);
 
-  // Absent when false: an upsert of a fresh copy of the same notification must
-  // not clear a bookmark that is already stored.
-  Value<bool> _savedValue(AppNotification n) =>
-      n.saved ? const Value(true) : const Value.absent();
+  NotificationHistoryCompanion _toDbHistory(AppNotification n) =>
+      toDbHistory(n);
 
-  // Helper to convert AppNotification to NotificationHistoryCompanion
-  NotificationHistoryCompanion _toDbHistory(AppNotification notification) {
-    final rowId = notification.rowId;
-    return NotificationHistoryCompanion(
-      // The active row this archives; the store changes that row's state.
-      rowId: rowId == null ? const Value.absent() : Value(rowId),
-      id: Value(notification.id),
-      packageName: Value(notification.packageName),
-      appName: Value(notification.appName),
-      title: Value(notification.title),
-      body: Value(notification.body),
-      timestamp: Value(notification.timestamp),
-      iconData: Value(notification.iconData),
-      isRemoved: Value(notification.isRemoved),
-      key: Value(notification.key),
-      hasContentIntent: Value(notification.hasContentIntent),
-      channelId: Value(notification.channelId),
-      channelName: Value(notification.channelName),
-      saved: _savedValue(notification),
-      archivedAt: Value(DateTime.now()),
-    );
-  }
-
-  String displayChannelName(AppNotification notification) {
-    return _displayChannelName(notification);
-  }
-
-  String _displayChannelName(AppNotification notification) {
-    final name = notification.channelName?.trim();
-    if (name != null && name.isNotEmpty) {
-      return name;
-    }
-
-    final id = notification.channelId?.trim();
-    if (id != null && id.isNotEmpty) {
-      return _prettifyChannelId(id);
-    }
-
-    return 'Uncategorized';
-  }
-
-  String _prettifyChannelId(String value) {
-    final normalized =
-        value
-            .replaceAll(RegExp(r'[_\-.]+'), ' ')
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
-    if (normalized.isEmpty) {
-      return value;
-    }
-
-    return normalized
-        .split(' ')
-        .map((part) {
-          if (part.isEmpty) {
-            return part;
-          }
-          if (part.length == 1) {
-            return part.toUpperCase();
-          }
-          return '${part[0].toUpperCase()}${part.substring(1)}';
-        })
-        .join(' ');
-  }
+  String displayChannelName(AppNotification notification) =>
+      queries.displayChannelName(notification);
 
   void _updatePersistentSummaryNotification() =>
       _summarySync.updatePersistentSummary();

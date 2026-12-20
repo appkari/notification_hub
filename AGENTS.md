@@ -64,7 +64,7 @@ lib/
 ├── models/       — AppNotification, NotificationChannelInfo, SubscriptionModel
 ├── providers/    — ChangeNotifier providers
 ├── screens/      — Home, Settings, Dashboard, History, Detail, AppManagement, Subscription
-├── services/     — NotificationService (native bridge), NotificationStore, IngestPipeline (pure ingest decision), RetentionController (history retention settings and pruning), DeadlineLedger (snooze and quiet-hours hold deadlines), InboxMutations (dismiss, clear, exclude, archive and restore of active rows), IconCacheService, SubscriptionService
+├── services/     — NotificationService (native bridge), NotificationStore, IngestPipeline (pure ingest decision), RetentionController (history retention settings and pruning), DeadlineLedger (snooze and quiet-hours hold deadlines), InboxMutations (dismiss, clear, exclude, archive and restore of active rows), SavedMessages (bookmarks), SummarySync (home widget and summary notification), notification_mapper (database row and AppNotification conversions), notification_queries (grouping, channel names and exclusion checks over notification lists), IconCacheService, SubscriptionService
 └── widgets/
     └── home/     — PermissionRequestWidget, NotificationListView, AppNotificationCard, NotificationItemWidget
 
