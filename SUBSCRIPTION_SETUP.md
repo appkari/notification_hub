@@ -63,8 +63,8 @@ worker/                                  # Cloudflare Worker: AI rule helper, Pl
    - Optional: free trial and a grace period
 3. Give the Google service account that the Worker uses read access to
    subscriptions (Play Console > Users and permissions).
-4. Check that the Worker has the secrets `OPENAI_API_KEY` and
-   `GOOGLE_SERVICE_ACCOUNT_JSON`, and that the `RATE` KV binding is present on
+4. Check that the Worker has the secrets `OPENAI_API_KEY`, `RATE_SALT` and
+   `GOOGLE_SERVICE_ACCOUNT_JSON` (optional: `DEBUG_TOKEN`), and that the `RATE` KV binding is present on
    the deployed Worker. Without `RATE` there is no daily limit. The binding is in
    `worker/wrangler.toml` now.
 5. Flip both switches in the same release: `kAiRulesRequirePremium = true` in the
@@ -72,7 +72,9 @@ worker/                                  # Cloudflare Worker: AI rule helper, Pl
    two tests that check the switches. Deploy the Worker and ship the app together.
 6. Test the purchase flow with a license tester account before announcing
    (**Setup** > **License testing** in the Play Console; install the app from a
-   Play testing track).
+   Play testing track). The Worker refuses test purchases by default: set
+   `ALLOW_TEST_PURCHASES = "true"` in `worker/wrangler.toml` only for the test and
+   back to `"false"` for production.
 
 ## Troubleshooting
 

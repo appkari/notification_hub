@@ -1,6 +1,6 @@
 # TODO - Notification Hub
 
-Open work only. Shipped features (search, save and share, bulk select, snooze and
+Open work only; the current bugs and fixes are tracked in the GitHub issues of this repository. Shipped features (search, save and share, bulk select, snooze and
 alert rules, export and backup, home widget, duplicate folding, history
 retention, privacy lock, quiet hours, blocked log) are described in
 [docs/PRD.md](docs/PRD.md). Section 13 there has the longer roadmap and open
