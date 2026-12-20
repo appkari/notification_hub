@@ -236,7 +236,8 @@ class NotificationBarViewState extends State<NotificationBarView> {
           );
         }
         final silent = active.where((n) => n.canRemove && n.isSilent).toList();
-        final ongoing = active.where((n) => !n.canRemove).toList();
+        final ongoing =
+            active.where((n) => !n.canRemove && n.isOngoing).toList();
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

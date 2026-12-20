@@ -43,6 +43,24 @@ void main() {
       expect(n.channelName, 'Chan');
     });
 
+    test('isOngoing is read from the native map, not taken from canRemove', () {
+      final n = TrayNotification.fromMap({
+        'key': 'k',
+        'canRemove': false,
+        'isOngoing': false,
+      });
+      expect(n.canRemove, false);
+      expect(n.isOngoing, false);
+    });
+
+    test('isOngoing follows canRemove when the native side omits it', () {
+      expect(
+        TrayNotification.fromMap({'key': 'k', 'canRemove': false}).isOngoing,
+        true,
+      );
+      expect(TrayNotification.fromMap({'key': 'k'}).isOngoing, false);
+    });
+
     test('defaults: not silent, removable, unknown importance', () {
       final n = TrayNotification.fromMap({'key': 'k'});
       expect(n.isSilent, false);
@@ -114,6 +132,14 @@ void main() {
                           canRemove: false,
                         ),
                         _tray(
+                          'fgs-key',
+                          'org.mozilla.firefox',
+                          'Download complete',
+                          silent: true,
+                          canRemove: false,
+                          isOngoing: false,
+                        ),
+                        _tray(
                           'excluded-key',
                           'com.whatsapp',
                           'Excluded title',
@@ -167,6 +193,16 @@ void main() {
         calls
             .where((c) => c.method == NotificationService.moveActiveMethod)
             .toList();
+
+    testWidgets(
+      'a dismissable foreground-service notification is not Ongoing',
+      (tester) async {
+        await pumpScreen(tester);
+
+        expect(find.text('Ongoing title'), findsOneWidget);
+        expect(find.text('Download complete'), findsNothing);
+      },
+    );
 
     testWidgets('lists silent, then ongoing, with importance', (tester) async {
       await pumpScreen(tester);
@@ -316,6 +352,7 @@ Map<String, Object?> _tray(
   String title, {
   required bool silent,
   bool canRemove = true,
+  bool? isOngoing,
   String body = '',
 }) => {
   'key': key,
@@ -325,6 +362,7 @@ Map<String, Object?> _tray(
   'body': body,
   'isSilent': silent,
   'canRemove': canRemove,
+  if (isOngoing != null) 'isOngoing': isOngoing,
   'importance': silent ? 2 : 3,
 };
 

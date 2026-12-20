@@ -552,6 +552,12 @@ class NotiHubNotificationService : NotificationListenerService() {
         return (sbn.notification.flags and blocked) == 0
     }
 
+    // What the notification bar view lists as Ongoing: not swipeable by the user.
+    // Not the same as canRemove: from Android 14 a foreground-service notification
+    // can be swiped away even though a listener still cannot cancel it.
+    private fun isOngoing(sbn: StatusBarNotification): Boolean =
+        OngoingPolicy.isOngoing(sbn.notification.flags, Build.VERSION.SDK_INT)
+
     // Snapshot of what is in the notification bar right now. Does not touch the tray.
     fun activeNotificationsResult(): Map<String, Any?> {
         val active = try {
@@ -601,7 +607,8 @@ class NotiHubNotificationService : NotificationListenerService() {
                 "timestamp" to sbn.postTime,
                 "importance" to importanceOf(sbn),
                 "isSilent" to isSilent(sbn),
-                "canRemove" to canRemove(sbn)
+                "canRemove" to canRemove(sbn),
+                "isOngoing" to isOngoing(sbn)
             )
         }
     }
