@@ -911,6 +911,23 @@ void main() {
       expect(h.store.active, isEmpty);
     });
 
+    test('a snoozed post is stored, so it leaves the shade', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.addRule(
+        rule({
+          'action': 'snooze',
+          'snoozeMinutes': 60,
+          'anyWords': ['later'],
+        }),
+      );
+      await h.provider.testInitialize();
+      h.service.controller.add(keyed('1', title: 'later'));
+      await settle(h.provider);
+      expect(h.service.savedTrayRemovals, ['k1']);
+      expect(h.store.active, hasLength(1));
+    });
+
     test('with the setting off nothing is removed', () async {
       final h = Harness();
       addTearDown(h.provider.dispose);
