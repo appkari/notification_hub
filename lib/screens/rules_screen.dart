@@ -76,9 +76,13 @@ class _RulesScreenState extends State<RulesScreen> {
       });
       return;
     }
-    // The token is only needed when the Worker checks subscriptions.
-    final purchaseToken =
-        widget.requirePremium ? _subscription(context)?.purchaseToken : null;
+    // The token is only needed when the Worker checks subscriptions. It is
+    // read from memory when the request is made, never from storage.
+    final subscription = _subscription(context);
+    final PurchaseTokenSource? tokenSource =
+        widget.requirePremium && subscription != null
+            ? subscription.purchaseTokenForRequest
+            : null;
     setState(() {
       _busy = true;
       _error = null;
@@ -89,7 +93,7 @@ class _RulesScreenState extends State<RulesScreen> {
       rule = await _client.createRule(
         sentence,
         apps: provider.knownAppNames,
-        purchaseToken: purchaseToken,
+        tokenSource: tokenSource,
       );
     } on AiRuleException catch (e) {
       if (mounted) {

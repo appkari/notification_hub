@@ -12,6 +12,10 @@ const String kRulesApiUrl =
 /// (AI rules are free), both on when premium launches.
 const bool kAiRulesRequirePremium = false;
 
+/// Shown when premium is required but Play did not give a token this session.
+const String kUnverifiedMessage =
+    'Your subscription could not be verified. Try again online.';
+
 class AiRuleException implements Exception {
   final String code;
   final String message;
@@ -37,6 +41,10 @@ Future<(int, String)> _dartIoPost(Uri url, String body) async {
   }
 }
 
+/// Reads the Play purchase token from memory at request time. Null means the
+/// subscription could not be verified (Play not reached in this session).
+typedef PurchaseTokenSource = Future<String?> Function();
+
 class AiRuleClient {
   AiRuleClient({RulePost? post, Uri? url})
     : _post = post ?? _dartIoPost,
@@ -47,11 +55,25 @@ class AiRuleClient {
 
   /// Turns a sentence into a rule. Only the sentence and app names are sent,
   /// never notification contents.
+  ///
+  /// When [tokenSource] is given, the token is read from it now, at request
+  /// time (the token is never stored). If it returns no token, the request is
+  /// not sent and an `unverified` error is thrown, so a missing token is never
+  /// silently skipped. Without [tokenSource], [purchaseToken] is sent as given
+  /// (nothing when null), which keeps the premium-off behavior unchanged.
   Future<Rule> createRule(
     String text, {
     List<String> apps = const [],
     String? purchaseToken,
+    PurchaseTokenSource? tokenSource,
   }) async {
+    if (tokenSource != null) {
+      final token = await tokenSource();
+      if (token == null || token.isEmpty) {
+        throw const AiRuleException('unverified', kUnverifiedMessage);
+      }
+      purchaseToken = token;
+    }
     final body = jsonEncode({
       'text': text,
       'apps': apps.take(50).toList(),

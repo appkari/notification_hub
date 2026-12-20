@@ -37,8 +37,14 @@ worker/                                  # Cloudflare Worker: AI rule helper, Pl
 - Product ID: `notihub_monthly_premium` (`SubscriptionService.monthlySubscriptionId`
   and the Worker variable `PLAY_PRODUCT_ID`). It must match the Play Console.
 - The price shown to the user comes from the store, not from the code.
-- The subscription record, including the purchase token, is kept in
-  SharedPreferences (`subscription_data`). Android cloud backup is off.
+- The app never stores the Play purchase token. The stored record
+  (`subscription_data` in SharedPreferences) has only status, product and order
+  ids, dates and price. The token is held in memory and read again from Play
+  Billing (restore) at app start and on resume. If Play cannot be reached, the
+  stored status still shows in the UI, but there is no token, so an AI call that
+  needs one (only when `kAiRulesRequirePremium` is on) says the subscription
+  could not be verified and asks the user to try again online. Records written
+  by older versions that hold a token are rewritten without it on first load.
 
 ## Launch steps (in order)
 

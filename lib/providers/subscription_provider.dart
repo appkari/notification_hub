@@ -1,8 +1,8 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import '../models/subscription_model.dart';
 import '../services/subscription_service.dart';
 
-class SubscriptionProvider with ChangeNotifier {
+class SubscriptionProvider with ChangeNotifier, WidgetsBindingObserver {
   /// [service] is replaceable in tests. The default is the process-wide
   /// [SubscriptionService]; this provider never shuts it down.
   SubscriptionProvider({SubscriptionGateway? service})
@@ -30,11 +30,37 @@ class SubscriptionProvider with ChangeNotifier {
   /// Store price text for the monthly plan, or null when not loaded.
   String? get priceLabel => _subscriptionService.priceLabel;
 
-  /// Play purchase token to send to the Worker, or null when none is stored.
+  /// Play purchase token to send to the Worker. It is held in memory by the
+  /// service, never stored, so it is null until Play has delivered the purchase
+  /// in this process (and stays null when Play cannot be reached).
   String? get purchaseToken {
-    final token = currentSubscription.purchaseToken;
+    final token = _subscriptionService.purchaseToken;
     return token == null || token.isEmpty ? null : token;
   }
+
+  /// The token at request time. When it is missing, asks Play once more
+  /// (restore) before giving up. Never throws; null means "not verified".
+  Future<String?> purchaseTokenForRequest() async {
+    if (purchaseToken == null) {
+      try {
+        await _subscriptionService.refreshSubscriptionStatus();
+      } catch (e) {
+        debugPrint('Could not refresh the purchase token: $e');
+      }
+    }
+    return purchaseToken;
+  }
+
+  /// Looks at Play again when the app returns to the foreground, so the token
+  /// and status are current without being stored.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _observing && !_disposed) {
+      refreshSubscriptionStatus();
+    }
+  }
+
+  bool _observing = false;
 
   void _onServiceChanged() {
     if (!_disposed) notifyListeners();
@@ -45,6 +71,10 @@ class SubscriptionProvider with ChangeNotifier {
     _error = null;
     notifyListeners();
 
+    if (!_observing) {
+      WidgetsBinding.instance.addObserver(this);
+      _observing = true;
+    }
     try {
       await _subscriptionService.initialize();
       _error = null;
@@ -107,6 +137,10 @@ class SubscriptionProvider with ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    if (_observing) {
+      WidgetsBinding.instance.removeObserver(this);
+      _observing = false;
+    }
     _subscriptionService.removeListener(_onServiceChanged);
     super.dispose();
   }

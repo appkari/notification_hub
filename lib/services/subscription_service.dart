@@ -13,6 +13,12 @@ abstract interface class SubscriptionGateway implements Listenable {
   SubscriptionModel get currentSubscription;
   bool get purchasePending;
 
+  /// Google Play purchase token for the current subscription, held in memory
+  /// only. Null until Play has delivered the purchase in this process, so it is
+  /// null after a restart until the restore runs, and stays null when Play
+  /// cannot be reached.
+  String? get purchaseToken;
+
   /// Store price text for the monthly product (for example "Rs 1.00"), or null
   /// when the store has not returned the product.
   String? get priceLabel;
@@ -44,10 +50,10 @@ class SubscriptionService extends ChangeNotifier
   /// Replaces the SharedPreferences write. Tests only.
   final Future<void> Function(String json)? _writeOverride;
 
-  // Privacy note: the stored record includes the Play purchase token. It lives
-  // in SharedPreferences, in plain text. Android auto backup is off
-  // (allowBackup=false), so the token is not copied to a cloud backup. A token
-  // is only useful together with this app's Worker and Google verification.
+  // Privacy note: the Play purchase token is never written to disk. The stored
+  // record keeps only status, product and order ids, dates and price. The token
+  // is held in [_purchaseToken] and comes back from Play Billing (restore) at
+  // app start and on resume.
   static const String _prefsKey = 'subscription_data';
 
   /// Extra time given when Play still reports an order that the local record
@@ -75,6 +81,9 @@ class SubscriptionService extends ChangeNotifier
   // Subscription status
   SubscriptionModel _currentSubscription = SubscriptionModel.defaultFree;
 
+  // In memory only. Never persisted, never part of [SubscriptionModel].
+  String? _purchaseToken;
+
   // Getters
   List<ProductDetails> get products => _products;
   bool get isAvailable => _isAvailable;
@@ -82,6 +91,8 @@ class SubscriptionService extends ChangeNotifier
   bool get purchasePending => _purchasePending;
   @override
   SubscriptionModel get currentSubscription => _currentSubscription;
+  @override
+  String? get purchaseToken => _purchaseToken;
 
   @override
   String? get priceLabel {
@@ -120,7 +131,24 @@ class SubscriptionService extends ChangeNotifier
   @override
   Future<void> refreshSubscriptionStatus() async {
     await _enqueue(_loadSubscriptionStatus);
+    // Ask Play again so the in-memory token is available. Offline this changes
+    // nothing: the stored status stays and there is no token.
+    if (_subscriptionAttached && await _isStoreAvailable()) {
+      await _restorePurchases();
+      // Let the purchase events that the restore delivered finish.
+      await Future<void>.delayed(Duration.zero);
+      await _purchaseQueue;
+    }
     notifyListeners();
+  }
+
+  Future<bool> _isStoreAvailable() async {
+    try {
+      return await _inAppPurchase.isAvailable();
+    } catch (e) {
+      debugPrint('Error checking the store: $e');
+      return false;
+    }
   }
 
   /// Runs [task] after everything queued before it. Purchase handling, loads
@@ -132,7 +160,7 @@ class SubscriptionService extends ChangeNotifier
   }
 
   Future<void> _initStoreInfo() async {
-    final bool isAvailable = await _inAppPurchase.isAvailable();
+    final bool isAvailable = await _isStoreAvailable();
     if (!isAvailable) {
       _isAvailable = isAvailable;
       _products = [];
@@ -140,18 +168,20 @@ class SubscriptionService extends ChangeNotifier
       return;
     }
 
-    final ProductDetailsResponse productDetailResponse = await _inAppPurchase
-        .queryProductDetails(productIds);
-
     _isAvailable = isAvailable;
-    _products = productDetailResponse.productDetails;
-    if (productDetailResponse.error != null ||
-        productDetailResponse.productDetails.isEmpty) {
-      _purchasePending = false;
-      return;
+    try {
+      final ProductDetailsResponse productDetailResponse = await _inAppPurchase
+          .queryProductDetails(productIds);
+      _products = productDetailResponse.productDetails;
+      if (productDetailResponse.error != null) _products = [];
+    } catch (e) {
+      debugPrint('Error loading products: $e');
+      _products = [];
     }
+    _purchasePending = false;
 
-    // Restore purchases
+    // Restore purchases. The token is needed even when the product list could
+    // not be loaded, so this does not depend on the products.
     await _restorePurchases();
   }
 
@@ -249,7 +279,7 @@ class SubscriptionService extends ChangeNotifier
         previous.productId == monthlySubscriptionId &&
         (purchaseId != null
             ? previous.id == purchaseId
-            : previous.purchaseToken == token);
+            : _purchaseToken == token);
 
     final SubscriptionModel next;
     if (sameOrder) {
@@ -266,13 +296,11 @@ class SubscriptionService extends ChangeNotifier
           status: SubscriptionStatus.active,
           endDate: end,
           nextBillingDate: end,
-          purchaseToken: token,
           price: product?.rawPrice,
           currency: product?.currencyCode,
         );
       } else {
         next = previous.copyWith(
-          purchaseToken: token,
           price: product?.rawPrice,
           currency: product?.currencyCode,
         );
@@ -288,7 +316,6 @@ class SubscriptionService extends ChangeNotifier
         nextBillingDate: end,
         price: product?.rawPrice ?? 0.0,
         currency: product?.currencyCode ?? '',
-        purchaseToken: token,
       );
     }
 
@@ -296,6 +323,7 @@ class SubscriptionService extends ChangeNotifier
     // purchase is not completed, so Play delivers it again.
     await _saveSubscriptionStatus(next);
     _currentSubscription = next;
+    _purchaseToken = token.isEmpty ? null : token;
     notifyListeners();
     debugPrint('Subscription updated: ${_currentSubscription.id}');
   }
@@ -314,25 +342,39 @@ class SubscriptionService extends ChangeNotifier
   Future<void> _loadSubscriptionStatus() async {
     final prefs = await SharedPreferences.getInstance();
     final subscriptionDataString = prefs.getString(_prefsKey);
+    if (subscriptionDataString == null) return;
 
-    if (subscriptionDataString != null) {
+    SubscriptionModel loaded;
+    var hadLegacyToken = false;
+    try {
+      final subscriptionData =
+          jsonDecode(subscriptionDataString) as Map<String, dynamic>;
+      hadLegacyToken = subscriptionData.containsKey('purchaseToken');
+      loaded = SubscriptionModel.fromJson(subscriptionData);
+    } catch (e) {
+      debugPrint('Error loading subscription status: $e');
+      _currentSubscription = SubscriptionModel.defaultFree;
+      return;
+    }
+
+    var needsWrite = hadLegacyToken;
+    final expiry = loaded.expiry;
+    if (loaded.status == SubscriptionStatus.active &&
+        expiry != null &&
+        expiry.isBefore(DateTime.now())) {
+      loaded = loaded.copyWith(status: SubscriptionStatus.expired);
+      needsWrite = true;
+    }
+    _currentSubscription = loaded;
+
+    // Older versions stored the purchase token here. Rewrite the record without
+    // it (the model has no token field). A failed write must not lose the
+    // loaded status; the rewrite is tried again on the next load.
+    if (needsWrite) {
       try {
-        final subscriptionData =
-            jsonDecode(subscriptionDataString) as Map<String, dynamic>;
-        _currentSubscription = SubscriptionModel.fromJson(subscriptionData);
-
-        final expiry = _currentSubscription.expiry;
-        if (_currentSubscription.status == SubscriptionStatus.active &&
-            expiry != null &&
-            expiry.isBefore(DateTime.now())) {
-          _currentSubscription = _currentSubscription.copyWith(
-            status: SubscriptionStatus.expired,
-          );
-          await _saveSubscriptionStatus(_currentSubscription);
-        }
+        await _saveSubscriptionStatus(loaded);
       } catch (e) {
-        debugPrint('Error loading subscription status: $e');
-        _currentSubscription = SubscriptionModel.defaultFree;
+        debugPrint('Error rewriting subscription status: $e');
       }
     }
   }
@@ -358,5 +400,6 @@ class SubscriptionService extends ChangeNotifier
     _subscription = null;
     _subscriptionAttached = false;
     _isInitialized = false;
+    _purchaseToken = null;
   }
 }
