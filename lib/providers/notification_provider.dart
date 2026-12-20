@@ -52,6 +52,7 @@ import '../services/notification_queries.dart'
 import '../services/notification_queries.dart'
     as queries
     show displayChannelName;
+import '../services/inbox_loader.dart' show InboxLoader;
 
 import '../services/rule_suggestions.dart'
     show RuleSuggestion, SuggestionEngine;
@@ -225,6 +226,32 @@ class NotificationProvider with ChangeNotifier {
     loadHistory: loadHistory,
     isDisposed: () => _disposed,
   );
+
+  /// Reading the active list and history from the database, and paging.
+  late final InboxLoader _loader = InboxLoader(
+    store: _store,
+    retention: _retention,
+    fromRow: _fromDbNotification,
+    fromHistoryRow: _fromDbNotificationHistory,
+    keyOf: _snoozeKey,
+    isAllowed: _isNotificationAllowed,
+    excludedApps: () => _notificationService.getExcludedApps(),
+    excludedChannels: () => _notificationService.getExcludedChannelKeys(),
+    active: () => _notifications,
+    replaceActive: (active) => _notifications = active,
+    replaceHistory: (history) => _notificationHistory = history,
+    noteRowId: (rowId) {
+      if (rowId > _lastRowId) _lastRowId = rowId;
+    },
+    adoptStored: (rows) {
+      _ledger.adopt(rows);
+      unawaited(_ledger.removeLegacyKeys());
+    },
+    isDisposed: () => _disposed,
+    retryDelay: () => loadRetryDelay,
+    onActiveLoaded: _updatePersistentSummaryNotification,
+    onChanged: notifyListeners,
+  );
   bool _isInitialized = false;
   bool _disposed = false;
   StreamSubscription<AppNotification>? _subscription;
@@ -245,8 +272,6 @@ class NotificationProvider with ChangeNotifier {
 
   /// How long to wait for replayed events before giving up on acknowledging.
   static Duration replayFlushTimeout = const Duration(seconds: 30);
-  String? _notificationsLoadError;
-  String? _historyLoadError;
 
   // Throttle rapid notifyListeners() calls triggered by frequent updates
   // (e.g. ongoing progress notifications that arrive many times per second).
@@ -265,24 +290,21 @@ class NotificationProvider with ChangeNotifier {
   bool get isInitialized => _isInitialized;
   NotificationService get notificationService => _notificationService;
 
-  bool _isLoadingMore = false;
-  bool _hasMoreData = true; // Assuming initially there's more data to load
-  int _paginationOffset = 0;
   String? _initError;
 
   // Rate limiting for debug logs
   DateTime? _lastLogTime;
   String? _lastLoggedNotificationId;
 
-  bool get isLoadingMore => _isLoadingMore;
-  bool get hasMoreData => _hasMoreData;
+  bool get isLoadingMore => _loader.isLoadingMore;
+  bool get hasMoreData => _loader.hasMoreData;
   String? get initError => _initError;
 
   /// Why the last database read failed (after one automatic retry), or null.
-  String? get loadError => _notificationsLoadError ?? _historyLoadError;
+  String? get loadError => _loader.loadError;
 
   /// Why the last history read failed (after one retry), or null.
-  String? get historyLoadError => _historyLoadError;
+  String? get historyLoadError => _loader.historyLoadError;
 
   @override
   void notifyListeners() {
@@ -701,122 +723,16 @@ class NotificationProvider with ChangeNotifier {
 
   /// With [merge], items already in memory (for example new ones from the
   /// listener) that are not in the database yet are kept.
-  Future<void> _loadNotifications({bool merge = false}) async {
-    debugPrint('NotificationProvider: Loading notifications from database...');
-    for (var attempt = 0; attempt < 2; attempt++) {
-      try {
-        final dbNotifs = await _store.getAllNotifications();
-        final exclusionSets = await Future.wait<Set<String>>([
-          _notificationService.getExcludedApps(),
-          _notificationService.getExcludedChannelKeys(),
-        ]);
-        if (_disposed) return;
-        for (final row in dbNotifs) {
-          if (row.rowId > _lastRowId) _lastRowId = row.rowId;
-        }
-        _ledger.adopt(dbNotifs);
-        unawaited(_ledger.removeLegacyKeys());
-        final excludedApps = exclusionSets[0];
-        final excludedChannels = exclusionSets[1];
-        final loaded =
-            dbNotifs
-                .map(_fromDbNotification)
-                .where(
-                  (n) =>
-                      _isNotificationAllowed(n, excludedApps, excludedChannels),
-                )
-                .toList();
-        if (merge) {
-          final loadedKeys = {for (final n in loaded) _snoozeKey(n)};
-          // The in-memory copy of an item is at least as new as the stored one.
-          final inMemory = {for (final n in _notifications) _snoozeKey(n): n};
-          _notifications = [
-            for (final n in loaded) inMemory[_snoozeKey(n)] ?? n,
-            for (final n in _notifications)
-              if (!loadedKeys.contains(_snoozeKey(n))) n,
-          ];
-        } else {
-          _notifications = loaded;
-        }
-        _paginationOffset = dbNotifs.length;
-        _notifications.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-        _notificationsLoadError = null;
-        debugPrint(
-          'NotificationProvider: Loaded ${_notifications.length} notifications from database (${dbNotifs.length - _notifications.length} filtered by exclusion).',
-        );
-        break;
-      } catch (e) {
-        // A failed read (locked or busy database) must not delete saved data.
-        // Keep what is in memory, try once more, then report the error.
-        debugPrint('NotificationProvider: Error loading notifications: $e');
-        if (attempt == 0) {
-          await Future<void>.delayed(loadRetryDelay);
-          if (_disposed) return;
-        } else {
-          _notificationsLoadError = 'Could not load notifications: $e';
-        }
-      }
-    }
-    _updatePersistentSummaryNotification();
-    notifyListeners();
-  }
+  Future<void> _loadNotifications({bool merge = false}) =>
+      _loader.loadNotifications(merge: merge);
 
   @visibleForTesting
   set debugLastHistoryLoadAt(DateTime? value) =>
       _retention.lastHistoryLoadAt = value;
 
-  Future<void> _loadHistoryIfStale() async {
-    final due = _retention.historyReloadDue;
-    if (_disposed) return;
-    if (due) {
-      await loadHistory();
-    }
-  }
+  Future<void> _loadHistoryIfStale() => _loader.loadHistoryIfStale(loadHistory);
 
-  Future<void> loadHistory() async {
-    debugPrint('NotificationProvider: Loading history from database...');
-    _retention.lastHistoryLoadAt = DateTime.now();
-    // Re-read the retention settings so changes from the settings screens
-    // take effect without restarting the app.
-    await _retention.refreshSettings();
-    if (_disposed) return;
-
-    for (var attempt = 0; attempt < 2; attempt++) {
-      try {
-        await _retention.pruneIfDue();
-        // "Forever" (0), globally or for one app, is never pruned.
-        final rows = await _store.getAllHistory();
-        if (_disposed) return;
-        // Newest archived first: the order they were deleted in.
-        rows.sort(
-          (a, b) => (b.archivedAt ?? b.timestamp).compareTo(
-            a.archivedAt ?? a.timestamp,
-          ),
-        );
-        for (final row in rows) {
-          // Archived rows share the id space of active ones: never hand out
-          // an id that a history row holds (a restore brings the row back).
-          if (row.rowId > _lastRowId) _lastRowId = row.rowId;
-        }
-        _notificationHistory = rows.map(_fromDbNotificationHistory).toList();
-        _historyLoadError = null;
-        debugPrint(
-          'NotificationProvider: Loaded ${_notificationHistory.length} history entries from database.',
-        );
-        break;
-      } catch (e) {
-        // Keep the saved history; a failed read must not delete it.
-        debugPrint('NotificationProvider: Error loading history: $e');
-        if (attempt == 0) {
-          await Future<void>.delayed(loadRetryDelay);
-          if (_disposed) return;
-        } else {
-          _historyLoadError = 'Could not load history: $e';
-        }
-      }
-    }
-    notifyListeners();
-  }
+  Future<void> loadHistory() => _loader.loadHistory();
 
   /// How many days history is kept for apps without their own setting.
   /// 0 means forever.
@@ -1322,17 +1238,7 @@ class NotificationProvider with ChangeNotifier {
   Future<List<AppNotification>> getPaginatedNotifications(
     int page,
     int pageSize,
-  ) async {
-    // final allNotifications = await _notificationService.getNotifications(); // Remove this line
-    // Use the database to get paginated notifications instead
-    final newNotifications = await _store.getPaginatedNotifications(
-      page * pageSize, // Offset
-      pageSize, // Limit
-    );
-    return newNotifications
-        .map(_fromDbNotification)
-        .toList(); // Map DB results to AppNotification
-  }
+  ) => _loader.getPaginatedNotifications(page, pageSize);
 
   // Clear notifications for a specific app, returns the cleared list for undo
   Future<List<AppNotification>> clearAppNotifications(String packageName) =>
@@ -1390,55 +1296,17 @@ class NotificationProvider with ChangeNotifier {
       knownNotificationChannels(_notifications, _notificationHistory);
 
   void setLoadingMore(bool value) {
-    _isLoadingMore = value;
+    _loader.setLoadingMore(value);
     notifyListeners();
   }
 
   void setHasMoreData(bool value) {
-    _hasMoreData = value;
+    _loader.setHasMoreData(value);
     notifyListeners();
   }
 
   // Add load more notifications method
-  Future<bool> loadMoreNotifications() async {
-    if (_isLoadingMore || !_hasMoreData) return false;
-
-    _isLoadingMore = true;
-    notifyListeners();
-
-    final pageSize = 20;
-    try {
-      final newNotifications = await _store.getPaginatedNotifications(
-        _paginationOffset,
-        pageSize,
-      );
-      _paginationOffset += newNotifications.length;
-
-      final exclusionSets = await Future.wait<Set<String>>([
-        _notificationService.getExcludedApps(),
-        _notificationService.getExcludedChannelKeys(),
-      ]);
-      final excludedApps = exclusionSets[0];
-      final excludedChannels = exclusionSets[1];
-      final filtered =
-          newNotifications
-              .map(_fromDbNotification)
-              .where(
-                (n) =>
-                    _isNotificationAllowed(n, excludedApps, excludedChannels),
-              )
-              .toList();
-      _notifications.addAll(filtered);
-
-      _hasMoreData =
-          newNotifications.length ==
-          pageSize; // Assume more data if we got a full page
-      return _hasMoreData;
-    } finally {
-      _isLoadingMore = false;
-      notifyListeners();
-    }
-  }
+  Future<bool> loadMoreNotifications() => _loader.loadMoreNotifications();
 
   // Send a test notification
   Future<void> sendTestNotification({
