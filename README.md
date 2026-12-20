@@ -15,8 +15,8 @@ A centralized Flutter application for capturing, organizing, and managing notifi
 - **Channel Controls**: Long press a notification to stop saving its channel or open the system channel settings. Settings lists every channel, and excluded apps have a Remove button; apps that are no longer installed are dropped from that list
 - **Single Status Notification**: One persistent notification shows icons of the latest apps and how many notifications are saved
 - **Dashmon Integration**: View notification statistics and patterns with Dashmon integration
-- **AI Rules (premium)**: Type a sentence and the Rules screen turns it into a notification rule that you confirm before it is saved. `worker/` holds the Cloudflare Worker that does this for premium subscribers
-- **Privacy Focused**: Notifications stay on your device. Nothing leaves it unless you export or back up, share a notification, or use the AI rule helper (it sends the sentence you type, your app names and your Play subscription token to the Worker and on to OpenAI, never notification text). Android cloud backup is off
+- **AI Rules (free while the app is in testing, premium later)**: Type a sentence and the Rules screen turns it into a notification rule that you confirm before it is saved. `worker/` holds the Cloudflare Worker that does this for premium subscribers
+- **Privacy Focused**: Notifications stay on your device. Nothing leaves it unless you export or back up, share a notification, or use the AI rule helper (it sends the sentence you type, your app names and, once premium is on, your Play subscription token to the Worker and on to OpenAI, never notification text). Android cloud backup is off
 
 ## Roadmap
 
