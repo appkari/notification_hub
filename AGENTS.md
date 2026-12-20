@@ -120,18 +120,18 @@ flutter test                             # run tests
 
 Codemagic watches git tags and handles all builds + Play Store deploys. The workflows live in `codemagic.yaml` at the repo root (edit that file, not the Codemagic UI). Flutter is pinned there as `flutter_pin` and a script fails the build if it differs from `.fvmrc`, so change both in the same PR as any toolchain upgrade, never to a floating value like `stable`. Java 21 is set in the same file.
 
-Prod tags build the production flavor and upload to the Play **internal** track; the promote workflow then moves the same release to **alpha** (below). Version bumps go through a PR (`scripts/release.sh` pushes straight to `main`, so for a protected flow bump `pubspec.yaml` in a PR, merge it, then tag the merged `main` commit `prod@X.Y.Z`).
+Prod tags build the production flavor and upload to the Play **internal** track; the promote workflow then moves the same release to **alpha** (below). The prod workflow fails at its first step unless the tagged commit is on `origin/main`, and runs `flutter analyze` before the tests and the build.
 
-**Creating a release (manual):**
+**Creating a release (manual).** Nothing pushes to `main`, and nothing pushes a tag unless `--push` is given:
 ```bash
-# Dev release (any branch)
-bash scripts/release.sh dev
-
-# Prod release (must be on main)
-bash scripts/release.sh prod
+# 1. Version bump: branch release/bump-X.Y.Z from origin/dev, commit, push, PR to dev
+bash scripts/release.sh bump 1.4.10        # or: major | minor | patch
+# 2. Merge the PR, then merge dev into main through your normal flow
+# 3. On the merged main commit: annotated tag prod@X.Y.Z (prints the push command)
+git switch main && git pull --ff-only
+bash scripts/release.sh tag                # add --push to push the tag (starts the build)
 ```
-
-The script bumps `pubspec.yaml` version, commits, creates a tag (`prod@X.Y.Z` or `dev@X.Y.Z`), and pushes. Codemagic picks up the tag automatically.
+Both steps accept `--dry-run` (runs the checks, changes nothing). `tag` refuses unless the tree is clean, `HEAD` equals `origin/main`, `pubspec.yaml` has the version being tagged, and the tag exists neither locally nor on origin. `bump` refuses on a dirty tree, when the current branch is behind its upstream, when `origin/dev` cannot be fetched, or when `prod@X.Y.Z` already exists; rerunning after a partial run reuses the local bump branch. `tag dev` tags `origin/dev` as `dev@X.Y.Z` the same way. The old one-step `release.sh prod|dev` is refused. Tests for the script: `bash scripts/test_release.sh` (throwaway repos, not run in CI).
 
 **Auto promotion to closed testing (alpha):** every `prod@*` tag also runs the `Promote Play release` workflow. It waits (up to about 50 minutes) until Codemagic has put that version code on the internal track, then promotes it to alpha as `completed`, without rebuilding. If the Codemagic build fails, nothing is promoted and the run fails. It can also be run by hand from the Actions tab with other tracks, a version code or a draft status. It uses the repo secret `PLAY_STORE_SERVICE_ACCOUNT`. Whether Play sends the release to review depends on the track and on Managed publishing in the Play Console.
 
