@@ -8,6 +8,7 @@ import 'package:notihub/models/subscription_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/providers/subscription_provider.dart';
 import 'package:notihub/screens/rules_screen.dart';
+import 'package:notihub/screens/subscription_screen.dart';
 import 'package:notihub/services/ai_rule_client.dart';
 import 'package:notihub/services/notification_store.dart';
 import 'package:notihub/services/subscription_service.dart';
@@ -70,8 +71,11 @@ class FakeGateway extends ChangeNotifier implements SubscriptionGateway {
 
   @override
   Future<void> initialize() async {}
+  int statusRefreshCount = 0;
   @override
-  Future<void> refreshSubscriptionStatus() async {}
+  Future<void> refreshSubscriptionStatus() async {
+    statusRefreshCount++;
+  }
 
   @override
   Future<void> refreshFromPlay({bool throttled = false}) async {
@@ -252,7 +256,7 @@ void main() {
       expect(jsonDecode(bodies.single)['purchaseToken'], 'play-token');
     });
 
-    testWidgets('sends no token and no banner when the gate is off', (
+    testWidgets('gate off: still sends the token when there is one', (
       tester,
     ) async {
       final gateway =
@@ -261,6 +265,21 @@ void main() {
             ..currentSubscription = sub(
               endDate: DateTime.now().add(const Duration(days: 3)),
             );
+      final bodies = await pumpAndCreate(
+        tester,
+        gateway: gateway,
+        requirePremium: false,
+      );
+      expect(bodies, hasLength(1));
+      expect(jsonDecode(bodies.single)['purchaseToken'], 'play-token');
+      expect(find.text('Upgrade'), findsNothing);
+      expect(gateway.refreshCount, 0);
+    });
+
+    testWidgets('gate off, no subscription: no token and no banner', (
+      tester,
+    ) async {
+      final gateway = FakeGateway();
       final bodies = await pumpAndCreate(
         tester,
         gateway: gateway,
@@ -342,6 +361,23 @@ void main() {
     });
   });
 
+  group('SubscriptionScreen', () {
+    testWidgets('Restore purchases asks the service to restore', (
+      tester,
+    ) async {
+      final gateway = FakeGateway();
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SubscriptionProvider>(
+          create: (_) => SubscriptionProvider(service: gateway),
+          child: const MaterialApp(home: SubscriptionScreen()),
+        ),
+      );
+      await tester.tap(find.text('Restore purchases'));
+      await tester.pumpAndSettle();
+      expect(gateway.statusRefreshCount, 1);
+    });
+  });
+
   group('SubscriptionService', () {
     late FakeIap iap;
     late List<String> writes;
@@ -373,7 +409,7 @@ void main() {
       }
     }
 
-    test('completes only after a successful save', () async {
+    test('completes after a successful save', () async {
       await service.initialize();
       final purchase = iap.purchase('GPA.1', PurchaseStatus.purchased);
       iap.emit([purchase]);
@@ -386,24 +422,22 @@ void main() {
       expect(service.currentSubscription.currency, 'INR');
     });
 
-    test(
-      'a failed save leaves the purchase open and it can be redelivered',
-      () async {
-        await service.initialize();
-        failWrites = true;
-        final purchase = iap.purchase('GPA.1', PurchaseStatus.purchased);
-        iap.emit([purchase]);
-        await settle();
-        expect(iap.completed, isEmpty);
-        expect(service.currentSubscription.isPremium, isFalse);
+    test('a failed save still completes the purchase', () async {
+      await service.initialize();
+      failWrites = true;
+      final purchase = iap.purchase('GPA.1', PurchaseStatus.purchased);
+      iap.emit([purchase]);
+      await settle();
+      expect(iap.completed, [purchase]);
+      expect(service.currentSubscription.isPremium, isFalse);
+      expect(service.purchaseToken, 'token-GPA.1');
 
-        failWrites = false;
-        iap.emit([purchase]);
-        await settle();
-        expect(iap.completed, [purchase]);
-        expect(service.currentSubscription.isPremium, isTrue);
-      },
-    );
+      // The next restore saves the record from what Play still reports.
+      failWrites = false;
+      iap.owned = [iap.purchase('GPA.1', PurchaseStatus.restored)];
+      await service.refreshFromPlay();
+      expect(service.currentSubscription.isPremium, isTrue);
+    });
 
     test('pending sets the flag, canceled and error clear it', () async {
       await service.initialize();
@@ -469,11 +503,9 @@ void main() {
             ).toJson(),
           ),
         });
+        // Play still reports the order, so the startup restore reactivates it.
+        iap.owned = [iap.purchase('GPA.1', PurchaseStatus.restored)];
         await service.initialize();
-        expect(service.currentSubscription.status, SubscriptionStatus.expired);
-        expect(service.currentSubscription.isPremium, isFalse);
-
-        iap.emit([iap.purchase('GPA.1', PurchaseStatus.restored)]);
         await settle();
         final s = service.currentSubscription;
         expect(s.isPremium, isTrue);
@@ -685,15 +717,16 @@ void main() {
 
     group('restore policy', () {
       late DateTime clock;
-      late bool gate;
 
       SubscriptionService make({
         Duration throttle = const Duration(minutes: 5),
       }) {
         final svc = SubscriptionService.forTesting(
           iap,
-          write: (j) async => writes.add(j),
-          gateOn: () => gate,
+          write: (j) async {
+            if (failWrites) throw StateError('disk full');
+            writes.add(j);
+          },
           now: () => clock,
           resumeThrottle: throttle,
         );
@@ -703,52 +736,137 @@ void main() {
 
       setUp(() {
         clock = DateTime(2026, 6, 1);
-        gate = false;
       });
 
-      test('gate off and not premium: resume makes no Play calls', () async {
+      test('a free user is restored on resume too', () async {
         final svc = make();
         await svc.initialize();
-        final restores = iap.restoreCalls;
-        final checks = iap.availableCalls;
+        expect(iap.restoreCalls, 1);
+        clock = clock.add(const Duration(minutes: 6));
         await svc.refreshFromPlay(throttled: true);
-        expect(iap.restoreCalls, restores);
-        expect(iap.availableCalls, checks);
+        expect(iap.restoreCalls, 2);
       });
 
-      test('gate off, products missing: startup does not restore', () async {
-        iap.noProducts = true;
-        await make().initialize();
-        expect(iap.restoreCalls, 0);
-      });
-
-      test('gate on: restores even when products are missing', () async {
-        gate = true;
+      test('restores even when products are missing', () async {
         iap.noProducts = true;
         await make().initialize();
         expect(iap.restoreCalls, 1);
       });
 
-      test(
-        'stored premium status restores on resume with the gate off',
-        () async {
+      test('refreshSubscriptionStatus restores purchases', () async {
+        final svc = make();
+        await svc.initialize();
+        iap.owned = [iap.purchase('GPA.1', PurchaseStatus.restored)];
+        await svc.refreshSubscriptionStatus();
+        expect(iap.restoreCalls, 2);
+        expect(svc.currentSubscription.isPremium, isTrue);
+        expect(svc.purchaseToken, 'token-GPA.1');
+      });
+
+      group('revoked premium', () {
+        Future<SubscriptionService> premiumStart() async {
           final end = DateTime.now().add(const Duration(days: 5));
           SharedPreferences.setMockInitialValues({
             'subscription_data': jsonEncode(
               sub(endDate: end, nextBillingDate: end).toJson(),
             ),
           });
+          iap.owned = [iap.purchase('GPA.1', PurchaseStatus.restored)];
           final svc = make();
           await svc.initialize();
-          expect(iap.restoreCalls, 1);
-          clock = clock.add(const Duration(minutes: 6));
-          await svc.refreshFromPlay(throttled: true);
-          expect(iap.restoreCalls, 2);
-        },
-      );
+          expect(svc.currentSubscription.isPremium, isTrue);
+          expect(svc.purchaseToken, 'token-GPA.1');
+          return svc;
+        }
+
+        test('a restore without the product clears premium', () async {
+          final svc = await premiumStart();
+          iap.owned = [];
+          writes.clear();
+          await svc.refreshFromPlay();
+          expect(svc.currentSubscription.isPremium, isFalse);
+          expect(svc.purchaseToken, isNull);
+          final saved = SubscriptionModel.fromJson(
+            jsonDecode(writes.last) as Map<String, dynamic>,
+          );
+          expect(saved.isPremium, isFalse);
+        });
+
+        test('a restore with only another product clears premium', () async {
+          final svc = await premiumStart();
+          final other = iap.purchase('GPA.9', PurchaseStatus.restored);
+          iap.owned = [
+            PurchaseDetails(
+              purchaseID: other.purchaseID,
+              productID: 'something_else',
+              verificationData: other.verificationData,
+              transactionDate: '0',
+              status: PurchaseStatus.restored,
+            ),
+          ];
+          await svc.refreshFromPlay();
+          expect(svc.currentSubscription.isPremium, isFalse);
+        });
+
+        test('refreshSubscriptionStatus clears premium too', () async {
+          final svc = await premiumStart();
+          iap.owned = [];
+          await svc.refreshSubscriptionStatus();
+          expect(svc.currentSubscription.isPremium, isFalse);
+        });
+
+        test('store unreachable keeps premium (grace)', () async {
+          final svc = await premiumStart();
+          iap.owned = [];
+          iap.available = false;
+          await svc.refreshFromPlay();
+          expect(svc.currentSubscription.isPremium, isTrue);
+
+          iap.available = true;
+          iap.restoreThrows = true;
+          await svc.refreshFromPlay();
+          expect(svc.currentSubscription.isPremium, isTrue);
+          expect(svc.purchaseToken, 'token-GPA.1');
+        });
+
+        test('a store error during the restore keeps premium', () async {
+          final svc = await premiumStart();
+          iap.owned = [
+            iap.purchase('GPA.1', PurchaseStatus.error)
+              ..pendingCompletePurchase = false,
+          ];
+          await svc.refreshFromPlay();
+          expect(svc.currentSubscription.isPremium, isTrue);
+        });
+
+        test('a failed clear keeps the record and tries again', () async {
+          final svc = await premiumStart();
+          iap.owned = [];
+          failWrites = true;
+          await svc.refreshFromPlay();
+          expect(svc.currentSubscription.isPremium, isTrue);
+          failWrites = false;
+          await svc.refreshFromPlay();
+          expect(svc.currentSubscription.isPremium, isFalse);
+        });
+      });
+
+      test('stored premium status restores on resume', () async {
+        final end = DateTime.now().add(const Duration(days: 5));
+        SharedPreferences.setMockInitialValues({
+          'subscription_data': jsonEncode(
+            sub(endDate: end, nextBillingDate: end).toJson(),
+          ),
+        });
+        final svc = make();
+        await svc.initialize();
+        expect(iap.restoreCalls, 1);
+        clock = clock.add(const Duration(minutes: 6));
+        await svc.refreshFromPlay(throttled: true);
+        expect(iap.restoreCalls, 2);
+      });
 
       test('resume restores are throttled', () async {
-        gate = true;
         final svc = make();
         await svc.initialize();
         expect(iap.restoreCalls, 1);
@@ -764,7 +882,6 @@ void main() {
       });
 
       test('a restore in flight is joined, also during initialize', () async {
-        gate = true;
         iap.restoreBlocker = Completer<void>();
         final svc = make();
         final init = svc.initialize();
@@ -780,7 +897,6 @@ void main() {
       });
 
       test('a restore that finds nothing drops the stale token', () async {
-        gate = true;
         iap.owned = [iap.purchase('GPA.1', PurchaseStatus.restored)];
         final svc = make();
         await svc.initialize();
@@ -792,7 +908,6 @@ void main() {
       });
 
       test('a failed restore keeps a good token', () async {
-        gate = true;
         iap.owned = [iap.purchase('GPA.1', PurchaseStatus.restored)];
         final svc = make();
         await svc.initialize();
@@ -803,7 +918,6 @@ void main() {
       });
 
       test('an empty token does not replace a good one', () async {
-        gate = true;
         final svc = make();
         await svc.initialize();
         iap.emit([iap.purchase('GPA.1', PurchaseStatus.purchased)]);
@@ -816,7 +930,6 @@ void main() {
       test(
         'no order id: a restart restore keeps the dates (grace, not a new period)',
         () async {
-          gate = true;
           iap.emit([]);
           await make().initialize();
           final purchase = iap.purchase(null, PurchaseStatus.purchased);
@@ -834,7 +947,6 @@ void main() {
           final restarted = SubscriptionService.forTesting(
             iap2,
             write: (_) async {},
-            gateOn: () => true,
           );
           addTearDown(() async {
             restarted.detach();
@@ -855,20 +967,17 @@ void main() {
   group('SubscriptionProvider resume', () {
     late FakeIap iap;
     late DateTime clock;
-    late bool gate;
 
     setUp(() {
       SharedPreferences.setMockInitialValues({});
       iap = FakeIap();
       clock = DateTime(2026, 6, 1);
-      gate = false;
     });
 
     Future<SubscriptionProvider> boot(WidgetTester tester) async {
       final svc = SubscriptionService.forTesting(
         iap,
         write: (_) async {},
-        gateOn: () => gate,
         now: () => clock,
       );
       final p = SubscriptionProvider(service: svc);
@@ -891,29 +1000,9 @@ void main() {
       });
     }
 
-    testWidgets('gate off: resume does nothing and never flickers isLoading', (
+    testWidgets('resume restores, throttled, without loading state', (
       tester,
     ) async {
-      final p = await boot(tester);
-      addTearDown(p.dispose);
-      final restores = iap.restoreCalls;
-      final checks = iap.availableCalls;
-      var notified = 0;
-      p.addListener(() => notified++);
-      for (var i = 0; i < 3; i++) {
-        await resume(tester);
-        clock = clock.add(const Duration(minutes: 10));
-      }
-      expect(iap.restoreCalls, restores);
-      expect(iap.availableCalls, checks);
-      expect(notified, 0);
-      expect(p.isLoading, isFalse);
-    });
-
-    testWidgets('gate on: resume restores, throttled, without loading state', (
-      tester,
-    ) async {
-      gate = true;
       final p = await boot(tester);
       addTearDown(p.dispose);
       expect(iap.restoreCalls, 1);
@@ -929,7 +1018,6 @@ void main() {
     });
 
     testWidgets('dispose removes the lifecycle observer', (tester) async {
-      gate = true;
       final p = await boot(tester);
       p.dispose();
       final restores = iap.restoreCalls;
@@ -977,7 +1065,7 @@ class FakeIap implements InAppPurchase {
       ),
       transactionDate: '0',
       status: status,
-    )..pendingCompletePurchase = true;
+    )..pendingCompletePurchase = status != PurchaseStatus.pending;
   }
 
   void emit(List<PurchaseDetails> list) => _controller.add(list);

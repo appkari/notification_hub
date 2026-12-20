@@ -76,13 +76,17 @@ class _RulesScreenState extends State<RulesScreen> {
       });
       return;
     }
-    // The token is only needed when the Worker checks subscriptions. It is
-    // read from memory when the request is made, never from storage.
+    // The token is read from memory when the request is made, never from
+    // storage. With the switch on it is required (one more restore is tried
+    // when missing). With the switch off it is still sent when there is one;
+    // the Worker ignores it until its own check is turned on.
     final subscription = _subscription(context);
     final PurchaseTokenSource? tokenSource =
         widget.requirePremium && subscription != null
             ? subscription.purchaseTokenForRequest
             : null;
+    final String? knownToken =
+        tokenSource == null ? subscription?.purchaseToken : null;
     setState(() {
       _busy = true;
       _error = null;
@@ -93,6 +97,7 @@ class _RulesScreenState extends State<RulesScreen> {
       rule = await _client.createRule(
         sentence,
         apps: provider.knownAppNames,
+        purchaseToken: knownToken,
         tokenSource: tokenSource,
       );
     } on AiRuleException catch (e) {
