@@ -131,3 +131,9 @@ test("a Play outage is a server error, not 'no subscription'", async () => {
   const r = await handle(req({ text: "hide a", purchaseToken: "t" }), e);
   assert.equal(r.status, 502);
 });
+
+test("a KV read error does not turn a good answer into an error", async () => {
+  const RATE = { get: async () => { throw new Error("kv down"); }, put: async () => { throw new Error("kv down"); } };
+  const r = await handle(withIp("4.4.4.4"), { ...env, RATE }, ai(goodRule));
+  assert.equal(r.status, 200);
+});
