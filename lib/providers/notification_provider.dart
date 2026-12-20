@@ -33,11 +33,12 @@ import '../models/message_key.dart' show MessageKey;
 import '../models/rule_model.dart' show Rule;
 import '../services/blocked_log_store.dart' show BlockedLogStore;
 import '../services/rule_engine.dart'
-    show RuleOutcome, StoredRule, evaluateRules, firstIgnoringRule;
+    show StoredRule, evaluateRules, firstIgnoringRule;
+import '../services/ingest_pipeline.dart' show IngestAction, IngestPipeline;
 import '../services/rule_store.dart' show RuleStore;
 import '../services/home_widget_sync.dart' show HomeWidgetSync;
 import '../utils/quiet_hours.dart'
-    show DigestSummary, QuietHoursConfig, quietWindowEnd, summarizeDigest;
+    show DigestSummary, QuietHoursConfig, summarizeDigest;
 import '../utils/widget_summary.dart' show WidgetSummary;
 import '../utils/history_retention.dart'
     show
@@ -321,18 +322,8 @@ class NotificationProvider with ChangeNotifier {
   /// a key (only a test or an old caller sends one) falls back to the newest
   /// row with this package and id. Anything else is another message and gets a
   /// row of its own.
-  int _liveIndex(AppNotification n) {
-    var best = -1;
-    for (var i = 0; i < _notifications.length; i++) {
-      final e = _notifications[i];
-      if (e.packageName != n.packageName || e.id != n.id) continue;
-      if (n.key != null && e.key != n.key) continue;
-      if (best == -1 || e.timestamp.isAfter(_notifications[best].timestamp)) {
-        best = i;
-      }
-    }
-    return best;
-  }
+  int _liveIndex(AppNotification n) =>
+      IngestPipeline.liveIndex(_notifications, n);
 
   /// The saved notifications, without the ones a snooze rule is hiding and
   /// the ones quiet hours are holding for the digest.
@@ -390,22 +381,6 @@ class NotificationProvider with ChangeNotifier {
         .map((n) => _heldUntil[_snoozeKey(n)]!)
         .reduce((a, b) => a < b ? a : b);
     return DateTime.fromMillisecondsSinceEpoch(ms);
-  }
-
-  /// The end of the window that holds [n] now, or null when [n] is not held.
-  /// The time of posting decides, not the time of processing, so a post that
-  /// waited in the Android queue while the app was closed is judged as of when
-  /// it arrived. A window that has already ended holds nothing.
-  DateTime? _holdEnd(AppNotification n, {required bool important}) {
-    if (important) return null;
-    if (!_quiet.hasWindow || !_lowPriorityApps.contains(n.packageName)) {
-      return null;
-    }
-    final now = _clock();
-    final at = n.timestamp.isAfter(now) ? now : n.timestamp;
-    final end = quietWindowEnd(_quiet, at);
-    if (end == null || !end.isAfter(now)) return null;
-    return end;
   }
 
   Future<void> _saveHeld() => _tracked(() async {
@@ -1274,30 +1249,6 @@ class NotificationProvider with ChangeNotifier {
     }
   }
 
-  /// The newest active row that [n] repeats: same app, channel, title and
-  /// text, a different id, posted within [repeatWindow]. Null when off, when
-  /// the text is empty, or when nothing matches.
-  int _repeatIndex(AppNotification n) {
-    if (!_collapseRepeats || (n.title.isEmpty && n.body.isEmpty)) return -1;
-    var best = -1;
-    for (var i = 0; i < _notifications.length; i++) {
-      final e = _notifications[i];
-      if (e.isRemoved ||
-          e.packageName != n.packageName ||
-          e.id == n.id ||
-          e.channelId != n.channelId ||
-          e.title != n.title ||
-          e.body != n.body) {
-        continue;
-      }
-      if (n.timestamp.difference(e.timestamp).abs() > repeatWindow) continue;
-      if (best == -1 || e.timestamp.isAfter(_notifications[best].timestamp)) {
-        best = i;
-      }
-    }
-    return best;
-  }
-
   /// Removes [n] from the tray, and the earlier posts folded into it.
   Future<void> _removeFromTray(AppNotification n) async {
     final folded = _foldedTrayKeys.remove(_snoozeKey(n));
@@ -1323,11 +1274,7 @@ class NotificationProvider with ChangeNotifier {
   /// The time a rule's hours are judged at. A replayed event (from the Android
   /// queue) is judged at the time it was posted, never in the future; a live
   /// one at now.
-  DateTime _ruleTime(AppNotification n) {
-    final now = _clock();
-    if (!n.fromQueue) return now;
-    return n.timestamp.isAfter(now) ? now : n.timestamp;
-  }
+  DateTime _ruleTime(AppNotification n) => IngestPipeline.ruleTime(n, _clock());
 
   /// Saves one new or updated notification, after the rules had their say.
   /// Returns whether the app now holds it (a row stored, updated or folded);
@@ -1338,18 +1285,22 @@ class NotificationProvider with ChangeNotifier {
     bool applyRules = true,
   }) async {
     _forgetFoldedTrayKey(notification.key);
-    // The row this post updates, if it is the live update of one (see
-    // [_liveIndex]); any other post is a new message and gets a row of its own.
-    final existingIdx = _liveIndex(notification);
-    final isUpdate = existingIdx != -1;
-    // Updates are checked too: the new text may match a rule the old one did
-    // not. With no rules there is nothing to check, which keeps rapid progress
-    // updates cheap.
-    final outcome =
-        !applyRules || _rules.isEmpty
-            ? RuleOutcome.none
-            : evaluateRules(_rules, notification, _ruleTime(notification));
-    if (outcome.ignore) {
+    // The pure decision (see [IngestPipeline.decide]); everything below only
+    // carries it out. Nothing changes the rows between the two.
+    final decision = IngestPipeline.decide(
+      post: notification,
+      rows: _notifications,
+      rules: _rules,
+      applyRules: applyRules,
+      collapseRepeats: _collapseRepeats,
+      repeatWindow: repeatWindow,
+      quiet: _quiet,
+      lowPriorityApps: _lowPriorityApps,
+      now: _clock(),
+      wallNowMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    final isUpdate = decision.action == IngestAction.update;
+    if (decision.action == IngestAction.ignore) {
       // A rule says not to keep this one. Note it in the blocked log.
       _logBlockedByRule(notification);
       if (shouldLog) {
@@ -1357,9 +1308,9 @@ class NotificationProvider with ChangeNotifier {
           'NotificationProvider: Notification \\${notification.id} ignored by a rule.',
         );
       }
-      if (isUpdate) {
+      if (decision.index != -1) {
         // The stored version must not stay once the new text is ignored.
-        final gone = _notifications[existingIdx];
+        final gone = _notifications[decision.index];
         _notifications.removeWhere((n) => _sameRow(n, gone));
         _removeSnooze(gone);
         if (_heldUntil.remove(_snoozeKey(gone)) != null) _saveHeld();
@@ -1368,23 +1319,27 @@ class NotificationProvider with ChangeNotifier {
       return false;
     }
 
-    // The same message under a new id: fold it into the row already shown.
-    final repeatIdx = isUpdate ? -1 : _repeatIndex(notification);
     AppNotification? folded;
     int? carriedSnooze;
-    if (repeatIdx != -1) {
-      final existing = _notifications[repeatIdx];
-      if (notification.timestamp.isBefore(existing.timestamp)) {
-        // A late, older copy: nothing to show, but its tray entry must still
-        // go when the row is dismissed.
-        final k = notification.key;
-        if (k != null) {
-          (_foldedTrayKeys[_snoozeKey(existing)] ??= <String>{}).add(k);
-        }
-        return true;
+    if (decision.action == IngestAction.lateRepeat) {
+      // A late, older copy: nothing to show, but its tray entry must still
+      // go when the row is dismissed.
+      final existing = _notifications[decision.index];
+      final k = notification.key;
+      if (k != null) {
+        (_foldedTrayKeys[_snoozeKey(existing)] ??= <String>{}).add(k);
       }
-      folded = existing;
-      carriedSnooze = _snoozedUntil[_snoozeKey(existing)];
+      return true;
+    }
+    if (decision.action == IngestAction.staleReplay) {
+      // A replayed post older than the stored one must not overwrite it.
+      return true;
+    }
+    final repeatIdx =
+        decision.action == IngestAction.fold ? decision.index : -1;
+    if (repeatIdx != -1) {
+      folded = _notifications[repeatIdx];
+      carriedSnooze = _snoozedUntil[_snoozeKey(folded)];
     }
 
     // The row this post is stored in. A folded post takes over the row of the
@@ -1421,12 +1376,7 @@ class NotificationProvider with ChangeNotifier {
         );
       }
     } else if (isUpdate) {
-      final existing = _notifications[existingIdx];
-      // A replayed post older than the stored one must not overwrite it.
-      if (notification.fromQueue &&
-          notification.timestamp.isBefore(existing.timestamp)) {
-        return true;
-      }
+      final existing = _notifications[decision.index];
       // Ongoing notification updated in place (e.g. download/install progress).
       // A replayed post has no icon; keep the one already known.
       // The incoming post never carries the user's bookmark, so keep it.
@@ -1435,7 +1385,7 @@ class NotificationProvider with ChangeNotifier {
         saved: existing.saved,
         rowId: existing.rowId ?? _newRowId(),
       );
-      _notifications[existingIdx] = stored;
+      _notifications[decision.index] = stored;
       if (shouldLog) {
         debugPrint(
           'NotificationProvider: Updated existing notification \\${notification.id} in place.',
@@ -1452,27 +1402,24 @@ class NotificationProvider with ChangeNotifier {
       }
     }
 
-    final snooze = outcome.snoozeMinutes;
-    if (snooze == null) {
+    if (decision.snoozeMinutes == null) {
       // An older snooze on this row must not hide the new post.
       _removeSnooze(stored);
     } else {
       final key = _snoozeKey(stored);
-      final now = DateTime.now().millisecondsSinceEpoch;
       final running = _snoozedUntil[key];
       // A running snooze is not pushed back by each update of the same item.
-      if ((!isUpdate && folded == null) || running == null || running <= now) {
-        _snoozedUntil[key] =
-            DateTime.now()
-                .add(Duration(minutes: snooze))
-                .millisecondsSinceEpoch;
+      if (decision.restartRunningSnooze ||
+          running == null ||
+          running <= decision.snoozeNowMs) {
+        _snoozedUntil[key] = decision.snoozeUntilMs;
         _saveSnoozed();
         _expireSnoozed();
       }
     }
     // Quiet hours: judged on every post, so an older hold for the same app and
     // id never outlives the window it was made for.
-    final holdEnd = _holdEnd(notification, important: outcome.important);
+    final holdEnd = decision.holdEnd;
     final holdKey = _snoozeKey(stored);
     if (holdEnd == null) {
       if (_heldUntil.remove(holdKey) != null) _saveHeld();
