@@ -12,6 +12,7 @@ class HomeWidgetSync {
   HomeWidgetSync({
     Future<void> Function(String json)? send,
     this.delay = const Duration(seconds: 2),
+    this.maxRetries = 3,
   }) : _send = send ?? _sendOverChannel;
 
   /// SharedPreferences key of the opt-in "show latest items" setting.
@@ -21,6 +22,12 @@ class HomeWidgetSync {
 
   final Future<void> Function(String json) _send;
   final Duration delay;
+
+  /// How many times in a row a failed send is retried by itself, each wait
+  /// twice as long as the one before. After that the summary is only kept and
+  /// goes out with the next [schedule] or [flush].
+  final int maxRetries;
+  int _failures = 0;
   Timer? _timer;
   String? _pending;
   String? _lastSent;
@@ -32,6 +39,7 @@ class HomeWidgetSync {
   /// if it differs from what was sent before.
   void schedule(WidgetSummary summary) {
     _pending = summary.encode();
+    _failures = 0;
     _timer?.cancel();
     _timer = Timer(delay, flush);
   }
@@ -46,9 +54,17 @@ class HomeWidgetSync {
     try {
       await _send(json);
       _lastSent = json;
+      _failures = 0;
     } catch (e) {
       // Widget is best effort: not available on tests or if the call fails.
+      // The summary is kept (unless a newer one came in meanwhile), so it is
+      // not lost: stale items must not stay in the widget.
       debugPrint('HomeWidgetSync: could not update widget: $e');
+      _pending ??= json;
+      if (_failures < maxRetries && _timer == null) {
+        _timer = Timer(delay * (1 << _failures), flush);
+      }
+      _failures++;
     }
   }
 
