@@ -7,10 +7,11 @@ OPENAI_MODEL = "gpt-6-luna"
 PLAY_PACKAGE = "in.appkari.notihub"
 PLAY_PRODUCT_ID = "notihub_monthly_premium"
 DAILY_LIMIT = "30"
-# On: only premium subscribers can use the AI, /v1/models is closed and error
-# details are not returned. Keep it in step with kAiRulesRequirePremium in
-# lib/services/ai_rule_client.dart. Use "false" only on a test deployment.
-REQUIRE_SUBSCRIPTION = "true"
+# Off while the app is in testing: the AI is free, /v1/models is open and error
+# details are returned. Set "true" when premium launches, together with
+# kAiRulesRequirePremium in lib/services/ai_rule_client.dart. Also bind RATE
+# below so the daily limit is enforced.
+REQUIRE_SUBSCRIPTION = "false"
 
 # Secrets (set in the Cloudflare dashboard or with `wrangler secret put`):
 #   OPENAI_API_KEY
