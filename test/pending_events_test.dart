@@ -104,4 +104,73 @@ void main() {
     await sub.cancel();
     expect(received, isEmpty);
   });
+
+  Future<void> nativeCall(String method, [Object? args]) async {
+    final data = const StandardMethodCodec().encodeMethodCall(
+      MethodCall(method, args),
+    );
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(channel.name, data, (_) {});
+  }
+
+  test(
+    'a live event keeps its queue time and is not judged as a replay',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            return {
+              'ready': true,
+              'events': [
+                {
+                  ...event('onNotificationReceived', 'live', now, seq: 5),
+                  'live': true,
+                  'postTime':
+                      now
+                          .subtract(const Duration(hours: 5))
+                          .millisecondsSinceEpoch,
+                },
+                {
+                  ...event('onNotificationReceived', 'old', now, seq: 6),
+                  'postTime':
+                      now
+                          .subtract(const Duration(hours: 5))
+                          .millisecondsSinceEpoch,
+                },
+              ],
+            };
+          });
+      final service = NotificationService();
+      final received = <AppNotification>[];
+      final sub = service.notificationsStream.listen(received.add);
+      addTearDown(sub.cancel);
+      final drain = await service.drainPendingEvents(now: now);
+      await pumpEventQueue();
+      expect(drain.upToSeq, 6);
+      final live = received.firstWhere((n) => n.key == 'live');
+      expect(live.fromQueue, isFalse);
+      expect(live.timestamp, now);
+      final replay = received.firstWhere((n) => n.key == 'old');
+      expect(replay.fromQueue, isTrue);
+      expect(replay.timestamp, now.subtract(const Duration(hours: 5)));
+    },
+  );
+
+  test('the native signal is passed on with the icons it carries', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async => null);
+    final service = NotificationService();
+    await service.drainPendingEvents(now: now); // installs the call handler
+    final signals = <Map<String, String>>[];
+    final sub = service.pendingEventSignals.listen(signals.add);
+    addTearDown(sub.cancel);
+    await nativeCall('pendingEventsAvailable');
+    await nativeCall('pendingEventsAvailable', {
+      'icons': {'com.example': 'PNG64'},
+    });
+    await pumpEventQueue();
+    expect(signals, [
+      <String, String>{},
+      {'com.example': 'PNG64'},
+    ]);
+  });
 }

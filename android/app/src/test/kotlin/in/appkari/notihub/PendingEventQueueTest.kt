@@ -32,6 +32,33 @@ class PendingEventQueueTest {
         assertEquals(true, events[0]["fromQueue"])
     }
 
+    @Test fun anUnacknowledgedEventIsReplayedOnceAfterARestart() {
+        val f = file()
+        val first = PendingEventQueue(f)
+        first.append(event(1), "m")
+        val handedOut = first.drainBlocking()!!
+        assertEquals(1, handedOut.size)
+        // The process dies before Dart acknowledges: a new queue reads the same file.
+        val restarted = PendingEventQueue(f)
+        val again = restarted.drainBlocking()!!
+        assertEquals(listOf("t1"), again.map { it["title"] })
+        assertEquals(handedOut[0]["seq"], again[0]["seq"])
+        // It is handed out once per session, not on every drain.
+        assertTrue(restarted.drainBlocking()!!.isEmpty())
+        restarted.acknowledge((again[0]["seq"] as Number).toLong())
+        restarted.flush()
+        assertTrue(PendingEventQueue(f).drainBlocking()!!.isEmpty())
+    }
+
+    @Test fun theLiveFlagIsKept() {
+        val q = PendingEventQueue(file())
+        q.append(event(1) + ("live" to true), "m")
+        q.append(event(2), "m")
+        val events = q.drainBlocking()!!
+        assertEquals(true, events[0]["live"])
+        assertFalse(events[1].containsKey("live"))
+    }
+
     @Test fun drainDoesNotRepeatAndAckRemovesByIdentity() {
         val f = file()
         val q = PendingEventQueue(f)

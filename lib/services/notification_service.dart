@@ -24,6 +24,16 @@ class NotificationService {
   Stream<AppNotification> get notificationsStream =>
       _notificationsStreamController.stream;
 
+  final _pendingSignalsController =
+      StreamController<Map<String, String>>.broadcast();
+
+  /// The Android side queued a live event: drain the queue now. Every event is
+  /// stored natively first and handed over by [drainPendingEvents]; this signal
+  /// only says there is something to fetch. It carries the app icons that were
+  /// not sent before (package name to base64 PNG), because the queue keeps none.
+  Stream<Map<String, String>> get pendingEventSignals =>
+      _pendingSignalsController.stream;
+
   bool _isListening = false;
   bool get isListening => _isListening;
 
@@ -189,15 +199,23 @@ class NotificationService {
         final method = data.remove('method');
         final seq = data.remove('seq');
         if (seq is int && (upToSeq == null || seq > upToSeq)) upToSeq = seq;
+        // Queued while this app was running: a live event, not a replay.
+        final live = data.remove('live') == true;
         final timestamp = data['timestamp'];
         if (method is! String) continue;
         if (timestamp is int &&
             DateTime.fromMillisecondsSinceEpoch(timestamp).isBefore(cutoff)) {
           continue;
         }
-        // Order events by when they were posted, not when they were queued.
+        // Order replayed events by when they were posted, not when they were
+        // queued. A live event keeps its queue time (about now) and is judged
+        // like one that arrived directly.
         final postTime = data.remove('postTime');
-        if (postTime is int) data['timestamp'] = postTime;
+        if (live) {
+          data['fromQueue'] = false;
+        } else if (postTime is int) {
+          data['timestamp'] = postTime;
+        }
         count++;
         try {
           await _handleMethodCall(MethodCall(method, data));
@@ -344,6 +362,16 @@ class NotificationService {
         } catch (e) {
           debugPrint('NotificationService: Error handling notification: $e');
         }
+        break;
+      case 'pendingEventsAvailable':
+        final args = call.arguments;
+        final icons = <String, String>{};
+        if (args is Map && args['icons'] is Map) {
+          (args['icons'] as Map).forEach((k, v) {
+            if (k is String && v is String) icons[k] = v;
+          });
+        }
+        _pendingSignalsController.add(icons);
         break;
       case 'onNotificationRemoved':
         try {

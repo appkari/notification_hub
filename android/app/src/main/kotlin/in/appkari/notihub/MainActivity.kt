@@ -32,8 +32,11 @@ class MainActivity : FlutterFragmentActivity() {
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         ownChannel = channel
         NotiHubNotificationService.channel = channel
-        // Dart is not listening yet; events queue until it calls drainPendingEvents.
+        // Dart is not listening yet. Every event is queued on disk; once Dart has
+        // drained and caught up it is signalled for each new one and drains again.
         NotiHubNotificationService.dartReady = false
+        // A new Dart side has no icons yet.
+        NotiHubNotificationService.iconsSent.clear()
         // A new Dart side has seen nothing yet: resend what was not acknowledged.
         NotiHubNotificationService.pendingQueue(this).resetDelivered()
 

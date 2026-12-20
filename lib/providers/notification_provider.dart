@@ -182,6 +182,7 @@ class NotificationProvider with ChangeNotifier {
   bool _isInitialized = false;
   bool _disposed = false;
   StreamSubscription<AppNotification>? _subscription;
+  StreamSubscription<Map<String, String>>? _signalSubscription;
 
   // Events from the listener run one after another, in arrival order, so a
   // removal can never overtake the post it belongs to. They wait for the first
@@ -756,14 +757,50 @@ class NotificationProvider with ChangeNotifier {
   }
 
   bool _nativeQueueDrained = false;
+  bool _draining = false;
+  bool _drainAgain = false;
+
+  /// App icons the native side sent with its signals. The queue keeps no icons,
+  /// so an event without one gets the icon its app sent earlier in this session.
+  final Map<String, String> _liveIcons = {};
 
   /// Replays notifications queued natively. Needs the subscription made at the
-  /// start of [_initialize]; runs once per provider. Events are acknowledged
-  /// only after the serial queue has processed them, and the drain repeats
-  /// until the native side reports it has caught up.
+  /// start of [_initialize]; runs once per provider at start. Events are
+  /// acknowledged only after the serial queue has processed them, and the
+  /// drain repeats until the native side reports it has caught up. After that
+  /// the native side signals every new event and [_onPendingSignal] drains again.
   Future<void> _drainNativeQueue() async {
     if (_nativeQueueDrained || _disposed) return;
     _nativeQueueDrained = true;
+    await _runDrain();
+  }
+
+  /// A live event was queued natively. Signals that come while a drain runs, or
+  /// before the first drain has started, are covered by another pass.
+  void _onPendingSignal(Map<String, String> icons) {
+    if (_disposed) return;
+    _liveIcons.addAll(icons);
+    if (!_nativeQueueDrained) return;
+    if (_draining) {
+      _drainAgain = true;
+      return;
+    }
+    unawaited(_runDrain());
+  }
+
+  Future<void> _runDrain() async {
+    _draining = true;
+    try {
+      do {
+        _drainAgain = false;
+        await _drainRounds();
+      } while (_drainAgain && !_disposed);
+    } finally {
+      _draining = false;
+    }
+  }
+
+  Future<void> _drainRounds() async {
     try {
       const maxRounds = 10;
       for (var round = 0; round < maxRounds && !_disposed; round++) {
@@ -1411,6 +1448,9 @@ class NotificationProvider with ChangeNotifier {
     _subscription = _notificationService.notificationsStream.listen(
       _enqueueEvent,
     );
+    _signalSubscription = _notificationService.pendingEventSignals.listen(
+      _onPendingSignal,
+    );
   }
 
   void _enqueueEvent(AppNotification notification) {
@@ -1484,6 +1524,12 @@ class NotificationProvider with ChangeNotifier {
     if (notification.isRemoved) {
       await _handleRemovalEvent(notification, shouldLog);
     } else {
+      if (notification.iconData == null) {
+        final known = _liveIcons[notification.packageName];
+        if (known != null) {
+          notification = notification.copyWith(iconData: known);
+        }
+      }
       if (notification.iconData != null) {
         try {
           await _iconCacheService.cacheIcon(
@@ -2565,6 +2611,7 @@ class NotificationProvider with ChangeNotifier {
     _holdTimer?.cancel();
     _widgetSync.dispose();
     _subscription?.cancel();
+    _signalSubscription?.cancel();
     if (_ownsNotificationService) {
       _notificationService.dispose();
     }

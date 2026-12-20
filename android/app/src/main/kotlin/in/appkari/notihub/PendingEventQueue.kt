@@ -10,8 +10,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Durable, bounded queue of notification events that could not be sent to Dart
- * because the Flutter engine was not running. One JSON object per line, each
+ * Durable, bounded queue of notification events that Dart has not yet
+ * acknowledged. Every event is queued here first, whether or not the Flutter
+ * engine is running; Dart drains the queue and acknowledges after it saved
+ * the events. One JSON object per line, each
  * with a sequence number ("seq") that stays unique and increasing.
  *
  * All file work runs on one background thread, so order is kept and the
@@ -316,6 +318,9 @@ class PendingEventQueue(
         val FIELDS = listOf(
             "packageName", "appName", "title", "body", "id", "tag", "key",
             "hasContentIntent", "channelId", "channelName", "programmatic", "postTime",
+            // True when Dart was running when the event was queued: it is judged
+            // as a live event, not as a replay.
+            "live",
         )
     }
 }

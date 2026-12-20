@@ -34,13 +34,39 @@ class NotiHubNotificationService : NotificationListenerService() {
             ).also { queue = it }
         }
 
-        /** Sends the event to Dart, or queues it on disk when no engine is ready. */
+        /** Packages whose icon the current Dart side already has. */
+        val iconsSent: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+        /**
+         * Stores the event first (it gets its seq), then tells a live Dart side to
+         * fetch it. Dart acknowledges only after it saved the event, so nothing is
+         * lost between the listener and the database: what was not acknowledged is
+         * sent again when Dart next starts. The queue keeps no icons, so the first
+         * post of an app in this session sends its icon along with the signal.
+         */
         fun deliver(context: Context, method: String, data: Map<String, Any?>) {
             val ch = channel
-            if (ch != null && dartReady) {
-                ch.invokeMethod(method, data)
-            } else {
-                pendingQueue(context).append(data, method)
+            val live = ch != null && dartReady
+            val event = HashMap<String, Any?>(data)
+            event["live"] = live
+            pendingQueue(context).append(event, method)
+            if (!live || ch == null) return
+            var sentIcon: String? = null
+            var args: Map<String, Any?>? = null
+            if (method == PendingEventQueue.POST_METHOD) {
+                val pkg = data["packageName"] as? String
+                val icon = data["iconData"] as? String
+                if (pkg != null && icon != null && iconsSent.add(pkg)) {
+                    sentIcon = pkg
+                    args = mapOf("icons" to mapOf(pkg to icon))
+                }
+            }
+            try {
+                ch.invokeMethod("pendingEventsAvailable", args)
+            } catch (e: Exception) {
+                // The event is queued; the next drain finds it.
+                sentIcon?.let { iconsSent.remove(it) }
+                Log.w("NotiHubService", "Could not signal Dart: ${e.message}")
             }
         }
         var instance: NotiHubNotificationService? = null
