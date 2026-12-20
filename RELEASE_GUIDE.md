@@ -53,7 +53,7 @@ Builds are defined in `codemagic.yaml`. In Codemagic, open the app, Settings, an
    ```bash
    ./scripts/release.sh bump 1.0.2      # or: major | minor | patch
    ```
-   This fetches, creates `release/bump-1.0.2` from `origin/dev` (not from your local `dev`), bumps `pubspec.yaml` (version and build number), commits, pushes that branch and opens a PR to `dev` with `gh pr create` (if `gh` is not installed it prints the exact command). It refuses on a dirty tree, when your current branch is behind its upstream, when `origin/dev` cannot be fetched, or when `prod@1.0.2` already exists. It never pushes `main`. If a run stops half way (for example the push fails), run the same command again: the local bump branch is reused; if the branch is already pushed it only retries the PR.
+   This fetches, creates `release/bump-1.0.2` from `origin/dev` (not from your local `dev`), bumps `pubspec.yaml` (version and build number), commits, pushes that branch and opens a PR to `dev` with `gh pr create` (if `gh` is not installed it prints the exact command). It refuses on a dirty tree, when your current branch is behind its upstream, when `origin/dev` cannot be fetched, or when `prod@1.0.2` already exists. It never pushes `main`. If a run stops half way (for example the push fails), run the same command again: the local bump branch is reused; if the branch is already pushed too, it only retries the PR; if only the remote branch exists it prints the PR command.
 
 2. **Merge the PR, then merge `dev` into `main`** through your normal flow.
 
@@ -213,7 +213,7 @@ shorebird release rollback 1.3.4+13 1  # Rollback to previous patch on that vers
 ```
 
 **Q: Do I need to update build number manually?**
-- For APK releases: Update version in `pubspec.yaml` (e.g., `1.0.1+2` → `1.0.2+3`)
+- For APK releases: No, `./scripts/release.sh bump` raises the version and build number in `pubspec.yaml` for you (e.g., `1.0.1+2` → `1.0.2+3`) and opens the PR
 - For code push: No build number needed, Shorebird handles it automatically
 
 **Q: How much does this cost?**
