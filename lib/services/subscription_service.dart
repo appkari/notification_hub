@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../models/subscription_model.dart';
 
 /// What the provider needs from the subscription backend. Lets tests inject a
@@ -43,10 +45,9 @@ class SubscriptionService extends ChangeNotifier
   final Future<void> Function(String json)? _writeOverride;
 
   // Privacy note: the stored record includes the Play purchase token. It lives
-  // in SharedPreferences, which Android auto backup includes. A token is only
-  // useful together with this app's Worker and Google verification, and backup
-  // is left on so user data survives a device move. Excluding a single key from
-  // auto backup is not possible.
+  // in SharedPreferences, in plain text. Android auto backup is off
+  // (allowBackup=false), so the token is not copied to a cloud backup. A token
+  // is only useful together with this app's Worker and Google verification.
   static const String _prefsKey = 'subscription_data';
 
   /// Extra time given when Play still reports an order that the local record
