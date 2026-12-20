@@ -21,6 +21,19 @@ AppNotification note({
 
 void main() {
   group('Rule.tryParse', () {
+    test('refuses an hour window whose two hours are equal', () {
+      Map<String, Object?> json(int f, int t) => {
+        'name': 'Window',
+        'action': 'ignore',
+        'fromHour': f,
+        'toHour': t,
+      };
+      expect(Rule.tryParse(json(22, 22)), isNull);
+      expect(Rule.tryParse(json(0, 0)), isNull);
+      expect(Rule.tryParse(json(22, 7)), isNotNull);
+      expect(Rule.tryParse(json(7, 22)), isNotNull);
+    });
+
     test('accepts a valid rule and round-trips it', () {
       final r =
           Rule.tryParse({

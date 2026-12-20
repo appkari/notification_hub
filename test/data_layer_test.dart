@@ -153,6 +153,8 @@ class FakeService implements NotificationService {
     required List<String> packages,
   }) async {}
   @override
+  Future<void> excludeApp(String packageName) async {}
+  @override
   void dispose() {}
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -734,6 +736,42 @@ void main() {
       expect(h.store.active.keys, unorderedEquals(['com.a|2', 'com.a|3']));
       expect(h.provider.notifications.map((n) => n.id), ['3']);
       expect(h.store.history.keys, ['com.a|1']);
+    });
+  });
+
+  group('changes for one app are queued with live posts', () {
+    // A post that arrives while the change is awaiting its writes must run
+    // before or after it, never between its awaits. The change finishes first
+    // here only if it was queued ahead of the post.
+    Future<List<String>> order(
+      Future<Object?> Function(Harness h) change,
+    ) async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.debugIngest(note('1', title: 'one'));
+      h.store.historyInsertDelay = const Duration(milliseconds: 30);
+      final done = <String>[];
+      final changing = change(h).then((_) => done.add('change'));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final arriving = h.provider
+          .debugIngest(note('2', title: 'arrived meanwhile'))
+          .then((_) => done.add('post'));
+      await Future.wait([changing, arriving]);
+      return done;
+    }
+
+    test('clearAppNotifications finishes before a post that arrives', () async {
+      expect(await order((h) => h.provider.clearAppNotifications('com.a')), [
+        'change',
+        'post',
+      ]);
+    });
+
+    test('excludeApp finishes before a post that arrives', () async {
+      expect(await order((h) => h.provider.excludeApp('com.a')), [
+        'change',
+        'post',
+      ]);
     });
   });
 
