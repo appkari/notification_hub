@@ -11,6 +11,12 @@ RELEASE_SH=${RELEASE_SH:-$HERE/release.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/release-test.XXXXXX")
 trap 'rm -rf "$ROOT"' EXIT
 
+# Never reach a real gh (it could open real PRs): every case runs with this stub first on PATH.
+mkdir -p "$ROOT/stubbin"
+printf '#!/bin/sh\necho "$@" >> "%s/gh-global.log"\nexit 0\n' "$ROOT" >"$ROOT/stubbin/gh"
+chmod +x "$ROOT/stubbin/gh"
+export PATH="$ROOT/stubbin:$PATH"
+
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 export GIT_TERMINAL_PROMPT=0
@@ -151,6 +157,14 @@ new_env
 g switch -q -c dev origin/dev
 ( cd "$T/seed" && git switch -q dev && echo more >more.txt && git add . && git commit -q -m "dev moves on" && git push -q origin dev )
 rel bump patch; refused "bump refused when the current branch is behind its upstream" "behind"
+
+# Detached HEAD: the checkout is restored to the same commit.
+new_env
+g switch -q --detach main
+det_sha=$(g rev-parse HEAD)
+rel bump patch
+succeeded "bump from a detached HEAD succeeds" "Pushed release/bump-1.0.1"
+check "bump from a detached HEAD restores the detached commit" bash -c "[ -z \"\$(git -C '$W' symbolic-ref -q HEAD || true)\" ] && [ \"\$(git -C '$W' rev-parse HEAD)\" = '$det_sha' ]"
 
 # Dry run
 new_env; before=$(snapshot)

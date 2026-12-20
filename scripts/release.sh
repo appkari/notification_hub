@@ -101,6 +101,8 @@ cmd_bump() {
 
   local orig_branch
   orig_branch=$(git symbolic-ref -q --short HEAD || true)
+  local orig_sha
+  orig_sha=$(git rev-parse HEAD)
 
   fetch_branch "$DEV_BRANCH"
 
@@ -211,8 +213,13 @@ cmd_bump() {
     [ "$push_failed" = 1 ] || info "Pushed $branch."
   fi
 
-  if [ -n "$orig_branch" ] && [ "$(git symbolic-ref -q --short HEAD || true)" != "$orig_branch" ]; then
-    git switch -q "$orig_branch"
+  if [ -n "$orig_branch" ]; then
+    if [ "$(git symbolic-ref -q --short HEAD || true)" != "$orig_branch" ]; then
+      git switch -q "$orig_branch"
+    fi
+  else
+    # Started from a detached HEAD: go back to the same commit.
+    git switch -q --detach "$orig_sha"
   fi
   [ "$push_failed" = 0 ] \
     || die "push of $branch failed. Fix access and rerun the same command; the local branch $branch is reused."
