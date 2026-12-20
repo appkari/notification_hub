@@ -17,8 +17,8 @@ REQUIRE_SUBSCRIPTION = "false"
 #   OPENAI_API_KEY
 #   GOOGLE_SERVICE_ACCOUNT_JSON   (service account with Play subscriptions read access)
 #
-# Daily-limit counter. Without the RATE binding there is NO limit, so create a
-# KV namespace and bind it before deploying (wrangler kv namespace create RATE).
-# [[kv_namespaces]]
-# binding = "RATE"
-# id = "<namespace id>"
+# Daily-limit counter (KV namespace "notihub-rate"). Without the RATE binding
+# there is NO limit, so keep this binding in every deploy.
+[[kv_namespaces]]
+binding = "RATE"
+id = "911976a858e645788145142979e63dee"

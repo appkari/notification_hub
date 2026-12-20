@@ -17,10 +17,10 @@ echo "======================================"
 if [ -z "$ENV" ]; then
   echo ""
   echo "Select environment:"
-  echo "  1) dev  — any branch, development flavor, GitHub artifact only"
+  echo "  1) dev  — any branch, development flavor, Codemagic build artifact only"
   echo "  2) prod — main branch only, production flavor, deploys to Play Store"
   echo ""
-  read -p "Enter environment (dev/prod): " ENV
+  read -r -p "Enter environment (dev/prod): " ENV
 fi
 
 if [[ "$ENV" != "dev" && "$ENV" != "prod" ]]; then
@@ -36,7 +36,7 @@ echo -e "Current version : ${YELLOW}$CURRENT_VERSION+$CURRENT_BUILD${NC}"
 echo -e "Environment     : ${YELLOW}$ENV${NC}"
 echo ""
 
-read -p "Enter new version (e.g., 1.0.2) or press enter to keep $CURRENT_VERSION: " VERSION
+read -r -p "Enter new version (e.g., 1.0.2) or press enter to keep $CURRENT_VERSION: " VERSION
 VERSION=${VERSION:-$CURRENT_VERSION}
 
 if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -64,7 +64,7 @@ if [ "$ENV" == "prod" ]; then
   if [ "$CURRENT_BRANCH" != "main" ]; then
     echo ""
     echo -e "${YELLOW}⚠️  Prod release requires main branch (currently on: $CURRENT_BRANCH)${NC}"
-    read -p "Forward-merge dev → main and switch? (Y/n) " -n 1 -r
+    read -r -p "Forward-merge dev → main and switch? (Y/n) " -n 1
     echo
     if [[ $REPLY =~ ^[Nn]$ ]]; then
       echo -e "${RED}❌ Release cancelled${NC}"
@@ -105,7 +105,7 @@ echo -e "New version : ${GREEN}$VERSION+$NEW_BUILD${NC}"
 echo -e "Tag         : ${GREEN}$TAG${NC}"
 echo ""
 
-read -p "Proceed? (Y/n) " -n 1 -r
+read -r -p "Proceed? (Y/n) " -n 1
 echo
 if [[ $REPLY =~ ^[Nn]$ ]]; then
   echo -e "${RED}❌ Release cancelled${NC}"
@@ -148,7 +148,7 @@ echo ""
 if [ "$ENV" == "prod" ]; then
   echo -e "${YELLOW}📱 Play Store:${NC} Uploading to internal testing..."
 else
-  echo -e "${YELLOW}📦 Dev APK:${NC} Will be available as GitHub Release artifact"
+  echo -e "${YELLOW}📦 Dev APK:${NC} Build artifact will be available from the Codemagic build"
 fi
 echo ""
 echo -e "${YELLOW}📊 Monitor:${NC} https://github.com/appkari/notification_hub/actions"

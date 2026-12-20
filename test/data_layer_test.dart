@@ -61,6 +61,7 @@ Rule rule(Map<String, Object?> json) => Rule.tryParse({'name': 'r', ...json})!;
 class FakeService implements NotificationService {
   final controller = StreamController<AppNotification>.broadcast();
   final calls = <String>[];
+  final trayRemovals = <String?>[];
   bool listenerAtStart = false;
   int initializeFailures = 0;
   Completer<void>? initializeGate;
@@ -125,7 +126,10 @@ class FakeService implements NotificationService {
   @override
   Future<void> clearAllNotifications() async {}
   @override
-  Future<void> removeNotificationFromSystemTray(String? key) async {}
+  Future<void> removeNotificationFromSystemTray(String? key) async {
+    trayRemovals.add(key);
+  }
+
   @override
   Future<void> updateSummaryNotification({
     required int count,
