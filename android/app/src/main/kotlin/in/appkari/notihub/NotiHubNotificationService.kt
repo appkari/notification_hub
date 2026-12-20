@@ -556,7 +556,21 @@ class NotiHubNotificationService : NotificationListenerService() {
     // Not the same as canRemove: from Android 14 a foreground-service notification
     // can be swiped away even though a listener still cannot cancel it.
     private fun isOngoing(sbn: StatusBarNotification): Boolean =
-        OngoingPolicy.isOngoing(sbn.notification.flags, Build.VERSION.SDK_INT)
+        OngoingPolicy.isOngoing(
+            sbn.notification.flags,
+            Build.VERSION.SDK_INT,
+            staysUndismissable = isCallOrMedia(sbn.notification),
+        )
+
+    // Android 14 still does not let the user dismiss these foreground-service
+    // notifications: calls (CallStyle) and media notifications.
+    private fun isCallOrMedia(n: Notification): Boolean {
+        if (n.category == Notification.CATEGORY_CALL) return true
+        val extras = n.extras ?: return false
+        val template = extras.getString(Notification.EXTRA_TEMPLATE) ?: ""
+        if (template.endsWith("\$CallStyle") || template.endsWith("\$MediaStyle")) return true
+        return extras.containsKey(Notification.EXTRA_MEDIA_SESSION)
+    }
 
     // Snapshot of what is in the notification bar right now. Does not touch the tray.
     fun activeNotificationsResult(): Map<String, Any?> {
