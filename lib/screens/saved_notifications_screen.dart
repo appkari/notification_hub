@@ -69,8 +69,7 @@ class SavedNotificationsScreen extends StatelessWidget {
                     IconButton(
                       tooltip: 'Unsave',
                       icon: const Icon(Icons.bookmark),
-                      onPressed:
-                          () => provider.toggleSaved(n.packageName, n.id),
+                      onPressed: () => provider.toggleSavedMessage(n),
                     ),
                   ],
                 ),

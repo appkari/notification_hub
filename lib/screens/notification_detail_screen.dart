@@ -34,18 +34,11 @@ class NotificationDetailScreen extends StatelessWidget {
           ),
           Consumer<NotificationProvider>(
             builder: (context, provider, _) {
-              final saved = provider.isSaved(
-                notification.packageName,
-                notification.id,
-              );
+              final saved = provider.isMessageSaved(notification);
               return IconButton(
                 tooltip: saved ? 'Unsave' : 'Save',
                 icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
-                onPressed:
-                    () => provider.toggleSaved(
-                      notification.packageName,
-                      notification.id,
-                    ),
+                onPressed: () => provider.toggleSavedMessage(notification),
               );
             },
           ),

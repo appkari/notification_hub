@@ -1,4 +1,5 @@
 import '../database/app_database.dart';
+import '../models/message_key.dart' show MessageKey;
 
 abstract class NotificationStore {
   Future<List<Notification>> getAllNotifications();
@@ -30,6 +31,7 @@ abstract class NotificationStore {
   Future<List<Notification>> getPaginatedNotifications(int offset, int limit);
 
   /// Sets the saved flag on the active and history rows for this package+id.
+  /// An app can reuse an id; see [MessageStore] to target one message.
   Future<void> setSaved(String packageName, String id, bool saved);
 
   /// Moves [entries] back to the active table and removes the history rows
@@ -47,7 +49,22 @@ abstract interface class HistoryImporter {
   Future<int> importHistory(List<NotificationHistoryCompanion> entries);
 }
 
-class DriftNotificationStore implements NotificationStore, HistoryImporter {
+/// Optional capability of a store: act on one message when an app has reused
+/// an id. [NotificationStore.setSaved] and [NotificationStore.deleteHistory]
+/// act on every row of a package and id; these two act on the one message
+/// named by [MessageKey]. The provider falls back to the package and id
+/// methods for stores without it.
+abstract interface class MessageStore {
+  /// Sets the saved flag on this message only (active row or history row).
+  Future<void> setMessageSaved(MessageKey key, bool saved);
+
+  /// Deletes this message from history; other messages with the same package
+  /// and id stay.
+  Future<void> deleteHistoryMessage(MessageKey key);
+}
+
+class DriftNotificationStore
+    implements NotificationStore, HistoryImporter, MessageStore {
   DriftNotificationStore([AppDatabase? database])
     : _database = database ?? AppDatabase();
 
@@ -103,6 +120,14 @@ class DriftNotificationStore implements NotificationStore, HistoryImporter {
   @override
   Future<void> setSaved(String packageName, String id, bool saved) =>
       _database.setSaved(packageName, id, saved);
+
+  @override
+  Future<void> setMessageSaved(MessageKey key, bool saved) =>
+      _database.setMessageSaved(key, saved);
+
+  @override
+  Future<void> deleteHistoryMessage(MessageKey key) =>
+      _database.deleteHistoryMessage(key);
 
   @override
   Future<int> importHistory(List<NotificationHistoryCompanion> entries) =>

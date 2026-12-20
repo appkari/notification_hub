@@ -3,6 +3,7 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams, XFile;
 
+import '../models/message_key.dart' show MessageKey;
 import '../models/notification_model.dart' show AppNotification;
 
 enum ExportFormat {
@@ -68,8 +69,7 @@ class ExportService {
 
   /// One entry per message, active entries first, newest first.
   ///
-  /// A message is its package, id, title, text and time (to the second, as the
-  /// database keeps it). The same id with other content is another message: an
+  /// A message is its package, id, title, text and time (see [MessageKey]). The same id with other content is another message: an
   /// app that reuses an id leaves the older one in history while the new one is
   /// active, and both must be in an export or a backup.
   static List<AppNotification> merge(
@@ -79,10 +79,7 @@ class ExportService {
     final seen = <String>{};
     final result = <AppNotification>[];
     for (final n in [...active, ...history]) {
-      final key =
-          '${n.packageName}|${n.id}\u0000${n.title}\u0000${n.body}\u0000'
-          '${n.timestamp.millisecondsSinceEpoch ~/ 1000}';
-      if (seen.add(key)) result.add(n);
+      if (seen.add(MessageKey.of(n).dedupeKey)) result.add(n);
     }
     result.sort((a, b) => b.timestamp.compareTo(a.timestamp));
     return result;

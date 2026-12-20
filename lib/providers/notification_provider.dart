@@ -20,8 +20,13 @@ import '../database/app_database.dart'
         NotificationsCompanion,
         NotificationHistoryCompanion;
 import '../services/notification_store.dart'
-    show DriftNotificationStore, HistoryImporter, NotificationStore;
+    show
+        DriftNotificationStore,
+        HistoryImporter,
+        MessageStore,
+        NotificationStore;
 import '../models/blocked_entry.dart' show BlockedEntry, BlockedReason;
+import '../models/message_key.dart' show MessageKey;
 import '../models/rule_model.dart' show Rule;
 import '../services/blocked_log_store.dart' show BlockedLogStore;
 import '../services/rule_engine.dart'
@@ -1705,6 +1710,11 @@ class NotificationProvider with ChangeNotifier {
       // Persist to history DB and update in-memory history directly — avoids
       // a full DB reload (loadHistory) for every single notification removal.
       await _store.insertHistory(_toDbHistory(notification));
+      // The store keeps one row per message; so does the list.
+      final archivedKey = MessageKey.of(notification).dedupeKey;
+      _notificationHistory.removeWhere(
+        (n) => MessageKey.of(n).dedupeKey == archivedKey,
+      );
       _notificationHistory.insert(0, notification);
 
       await _removeFromTray(notification);
@@ -2006,7 +2016,7 @@ class NotificationProvider with ChangeNotifier {
         saved: _savedValue(notification),
       ),
     );
-    await _store.deleteHistory(notification.packageName, notification.id);
+    await _deleteHistoryMessage(notification);
     debugPrint(
       'NotificationProvider: Notification ${notification.id} deleted from history database.',
     );
@@ -2035,12 +2045,13 @@ class NotificationProvider with ChangeNotifier {
     );
   }
 
-  /// Bookmarked notifications from the active list and history, newest first.
+  /// Bookmarked messages from the active list and history, newest first. An
+  /// app that reuses an id can have several messages; each is listed on its own.
   List<AppNotification> get savedNotifications {
     final seen = <String>{};
     final result = <AppNotification>[];
     for (final n in [..._notifications, ..._notificationHistory]) {
-      if (n.saved && seen.add('${n.packageName}|${n.id}')) result.add(n);
+      if (n.saved && seen.add(MessageKey.of(n).dedupeKey)) result.add(n);
     }
     result.sort((a, b) => b.timestamp.compareTo(a.timestamp));
     return result;
@@ -2055,7 +2066,8 @@ class NotificationProvider with ChangeNotifier {
   /// interleave with captures. Nothing existing is deleted or overwritten:
   /// notifications go to history, skipped when the same message (package, id,
   /// title, body and time) is already stored, active or history; a different
-  /// message under the same package + id is kept under a derived id; a bookmark in the file is kept by switching
+  /// message under the same package + id is added as well, with its own id
+  /// unchanged; a bookmark in the file is kept by switching
   /// `saved` on for the stored copy. Rules are added unless an identical rule
   /// exists or the rule limit is full. Per-app history settings in the file are
   /// added for apps without one here, before anything else is written; local
@@ -2065,59 +2077,35 @@ class NotificationProvider with ChangeNotifier {
       _serial(() => _importBackupNow(contents));
 
   Future<BackupImportResult> _importBackupNow(BackupContents contents) async {
-    // Per app+id: the saved flag and the content of what is stored. Dates are
-    // compared in whole seconds: the database keeps seconds, a live row ms.
-    String fingerprint(AppNotification n) =>
-        '${n.title}\u0000${n.body}\u0000'
-        '${n.timestamp.millisecondsSinceEpoch ~/ 1000}';
-    // An app that reuses an id can leave different rows under one key (one
-    // active, one in history), so every stored content is kept per key.
-    final saved = <String, bool>{};
-    final prints = <String, Set<String>>{};
+    // One message is its package, id, title, text and time (whole seconds:
+    // the database keeps seconds, a live row ms). The same message is never
+    // added twice, so importing a file again adds nothing. Another message
+    // under the same package and id is a different message and is added with
+    // its own id unchanged.
+    final stored = <String, List<AppNotification>>{};
     for (final n in await _store.getAllNotifications()) {
-      final key = '${n.packageName}|${n.id}';
-      saved[key] = n.saved;
-      (prints[key] ??= {}).add(fingerprint(_fromDbNotification(n)));
+      final m = _fromDbNotification(n);
+      (stored[MessageKey.of(m).dedupeKey] ??= []).add(m);
     }
     for (final n in await _store.getAllHistory()) {
-      final key = '${n.packageName}|${n.id}';
-      saved[key] = (saved[key] ?? false) || n.saved;
-      (prints[key] ??= {}).add(fingerprint(_fromDbNotificationHistory(n)));
+      final m = _fromDbNotificationHistory(n);
+      (stored[MessageKey.of(m).dedupeKey] ??= []).add(m);
     }
 
     final fresh = <AppNotification>[];
     final toBookmark = <AppNotification>[];
     var alreadyPresent = 0;
     for (final n in contents.notifications) {
-      // Same app and id but other content is a different message (e.g. from
-      // another phone): keep it under a derived id. The derived id depends
-      // only on the row, so importing the same file again finds it.
-      final suffix = '~r${n.timestamp.millisecondsSinceEpoch}';
-      // Room for the suffix and a retry counter, so the derived id still
-      // passes the limit a backup file is read with.
-      final room = BackupService.maxIdLength - suffix.length - 8;
-      final baseId =
-          '${n.id.length > room ? n.id.substring(0, room) : n.id}$suffix';
-      var candidate = n;
-      var attempt = 0;
-      while (true) {
-        final key = '${candidate.packageName}|${candidate.id}';
-        final stored = saved[key];
-        if (stored == null) {
-          saved[key] = n.saved;
-          prints[key] = {fingerprint(n)};
-          fresh.add(candidate);
-          break;
+      final key = MessageKey.of(n).dedupeKey;
+      final existing = stored[key];
+      if (existing == null) {
+        stored[key] = [n];
+        fresh.add(n);
+      } else {
+        alreadyPresent++;
+        if (n.saved && !existing.any((m) => m.saved)) {
+          toBookmark.add(existing.first);
         }
-        if (prints[key]!.contains(fingerprint(n))) {
-          alreadyPresent++;
-          if (n.saved && !stored) toBookmark.add(candidate);
-          break;
-        }
-        attempt++;
-        candidate = n.copyWith(
-          id: attempt == 1 ? baseId : '${baseId}_$attempt',
-        );
       }
     }
 
@@ -2151,7 +2139,7 @@ class NotificationProvider with ChangeNotifier {
     var bookmarks = 0;
     for (final n in toBookmark) {
       try {
-        await _store.setSaved(n.packageName, n.id, true);
+        await _setStoredSaved(n, true);
         bookmarks++;
       } catch (e) {
         debugPrint('NotificationProvider: Failed to bookmark ${n.id}: $e');
@@ -2203,24 +2191,47 @@ class NotificationProvider with ChangeNotifier {
     );
   }
 
+  /// True when any message with this package and id is bookmarked. An app can
+  /// reuse an id; to ask about one message use [isMessageSaved].
   bool isSaved(String packageName, String id) =>
       savedNotifications.any((n) => n.packageName == packageName && n.id == id);
 
-  /// Saves or unsaves the notification with this package and id, wherever it
-  /// lives (active list or history). Identity is package + id, never id alone.
-  Future<void> toggleSaved(String packageName, String id) =>
-      _serial(() => _toggleSavedNow(packageName, id));
+  /// True when this message (see [MessageKey]) is bookmarked.
+  bool isMessageSaved(AppNotification n) {
+    final key = MessageKey.of(n).dedupeKey;
+    return savedNotifications.any((m) => MessageKey.of(m).dedupeKey == key);
+  }
 
-  Future<void> _toggleSavedNow(String packageName, String id) async {
-    bool matches(AppNotification n) =>
-        n.packageName == packageName && n.id == id;
+  /// Saves or unsaves the message with this package and id: the active one if
+  /// there is one, else the newest in history. Identity is package + id, never
+  /// id alone. When an app reuses an id, use [toggleSavedMessage].
+  Future<void> toggleSaved(String packageName, String id) => _serial(() {
+    final target = _byPackageAndId(packageName, id);
+    return target == null ? Future<void>.value() : _toggleSavedNow(target);
+  });
+
+  /// Saves or unsaves exactly this message, wherever it lives (active list or
+  /// history). Another message under the same package and id is not changed.
+  Future<void> toggleSavedMessage(AppNotification message) =>
+      _serial(() => _toggleSavedNow(message));
+
+  AppNotification? _byPackageAndId(String packageName, String id) {
+    for (final n in [..._notifications, ..._notificationHistory]) {
+      if (n.packageName == packageName && n.id == id) return n;
+    }
+    return null;
+  }
+
+  Future<void> _toggleSavedNow(AppNotification message) async {
+    final key = MessageKey.of(message).dedupeKey;
+    bool matches(AppNotification n) => MessageKey.of(n).dedupeKey == key;
     final current = [..._notifications, ..._notificationHistory].where(matches);
     if (current.isEmpty) return;
     final saved = !current.any((n) => n.saved);
     try {
-      await _store.setSaved(packageName, id, saved);
+      await _setStoredSaved(current.first, saved);
     } catch (e) {
-      debugPrint('NotificationProvider: Failed to save $id: $e');
+      debugPrint('NotificationProvider: Failed to save ${message.id}: $e');
       return;
     }
     AppNotification mark(AppNotification n) =>
@@ -2230,32 +2241,52 @@ class NotificationProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Saves or unsaves all notifications with these package + id pairs, wherever
-  /// they live (active list or history). Returns how many were changed.
-  Future<int> setSavedMany(List<(String, String)> refs, bool saved) => _serial(
-    () async {
-      final wanted = refs.toSet();
-      bool matches(AppNotification n) => wanted.contains((n.packageName, n.id));
-      final done = <(String, String)>{};
-      for (final n in [..._notifications, ..._notificationHistory]) {
-        final ref = (n.packageName, n.id);
-        if (!matches(n) || n.saved == saved || done.contains(ref)) continue;
-        try {
-          await _store.setSaved(n.packageName, n.id, saved);
-          done.add(ref);
-        } catch (e) {
-          debugPrint('NotificationProvider: Failed to save ${n.id}: $e');
+  /// Writes the saved flag for one message. Stores without [MessageStore]
+  /// only know package + id.
+  Future<void> _setStoredSaved(AppNotification n, bool saved) {
+    final store = _store;
+    if (store is MessageStore) {
+      return (store as MessageStore).setMessageSaved(MessageKey.of(n), saved);
+    }
+    return _store.setSaved(n.packageName, n.id, saved);
+  }
+
+  Future<void> _deleteHistoryMessage(AppNotification n) {
+    final store = _store;
+    if (store is MessageStore) {
+      return (store as MessageStore).deleteHistoryMessage(MessageKey.of(n));
+    }
+    return _store.deleteHistory(n.packageName, n.id);
+  }
+
+  /// Saves or unsaves the messages with these package + id pairs: for each, the
+  /// active one if there is one, else the newest in history. Returns how many
+  /// were changed.
+  Future<int> setSavedMany(List<(String, String)> refs, bool saved) =>
+      _serial(() async {
+        final done = <String>{};
+        for (final ref in refs.toSet()) {
+          final n = _byPackageAndId(ref.$1, ref.$2);
+          if (n == null || n.saved == saved) continue;
+          final key = MessageKey.of(n).dedupeKey;
+          if (done.contains(key)) continue;
+          try {
+            await _setStoredSaved(n, saved);
+            done.add(key);
+          } catch (e) {
+            debugPrint('NotificationProvider: Failed to save ${n.id}: $e');
+          }
         }
-      }
-      if (done.isEmpty) return 0;
-      AppNotification mark(AppNotification n) =>
-          done.contains((n.packageName, n.id)) ? n.copyWith(saved: saved) : n;
-      _notifications = _notifications.map(mark).toList();
-      _notificationHistory = _notificationHistory.map(mark).toList();
-      notifyListeners();
-      return done.length;
-    },
-  );
+        if (done.isEmpty) return 0;
+        AppNotification mark(AppNotification n) =>
+            done.contains(MessageKey.of(n).dedupeKey)
+                ? n.copyWith(saved: saved)
+                : n;
+        _notifications = _notifications.map(mark).toList();
+        _notificationHistory = _notificationHistory.map(mark).toList();
+        notifyListeners();
+        return done.length;
+      });
 
   // Helper to convert DB row to AppNotification
   AppNotification _fromDbNotification(Notification n) => AppNotification(
