@@ -93,7 +93,9 @@ class NotiHubNotificationService : NotificationListenerService() {
             return sweep
         }
         var isListening: Boolean = false // Controls forwarding to Flutter
-        val programmaticallyRemovedKeys = mutableSetOf<String>()
+        // Removals this service starts. See ProgrammaticRemovals for why a key is only
+        // tracked when the notification can really be removed, and why it expires.
+        private val programmaticRemovals = ProgrammaticRemovals()
         // Store PendingIntents by notification key for later execution
         private val pendingIntents = mutableMapOf<String, android.app.PendingIntent?>()
 
@@ -133,12 +135,36 @@ class NotiHubNotificationService : NotificationListenerService() {
         }
 
         private fun isExcluded(sbn: StatusBarNotification): Boolean {
-            if (excludedApps.contains(sbn.packageName)) return true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channelId = sbn.notification.channelId
-                if (channelId != null && excludedChannels.contains("${sbn.packageName}|$channelId")) return true
+            val channelId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                sbn.notification.channelId
+            } else {
+                null
             }
-            return false
+            // Only the "Send test notification" one of this app gets through.
+            val isTest = try {
+                sbn.notification.extras?.getBoolean(ExclusionPolicy.TEST_EXTRA, false) == true
+            } catch (e: Exception) {
+                false
+            }
+            return ExclusionPolicy.isExcluded(
+                sbn.packageName, channelId, isTest, instance?.packageName, excludedApps, excludedChannels,
+            )
+        }
+
+        /**
+         * Tracks [key] as removed by us only when it is in the tray and Android lets a
+         * listener remove it. Returns whether it was tracked; when false, do not cancel
+         * (no removal callback would come). [known] is the notification when the caller
+         * already has it.
+         */
+        private fun markProgrammatic(key: String, known: StatusBarNotification? = null): Boolean {
+            val sbn = known ?: try {
+                instance?.activeNotifications?.firstOrNull { it.key == key }
+            } catch (e: Exception) {
+                null
+            }
+            val removable = sbn != null && sbn.isClearable && instance?.canRemove(sbn) == true
+            return programmaticRemovals.markIfRemovable(key, removable)
         }
 
         /**
@@ -155,12 +181,11 @@ class NotiHubNotificationService : NotificationListenerService() {
             } catch (e: Exception) {
                 null
             } ?: return false
-            if (!service.canRemove(sbn)) return false
-            programmaticallyRemovedKeys.add(key)
+            if (!markProgrammatic(key, sbn)) return false
             try {
                 service.cancelNotification(key)
             } catch (e: Exception) {
-                programmaticallyRemovedKeys.remove(key)
+                programmaticRemovals.unmark(key)
                 return false
             }
             return true
@@ -168,9 +193,15 @@ class NotiHubNotificationService : NotificationListenerService() {
 
         fun removeNotificationByKey(key: String) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                programmaticallyRemovedKeys.add(key)
-                pendingIntents.remove(key)
-                instance?.cancelNotification(key)
+                // A notification Android will not let us remove stays, with its tap action.
+                if (markProgrammatic(key)) {
+                    pendingIntents.remove(key)
+                    try {
+                        instance?.cancelNotification(key)
+                    } catch (e: Exception) {
+                        programmaticRemovals.unmark(key)
+                    }
+                }
             }
         }
 
@@ -178,18 +209,18 @@ class NotiHubNotificationService : NotificationListenerService() {
         fun clearAllNotifications() {
             instance?.applicationContext?.let { loadExclusions(it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                // Add all keys to programmaticallyRemovedKeys before removal
                 // Excluded apps keep their notifications in the tray, so cancel one by one.
+                // Ongoing ones cannot be removed: they are not tracked and not cancelled.
                 instance?.activeNotifications?.forEach {
                     if (isExcluded(it)) return@forEach
-                    programmaticallyRemovedKeys.add(it.key)
+                    if (!markProgrammatic(it.key, it)) return@forEach
                     pendingIntents.remove(it.key) // Clean up stored PendingIntents
                     instance?.cancelNotification(it.key)
                 }
             } else {
                 instance?.activeNotifications?.forEach {
                     if (isExcluded(it)) return@forEach
-                    programmaticallyRemovedKeys.add(it.key)
+                    if (!markProgrammatic(it.key, it)) return@forEach
                     pendingIntents.remove(it.key) // Clean up stored PendingIntents
                     instance?.cancelNotification(it.key)
                 }
@@ -493,8 +524,7 @@ class NotiHubNotificationService : NotificationListenerService() {
                 Log.e("NotiHubService", "Could not queue ${sbn.key}: ${e.message}")
                 continue
             }
-            if (cancel) {
-                programmaticallyRemovedKeys.add(sbn.key)
+            if (cancel && markProgrammatic(sbn.key, sbn)) {
                 cancelNotification(sbn.key)
             }
             moved.add(sbn.key)
@@ -522,12 +552,14 @@ class NotiHubNotificationService : NotificationListenerService() {
         val accepted = mutableListOf<String>()
         if (Build.VERSION.SDK_INT < VERSION_CODES.O) return accepted
         for (key in keys) {
-            programmaticallyRemovedKeys.add(key)
+            // Snoozing is how ongoing notifications are hidden, so they count as
+            // removable here; the entry expires if Android never reports it.
+            programmaticRemovals.markIfRemovable(key, true)
             try {
                 snoozeNotification(key, durationMs)
                 accepted.add(key)
             } catch (e: Exception) {
-                programmaticallyRemovedKeys.remove(key)
+                programmaticRemovals.unmark(key)
                 Log.e("NotiHubService", "snooze failed for $key: ${e.message}")
             }
         }
@@ -649,14 +681,14 @@ class NotiHubNotificationService : NotificationListenerService() {
         if (!isListening) {
             Log.d("NotiHubService", "isListening is false, not forwarding removal to Flutter")
             // Still clean up programmatic tracking to keep state consistent
-            programmaticallyRemovedKeys.remove(key)
+            programmaticRemovals.unmark(key)
             pendingIntents.remove(key)
             return
         }
         loadExclusions(applicationContext)
         if (isExcluded(sbn)) {
             // Excluded by the user: its text is not queued or sent, as when posted.
-            programmaticallyRemovedKeys.remove(key)
+            programmaticRemovals.unmark(key)
             pendingIntents.remove(key)
             return
         }
@@ -700,7 +732,7 @@ class NotiHubNotificationService : NotificationListenerService() {
         // Keep the tap action when this service removed the notification from the
         // tray itself (it is saved in the app and tapping it should still open
         // the source app). Only a removal by the user or the source app drops it.
-        if (programmaticallyRemovedKeys.remove(key)) {
+        if (programmaticRemovals.consume(key)) {
             notificationData["programmatic"] = true
         } else {
             pendingIntents.remove(key)

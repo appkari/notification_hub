@@ -44,8 +44,13 @@ class NotificationService {
   bool _excludedChannelsLoaded = false;
   static const String _excludedChannelsKey = 'excludedNotificationChannels';
 
-  // Track programmatic removals
-  final Set<String> _programmaticallyRemovedKeys = {};
+  /// This app's own packages (production and development). They are always in
+  /// the excluded apps so its status notification cannot loop; only the test
+  /// notification gets through (see [_handleMethodCall]).
+  static const Set<String> ownPackages = {
+    'in.appkari.notihub',
+    'in.appkari.notihub.dev',
+  };
 
   // Default excluded app package names (WhatsApp, SMS, call apps, and self)
   static const List<String> _defaultExcludedApps = [
@@ -294,14 +299,12 @@ class NotificationService {
               'NotificationService: Self-notification detected: ${notification.title} | ${notification.body}',
             );
 
-            // Allow test notifications (they have specific characteristics)
-            final titleLower = notification.title.toLowerCase();
-            final bodyLower = notification.body.toLowerCase();
+            // Only the notification "Send test notification" posts is let through.
+            // The Android side marks it with an extra (sent as text) and drops every
+            // other notification of this app before it gets here.
             final isTestNotification =
-                titleLower.contains('test') ||
-                bodyLower.contains('test') ||
-                notification.title == 'Test Notification' ||
-                notification.title.startsWith('Test:');
+                notificationData['extra_is_test_notification']?.toString() ==
+                'true';
 
             // Block persistent summary notifications (they have specific characteristics)
             final isPersistentSummary =
@@ -378,10 +381,6 @@ class NotificationService {
           final Map<dynamic, dynamic> notificationData =
               Map<dynamic, dynamic>.from(call.arguments);
           if (notificationData['programmatic'] == true) {
-            final removedKey = notificationData['key'] as String?;
-            if (removedKey != null) {
-              _programmaticallyRemovedKeys.remove(removedKey);
-            }
             debugPrint(
               'NotificationService: Ignoring programmatic removal for key: \\${notificationData['key']}',
             );
@@ -692,7 +691,6 @@ class NotificationService {
 
   Future<void> clearAllNotifications() async {
     try {
-      _programmaticallyRemovedKeys.clear();
       await _notificationChannel.invokeMethod('clearAllNotifications');
     } catch (e) {
       debugPrint(
@@ -808,18 +806,12 @@ class NotificationService {
   Future<void> removeNotificationFromSystemTray(String? key) async {
     if (key == null) return;
     try {
-      _programmaticallyRemovedKeys.add(key);
       await _notificationChannel.invokeMethod('removeNotification', {
         'key': key,
       });
     } catch (e) {
-      _programmaticallyRemovedKeys.remove(key);
       debugPrint('NotificationService: Failed to remove notification: \\$e');
     }
-  }
-
-  void clearProgrammaticallyRemovedKey(String key) {
-    _programmaticallyRemovedKeys.remove(key);
   }
 
   /// Updates the single persistent notification (app icons and the saved
