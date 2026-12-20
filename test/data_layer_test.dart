@@ -1408,6 +1408,16 @@ void main() {
       ];
     }
 
+    Future<List<String>> tablesOf(db.AppDatabase d) async => [
+      for (final r
+          in await d
+              .customSelect(
+                "SELECT name FROM sqlite_master WHERE type = 'table'",
+              )
+              .get())
+        r.read<String>('name'),
+    ];
+
     Future<List<String>> pkOf(db.AppDatabase d, String table) async => [
       for (final r in await d.customSelect('PRAGMA table_info($table)').get())
         if (r.read<int>('pk') > 0) r.read<String>('name'),
@@ -1478,12 +1488,15 @@ void main() {
           expect(await d.getAllNotifications(), isEmpty);
           expect(await d.getAllHistory(), isEmpty);
 
-          // The file has the version 9 layout: row ids, no (package, id) key.
-          expect(await pkOf(d, 'notifications'), ['row_id']);
-          expect(await pkOf(d, 'notification_history'), ['row_id']);
+          // The file has the version 10 layout: one messages table keyed by
+          // row id, icons in their own table, the old tables gone.
+          expect(await pkOf(d, 'messages'), ['row_id']);
+          expect(await pkOf(d, 'app_icons'), ['package']);
+          expect(await tablesOf(d), isNot(contains('notifications')));
+          expect(await tablesOf(d), isNot(contains('notification_history')));
           final version =
               await d.customSelect('PRAGMA user_version').getSingle();
-          expect(version.data.values.single, 9);
+          expect(version.data.values.single, 10);
 
           // It is the same file layout as a new install.
           final fresh = db.AppDatabase(executor: NativeDatabase.memory());
@@ -1565,12 +1578,14 @@ void main() {
       expect(side.read<String>('v'), 'kept');
     }, skip: sqliteSkip);
 
-    test('a fresh install has the version 9 layout', () async {
+    test('a fresh install has the version 10 layout', () async {
       final d = db.AppDatabase(executor: NativeDatabase.memory());
       addTearDown(d.close);
       await d.getAllHistory();
-      expect(await pkOf(d, 'notifications'), ['row_id']);
-      expect(await pkOf(d, 'notification_history'), ['row_id']);
+      expect(await pkOf(d, 'messages'), ['row_id']);
+      expect(await pkOf(d, 'app_icons'), ['package']);
+      expect(await tablesOf(d), isNot(contains('notifications')));
+      expect(await tablesOf(d), isNot(contains('notification_history')));
       final indexes =
           await d
               .customSelect(
@@ -1580,11 +1595,9 @@ void main() {
       expect(
         indexes.map((r) => r.read<String>('name')),
         unorderedEquals([
-          'idx_notifications_timestamp',
-          'idx_notifications_package_id',
-          'idx_history_timestamp',
-          'idx_history_archived_at',
-          'idx_history_package_id',
+          'idx_messages_state_timestamp',
+          'idx_messages_state_archived_at',
+          'idx_messages_package_id',
         ]),
       );
       // The lookup by package and id is an index, not a unique key.
@@ -1592,7 +1605,7 @@ void main() {
         expect(r.read<String>('sql'), isNot(contains('UNIQUE')));
       }
       final version = await d.customSelect('PRAGMA user_version').getSingle();
-      expect(version.data.values.single, 9);
+      expect(version.data.values.single, 10);
     }, skip: sqliteSkip);
   });
 

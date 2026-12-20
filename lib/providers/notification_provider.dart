@@ -18,9 +18,12 @@ import '../database/app_database.dart'
         Notification,
         NotificationHistoryData,
         NotificationsCompanion,
-        NotificationHistoryCompanion;
+        NotificationHistoryCompanion,
+        legacyHeldKey,
+        legacySnoozedKey;
 import '../services/notification_store.dart'
     show
+        DeadlineStore,
         DriftNotificationStore,
         HistoryImporter,
         MessageStore,
@@ -123,12 +126,12 @@ class NotificationProvider with ChangeNotifier {
   final Map<String, int> _heldUntil = {};
   Timer? _holdTimer;
   static const _lowPriorityKey = 'quiet_hours_low_priority_apps';
-  static const _heldKey = 'quiet_hours_held_until_v1';
+  static const _heldKey = legacyHeldKey;
 
   /// Notifications hidden by a snooze rule, as "package|id" to epoch millis.
   final Map<String, int> _snoozedUntil = {};
   Timer? _snoozeTimer;
-  static const _snoozedKey = 'rule_snoozed_until_v1';
+  static const _snoozedKey = legacySnoozedKey;
   final bool _enableSummaryNotificationUpdates;
 
   /// How close in time two posts must be to count as the same message.
@@ -406,6 +409,7 @@ class NotificationProvider with ChangeNotifier {
   }
 
   Future<void> _saveHeld() => _tracked(() async {
+    if (await _saveDeadlines(held: true)) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_heldKey, jsonEncode(_heldUntil));
@@ -414,6 +418,106 @@ class NotificationProvider with ChangeNotifier {
     }
   });
 
+  // Snooze and hold deadlines (schema 10). With a [DeadlineStore] they are
+  // columns of the message row, written in the database with the rest of the
+  // message; other stores keep the schema 9 SharedPreferences maps. The row ids
+  // last written, so only what changed is sent.
+  final Map<int, int> _writtenSnoozed = {};
+  final Map<int, int> _writtenHeld = {};
+  Future<void> _deadlineTail = Future<void>.value();
+
+  /// The entries of a deadline map that name a stored row, by row id.
+  Map<int, int> _byRowId(Map<String, int> map) {
+    final result = <int, int>{};
+    for (final e in map.entries) {
+      final at = e.key.lastIndexOf('#');
+      final rowId = at < 0 ? null : int.tryParse(e.key.substring(at + 1));
+      if (rowId != null) result[rowId] = e.value;
+    }
+    return result;
+  }
+
+  /// Writes the changes of the snooze (or hold) map to the store, one write at
+  /// a time and from the map as it is when the write starts, so the latest
+  /// state always wins. Returns false when the store has no deadline columns.
+  Future<bool> _saveDeadlines({required bool held}) async {
+    final store = _store;
+    if (store is! DeadlineStore) return false;
+    final deadlines = store as DeadlineStore;
+    final run = _deadlineTail.then((_) async {
+      final written = held ? _writtenHeld : _writtenSnoozed;
+      final current = _byRowId(held ? _heldUntil : _snoozedUntil);
+      final changes = <int, int?>{
+        for (final e in current.entries)
+          if (written[e.key] != e.value) e.key: e.value,
+        for (final id in written.keys)
+          if (!current.containsKey(id)) id: null,
+      };
+      if (changes.isEmpty) return;
+      try {
+        await (held
+            ? deadlines.setHolds(changes)
+            : deadlines.setSnoozes(changes));
+        written
+          ..clear()
+          ..addAll(current);
+      } catch (e) {
+        debugPrint(
+          'NotificationProvider: could not save ${held ? 'held' : 'snoozed'} '
+          'list: $e',
+        );
+      }
+    });
+    _deadlineTail = run;
+    await run;
+    return true;
+  }
+
+  /// Takes the snooze and hold deadlines stored with [rows] into the maps (what
+  /// is in memory wins), applies the quiet-hours rule that holds only mean
+  /// something while a window can exist, and arms the timers.
+  void _adoptDeadlines(List<Notification> rows) {
+    if (_store is! DeadlineStore) return;
+    for (final row in rows) {
+      final key = '${row.packageName}|${row.id}#${row.rowId}';
+      final snoozed = row.snoozedUntil;
+      if (snoozed != null) {
+        _snoozedUntil.putIfAbsent(key, () => snoozed);
+        _writtenSnoozed[row.rowId] = snoozed;
+      }
+      final held = row.heldUntil;
+      if (held != null) {
+        _heldUntil.putIfAbsent(key, () => held);
+        _writtenHeld[row.rowId] = held;
+      }
+    }
+    if (!_quiet.hasWindow && _heldUntil.isNotEmpty) {
+      _heldUntil.clear();
+      _saveHeld();
+    }
+    _expireHeld(notify: false);
+    _expireSnoozed();
+  }
+
+  bool _legacyDeadlineKeysChecked = false;
+
+  /// Removes the schema 9 snooze and hold keys from SharedPreferences. Runs
+  /// after the first successful database read, so the migration that moves
+  /// them into the columns has run (it reads them when the database opens).
+  /// Normally the migration removed them already; this covers a crash between
+  /// its commit and that removal.
+  Future<void> _removeLegacyDeadlineKeys() async {
+    if (_legacyDeadlineKeysChecked || _store is! DeadlineStore) return;
+    _legacyDeadlineKeysChecked = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_snoozedKey);
+      await prefs.remove(_heldKey);
+    } catch (e) {
+      debugPrint('NotificationProvider: could not remove old deadlines: $e');
+    }
+  }
+
   /// Reads quiet hours settings. Any problem leaves quiet hours off.
   Future<void> _loadQuietHours(SharedPreferences prefs) async {
     final read = QuietHoursConfig.read(prefs);
@@ -421,7 +525,7 @@ class NotificationProvider with ChangeNotifier {
     _quietUnreadable = read.unreadable;
     try {
       _lowPriorityApps = (prefs.getStringList(_lowPriorityKey) ?? []).toSet();
-      final raw = prefs.getString(_heldKey);
+      final raw = _store is DeadlineStore ? null : prefs.getString(_heldKey);
       if (raw != null) {
         final map = jsonDecode(raw);
         if (map is Map) {
@@ -535,7 +639,7 @@ class NotificationProvider with ChangeNotifier {
     await _ruleQueue(() async => _rules = await _ruleStore.load());
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_snoozedKey);
+      final raw = _store is DeadlineStore ? null : prefs.getString(_snoozedKey);
       if (raw != null) {
         final map = jsonDecode(raw);
         if (map is Map) {
@@ -551,6 +655,7 @@ class NotificationProvider with ChangeNotifier {
   }
 
   Future<void> _saveSnoozed() => _tracked(() async {
+    if (await _saveDeadlines(held: false)) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_snoozedKey, jsonEncode(_snoozedUntil));
@@ -850,6 +955,8 @@ class NotificationProvider with ChangeNotifier {
         for (final row in dbNotifs) {
           if (row.rowId > _lastRowId) _lastRowId = row.rowId;
         }
+        _adoptDeadlines(dbNotifs);
+        unawaited(_removeLegacyDeadlineKeys());
         final excludedApps = exclusionSets[0];
         final excludedChannels = exclusionSets[1];
         final loaded =
@@ -987,6 +1094,11 @@ class NotificationProvider with ChangeNotifier {
             a.archivedAt ?? a.timestamp,
           ),
         );
+        for (final row in rows) {
+          // Archived rows share the id space of active ones: never hand out
+          // an id that a history row holds (a restore brings the row back).
+          if (row.rowId > _lastRowId) _lastRowId = row.rowId;
+        }
         _notificationHistory = rows.map(_fromDbNotificationHistory).toList();
         _historyLoadError = null;
         debugPrint(
@@ -2280,6 +2392,12 @@ class NotificationProvider with ChangeNotifier {
   List<AppNotification> get exportableNotifications =>
       ExportService.merge(_notifications, _notificationHistory);
 
+  /// The [MessageKey.dedupeKey]s of the messages in the active list (snoozed
+  /// and held ones included). A backup records `state: active` for these.
+  Set<String> get activeMessageKeys => {
+    for (final n in _notifications) MessageKey.of(n).dedupeKey,
+  };
+
   /// Adds what [contents] holds to this phone, in one queued step so it cannot
   /// interleave with captures. Nothing existing is deleted or overwritten:
   /// notifications go to history, skipped when the same message (package, id,
@@ -2571,7 +2689,10 @@ class NotificationProvider with ChangeNotifier {
 
   // Helper to convert AppNotification to NotificationHistoryCompanion
   NotificationHistoryCompanion _toDbHistory(AppNotification notification) {
+    final rowId = notification.rowId;
     return NotificationHistoryCompanion(
+      // The active row this archives; the store changes that row's state.
+      rowId: rowId == null ? const Value.absent() : Value(rowId),
       id: Value(notification.id),
       packageName: Value(notification.packageName),
       appName: Value(notification.appName),

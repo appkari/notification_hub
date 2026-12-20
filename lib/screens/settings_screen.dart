@@ -1028,6 +1028,7 @@ class SettingsScreenState extends State<SettingsScreen>
       }
       final text = BackupService.build(
         notifications: provider.exportableNotifications,
+        activeKeys: provider.activeMessageKeys,
         rules: provider.rules,
         retention: await provider.getHistoryRetentionOverrides(),
       );
