@@ -818,7 +818,10 @@ class NotificationProvider with ChangeNotifier {
             flushed = true;
           }).timeout(replayFlushTimeout, onTimeout: () {});
           // Without a finished flush the events may be unprocessed: keep them.
-          if (flushed) await _notificationService.ackPendingEvents(upTo);
+          // A disposed provider dropped them unstored, so keep those too.
+          if (flushed && !_disposed) {
+            await _notificationService.ackPendingEvents(upTo);
+          }
         }
         if (drain.ready) break;
       }
