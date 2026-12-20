@@ -141,7 +141,7 @@ The script bumps `pubspec.yaml` version, commits, creates a tag (`prod@X.Y.Z` or
 
 - **launchApp fallback**: `MainActivity.kt` has a 3-tier fallback for opening apps: launcher intent → exported activity → app info settings page. Some deeply system-integrated apps may still fail to open — this is a platform limitation.
 - **Icon cache**: SharedPreferences-based icon cache can grow unbounded. Needs LRU eviction.
-- **Test coverage**: about 630 Dart test cases (`test` and `testWidgets`) in about 40 files under `test/`, the Worker has 18 tests (`npm test` in `worker/`), and there is one Kotlin unit test file (`PendingEventQueueTest.kt`) that CI does not run. Not covered: the `NotificationListenerService`, `MainActivity` channel methods, the widget provider, real Play Billing and any on-device test. See `docs/PRD.md` section 11.5.
+- **Test coverage**: about 630 Dart test cases (`test` and `testWidgets`) in about 40 files under `test/`, the Worker has 18 tests (`npm test` in `worker/`), and there are six Kotlin unit test files under `android/app/src/test/` that the `kotlin-test` job in `android-test.yml` runs with `./gradlew testDevelopmentDebugUnitTest`. Not covered: the `NotificationListenerService`, `MainActivity` channel methods, the widget provider, real Play Billing and any on-device test. See `docs/PRD.md` section 11.5.
 
 ## Project TODO
 
