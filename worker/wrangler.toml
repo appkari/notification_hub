@@ -7,6 +7,13 @@ OPENAI_MODEL = "gpt-6-luna"
 PLAY_PACKAGE = "in.appkari.notihub"
 PLAY_PRODUCT_ID = "notihub_monthly_premium"
 DAILY_LIMIT = "30"
+# All callers together, per day. Keeps the OpenAI bill bounded.
+GLOBAL_DAILY_LIMIT = "300"
+# Play checks that actually reach Google, per address (IPv6: per /64) per day.
+VERIFY_IP_LIMIT = "60"
+# Purchases made by license testers are not accepted unless this is "true".
+# Set "true" only while testing a purchase on an internal track.
+ALLOW_TEST_PURCHASES = "false"
 # Off while the app is in testing: the AI is free, /v1/models is open and error
 # details are returned. Set "true" when premium launches, together with
 # kAiRulesRequirePremium in lib/services/ai_rule_client.dart. Also bind RATE
@@ -15,6 +22,8 @@ REQUIRE_SUBSCRIPTION = "false"
 
 # Secrets (set in the Cloudflare dashboard or with `wrangler secret put`):
 #   OPENAI_API_KEY
+#   RATE_SALT                     (any long random string; ids in KV are HMACs with it)
+#   DEBUG_TOKEN                   (optional; /v1/models and error details need it in x-debug-token)
 #   GOOGLE_SERVICE_ACCOUNT_JSON   (service account with Play subscriptions read access)
 #
 # Daily-limit counter (KV namespace "notihub-rate"). Without the RATE binding

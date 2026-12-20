@@ -483,23 +483,24 @@ Purpose: turn a sentence into one rule JSON using an OpenAI chat completion with
   - Request: `{ "text": string (1 to 300 chars after trim), "apps": string[] (optional), "purchaseToken": string (required only when subscription is required) }`.
   - Apps are cleaned: strings only, control characters removed, 60 chars each, max 50.
   - Success: `200 { "rule": { name, action, snoozeMinutes?, appNames?, channels?, anyWords?, allWords?, notWords?, fromHour?, toHour? } }`. Empty lists and nulls are dropped; lists max 20 entries; name max 80; snooze only for the snooze action (1 to 1440); hours only when both are valid.
-  - Errors: 400 `bad_json`, 400 `bad_text`, 402 `subscription_required`, 404 `not_found` (any other method or path), 429 `daily_limit`, 502 `verify_failed` (Play check failed for a reason other than a bad token), 502 `ai_failed` (with `detail` only while the subscription check is off).
-- `GET /v1/models` (optional `q`): lists OpenAI model ids the key can use, up to 300. Only available while `REQUIRE_SUBSCRIPTION` is exactly `"false"`.
+  - Errors: 400 `bad_json`, 400 `bad_text`, 400 `bad_token` (purchase token not 1 to 1000 characters of `A-Z a-z 0-9 . _ : -`; subscription check on), 402 `subscription_required`, 404 `not_found` (any other method or path), 429 `daily_limit` (per caller, global, or too many Play checks from one address), 502 `verify_failed` (Play check failed for a reason other than a bad token), 502 `ai_failed` (with `detail` only for a caller that sends the secret in `x-debug-token` while the subscription check is off).
+- `GET /v1/models` (optional `q`): lists OpenAI model ids the key can use, up to 300. Only available while `REQUIRE_SUBSCRIPTION` is exactly `"false"` and the request has an `x-debug-token` header equal to the secret `DEBUG_TOKEN`; otherwise 404.
 
 ### 9.2 Configuration (`wrangler.toml`)
 
-- Variables: `OPENAI_MODEL`, `PLAY_PACKAGE` (`in.appkari.notihub`), `PLAY_PRODUCT_ID` (`notihub_monthly_premium`), `DAILY_LIMIT` (`30`), `REQUIRE_SUBSCRIPTION` (`false` now).
-- Secrets (names only): `OPENAI_API_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON`.
+- Variables: `OPENAI_MODEL`, `PLAY_PACKAGE` (`in.appkari.notihub`), `PLAY_PRODUCT_ID` (`notihub_monthly_premium`), `DAILY_LIMIT` (`30`, per caller), `GLOBAL_DAILY_LIMIT` (`300`, all callers), `VERIFY_IP_LIMIT` (`60` Play checks per address per day), `ALLOW_TEST_PURCHASES` (`false`), `REQUIRE_SUBSCRIPTION` (`false` now).
+- Secrets (names only): `OPENAI_API_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON`, `RATE_SALT` (HMAC key for ids in KV), `DEBUG_TOKEN` (optional).
 - KV namespace binding: `RATE` (namespace `notihub-rate`).
 - Any value of `REQUIRE_SUBSCRIPTION` other than `"false"` means the check is on.
 
 ### 9.3 Subscription check
 
-- Google service account signs a JWT, gets an access token (reused for 50 minutes per isolate), and calls the Play Developer API `subscriptionsv2` for the token. Active or in-grace-period subscriptions pass; a cancelled one passes until its expiry time. The product id must match. A 400, 404 or 410 from Play is a clear "no"; other failures return 502.
+- Google service account signs a JWT, gets an access token (reused for 50 minutes per isolate), and calls the Play Developer API `subscriptionsv2` for the token. Active or in-grace-period subscriptions pass; a cancelled one passes until its expiry time. The product id must match. A 400, 404 or 410 from Play is a clear "no"; other failures return 502. A 401 from Google is retried once with a new access token. A purchase made by a license tester (`testPurchase`) counts only when `ALLOW_TEST_PURCHASES` is `"true"`.
+- Before Play is asked, the request is checked against a per-address limit (`VERIFY_IP_LIMIT`; IPv6 by /64) that only real Play calls count against. Answers are cached in KV under `v:<HMAC of the token>`: a valid one for 1 hour (a cancelled subscription can therefore work up to an hour longer), an invalid one for 10 minutes. Errors are not cached.
 
 ### 9.4 Daily limit
 
-- Counted in KV `RATE` under `u:<sha256 of caller>:<UTC date>` with a 2 day TTL. The caller is the purchase token when the check is on, the connecting IP address when it is off. A use is reserved before the AI call and given back if the call fails. KV read or write problems let the request through. KV is eventually consistent, so the limit is approximate under parallel requests.
+- Counted in KV `RATE` under `u:<HMAC-SHA-256 (key `RATE_SALT`) of caller>:<UTC date>` with a 2 day TTL. The caller is the purchase token when the check is on, the connecting IP address (IPv6: its /64) when it is off. A global counter `g:<UTC date>` caps all callers together (`GLOBAL_DAILY_LIMIT`); the OpenAI request has an output token cap. A use is reserved before the AI call and given back if the call fails. KV read or write problems let the request through. KV is eventually consistent, so the limit is approximate under parallel requests.
 - Without the `RATE` binding there is no limit. The binding is currently present in `wrangler.toml` (PR #113).
 
 ### 9.5 Prompt safety
@@ -508,8 +509,6 @@ Purpose: turn a sentence into one rule JSON using an OpenAI chat completion with
 
 ### 9.5.1 Known gaps (2026-12-20)
 
-- While the subscription check is off, the only limit is 30 requests per IP per day; there is no global cap, no output-token cap, `/v1/models` and error `detail` are open, and caller ids are unsalted SHA-256 (#132).
-- With the check on, Play verification runs before any rate limit and results are not cached, so made-up tokens can use up the Play API quota (#133).
 
 ### 9.6 Tests and deploy
 
@@ -608,9 +607,9 @@ Known gap: a code comment in `subscription_service.dart` still says Android auto
 1. Promote the alpha release to production (manual promote workflow, staged rollout); wait for it to be live. Before that: the P0 capture fixes, the data-keeping upgrade rule and the Play policy items in section 15.
    - Ship a build that always sends the stored purchase token (#134) and the restore and acknowledgement fixes (#135); wait until most installs have it.
 2. Create the Play subscription product `notihub_monthly_premium` with a monthly base plan in the Play Console and grant the service account access to read subscriptions.
-3. Set the Worker secrets `OPENAI_API_KEY` and `GOOGLE_SERVICE_ACCOUNT_JSON` (already required for AI today) and confirm the `RATE` KV binding is on the deployed Worker (no binding means no limit).
+3. Set the Worker secrets `OPENAI_API_KEY` and `GOOGLE_SERVICE_ACCOUNT_JSON` (already required for AI today) and the new `RATE_SALT` (and `DEBUG_TOKEN` if wanted), and confirm the `RATE` KV binding is on the deployed Worker (no binding means no limit).
 4. With the Worker guards in place (#132, #133), flip both switches in the same release: `kAiRulesRequirePremium = true` in the app and `REQUIRE_SUBSCRIPTION = "true"` in `worker/wrangler.toml`; update the two switch tests. Deploy the Worker and ship the app together.
-5. Test the purchase flow with a Play license tester account before announcing.
+5. Test the purchase flow with a Play license tester account before announcing. Test purchases are refused by default: set `ALLOW_TEST_PURCHASES = "true"` for the test and back to `"false"` for production.
 
 Open questions
 - Price and free tier: `SUBSCRIPTION_SETUP.md` mentions 1 INR; is that the intended price, and what remains free (manual rules, blocked log, suggestions are gated by the same switch)?

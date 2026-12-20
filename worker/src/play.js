@@ -60,14 +60,23 @@ export function isActive(sub, productId, now = Date.now()) {
 
 export async function verifySubscription(env, purchaseToken, fetchFn = fetch) {
   const sa = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON);
-  const token = await accessToken(sa, fetchFn);
   const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${env.PLAY_PACKAGE}/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`;
-  const res = await fetchFn(url, { headers: { authorization: `Bearer ${token}` } });
-  // The cached token was refused: drop it so the next call signs in again.
-  if (res.status === 401) tokenCache.delete(sa.client_email);
+  let res;
+  // A 401 usually means the reused access token expired: sign in again and ask
+  // once more, so this request does not fail for a stale token.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = await accessToken(sa, fetchFn);
+    res = await fetchFn(url, { headers: { authorization: `Bearer ${token}` } });
+    if (res.status !== 401) break;
+    tokenCache.delete(sa.client_email);
+  }
   // A bad or unknown token is a clear no. Anything else (Play outage, quota)
   // is not the user's fault, so let the caller answer with a server error.
   if ([400, 404, 410].includes(res.status)) return false;
   if (!res.ok) throw new Error(`play_${res.status}`);
-  return isActive(await res.json(), env.PLAY_PRODUCT_ID);
+  const sub = await res.json();
+  // A purchase made by a license tester costs nothing. Only count it when the
+  // Worker is told to (testing).
+  if (sub?.testPurchase != null && env.ALLOW_TEST_PURCHASES !== "true") return false;
+  return isActive(sub, env.PLAY_PRODUCT_ID);
 }
