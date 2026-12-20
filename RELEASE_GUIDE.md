@@ -86,7 +86,7 @@ Builds are defined in `codemagic.yaml`. In Codemagic, open the app, Settings, an
 **Checks** (`.github/workflows/android-test.yml`, on push and pull request to `main`, `dev`, `develop` and `improve`):
 - `test`: `flutter analyze`, format check and `flutter test`.
 - `worker-test`: `npm test` in `worker/`.
-- `kotlin-test`: JDK 21 (Temurin) and Flutter 3.50.3 (same pin as `.fvmrc`), `flutter pub get`, then `cd android && ./gradlew testDevelopmentDebugUnitTest`. It runs the JVM unit tests in `android/app/src/test/` (for example `PendingEventQueueTest`). Locally, run the same command from `android/` (needs the Android SDK).
+- `kotlin-test`: JDK 21 (Temurin) and Flutter 3.50.3 (same pin as `.fvmrc`), `flutter pub get`, Gradle 9.5.0 installed by `gradle/actions/setup-gradle` (`android/gradlew` is not tracked, so the job does not use the wrapper; a step fails if the version differs from `android/gradle/wrapper/gradle-wrapper.properties`), then `cd android && gradle testDevelopmentDebugUnitTest`. It runs the JVM unit tests in `android/app/src/test/` (for example `PendingEventQueueTest`). Locally, run the same command from `android/` (needs the Android SDK; `./gradlew` exists there after a Flutter build has created it).
 
 **Worker deploy** (`.github/workflows/worker-deploy.yml`): the Cloudflare Worker in `worker/` is deployed from CI so that `worker/wrangler.toml` (including `REQUIRE_SUBSCRIPTION`) cannot drift from production.
 - A push to `main` that touches `worker/**` runs `npm test` and then `npx wrangler deploy` (working directory `worker/`). The Worker has no npm dependencies and no lockfile, so there is no `npm ci` step.
