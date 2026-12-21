@@ -61,9 +61,27 @@ workflows:
         - pattern: 'prod@*'
           include: true
     scripts:
+      - name: Require tagged commit on origin/main
+        script: |
+          # Tag builds are shallow by default (CM_CLONE_DEPTH=1), so fetch main with
+          # full history before asking whether the tagged commit is part of it.
+          set -euo pipefail
+          COMMIT="${CM_COMMIT:-$(git rev-parse HEAD)}"
+          echo "Tag ${CM_TAG:-unknown}, commit $COMMIT"
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            git fetch --no-tags --unshallow origin +refs/heads/main:refs/remotes/origin/main
+          else
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          fi
+          if ! git merge-base --is-ancestor "$COMMIT" refs/remotes/origin/main; then
+            echo "Commit $COMMIT is not on origin/main. Production tags must point at a commit merged to main; refusing to build."
+            exit 1
+          fi
       - *check_toolchain
       - *write_key_properties
       - *pub_get
+      - name: Analyze
+        script: flutter analyze
       - *run_tests
       - name: Build production app bundle
         script: flutter build appbundle --release --flavor production

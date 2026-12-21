@@ -47,12 +47,13 @@ NotificationListenerService (Android)
 
 ### Data Layer
 - **Drift** (`package:drift`) — local SQLite DB for notifications and history
-  - `app_database.dart` — schema with `Notifications` and `NotificationHistory` tables
-  - `notification_store.dart` — `DriftNotificationStore` wraps DB operations
-  - Both tables have their own `row_id` key (history since schema 8, active `notifications` since schema 9): an app can reuse an id, so package + id is not unique in either. `idx_notifications_package_id` and `idx_history_package_id` are plain (non-unique) lookup indexes. A stored message is told apart by `MessageKey` (package, id, title, text, time to the second) in history, saved flags, restore, import and export.
+  - `app_database.dart` — schema 10: one `Messages` table (`state` active/archived, `archived_at`, `snoozed_until`, `held_until`, `saved`) and `AppIcons` (one icon per package). `message_rows.dart` keeps the row and companion types the store seam still uses (`Notification`, `NotificationHistoryData`, `NotificationsCompanion`, `NotificationHistoryCompanion`)
+  - `notification_store.dart` — `DriftNotificationStore` wraps DB operations; optional capabilities `HistoryImporter`, `MessageStore`, `DeadlineStore` (snooze and hold columns), `MessageSearch`
+  - A message is one row of `messages`; dismiss changes `state` to `archived` on that row and undo changes it back (no copy between tables). `row_id` is the key: an app can reuse an id, so package + id is not unique. `idx_messages_package_id` is a plain (non-unique) lookup index. A stored message is told apart by `MessageKey` (package, id, title, text, time to the second) in saved flags, restore, import and export.
   - Active rows: `AppNotification.rowId` names the row; the provider hands out the values (clock microseconds, never reused) and uses `AppNotification.rowKey` for snooze, hold, tray-key maps, list keys and bulk selection. A post updates an existing active row in place only when it is the live update of it: same package, id and Android tray key (`NotificationProvider._liveIndex`; a post without a key falls back to the newest row with that package and id). Any other post is a new message and gets its own row. A row brought back by Undo has no tray key (it is not in the tray), so it is never updated or removed by the app, and cannot cancel a newer notification that has the same key. Source-app removal events use the same rule. Undo never replaces a row; restoring a message that is already active changes nothing.
-  - Schema 9 has no data-preserving migration: upgrading from any older version drops and recreates `notifications` and `notification_history` (stored notifications and history are lost; rules, settings, exclusions and the blocked log live outside this database and are kept). A fresh install and an upgraded file run the same create code.
-- **SharedPreferences** — settings (excluded apps/channels, history days, theme, icon cache)
+  - Upgrade rule (#129): from schema 9 onward a migration never drops user data; see Review guidelines. Snapshots live in `drift_schemas/`, generated helpers in `test/generated_migrations/`, the harness is `test/database_upgrade_test.dart`.
+  - Schema 9 has no data-preserving migration: upgrading from any older version drops the old tables (stored notifications and history are lost; rules, settings, exclusions and the blocked log live outside this database and are kept). Schema 10 (#130) migrates 9 to 10 in one transaction: it copies both old tables into `messages` (history becomes `archived`), moves the icons into `app_icons`, writes the snooze and hold maps read from SharedPreferences into the columns, and only then drops the old tables. The migration reads the preferences before its transaction (`LegacyDeadlineSource`) and removes the two old keys after the commit. A fresh install and an upgraded file run the same create code. A build older than schema 10 cannot open a schema 10 file (no downgrade).
+- **SharedPreferences** — settings (excluded apps/channels, history days, theme, icon cache). The snooze and quiet-hours hold deadlines are columns of the message row since schema 10, not preferences
 
 ### Directory Structure
 
@@ -63,7 +64,7 @@ lib/
 ├── models/       — AppNotification, NotificationChannelInfo, SubscriptionModel
 ├── providers/    — ChangeNotifier providers
 ├── screens/      — Home, Settings, Dashboard, History, Detail, AppManagement, Subscription
-├── services/     — NotificationService (native bridge), NotificationStore, IconCacheService, SubscriptionService
+├── services/     — one file per collaborator; the provider only wires them. Native bridge and storage: NotificationService, NotificationStore, SavedMessages, IconCacheService, SubscriptionService. Ingest and rules: IngestPipeline (pure decision), InboxIngest (live capture), RulesController, RuleEngine, DeadlineLedger, QuietHoursController, SuggestionsController. Loading and edits: InboxLoader, InboxMutations, notification_mapper, notification_queries, StartupController, NativeQueueDrain, CaptureControl, ExclusionControl, RetentionController, BackupImporter and BackupService. Glue: SummarySync, AppActions, PersistedFlag, AppLifecycleWatcher, RowIdentity, WorkQueue. List the folder for the full set
 └── widgets/
     └── home/     — PermissionRequestWidget, NotificationListView, AppNotificationCard, NotificationItemWidget
 
@@ -101,15 +102,12 @@ flutter run --flavor development -t lib/main_development.dart
 
 # Production
 flutter run --flavor production -t lib/main_production.dart
-
-# Using pnpm (sets up env.local.json)
-pnpm start consumer    # development flavor
 ```
 
 ### Codegen & Lint
 ```bash
 flutter pub get                          # get deps
-flutter build runner                     # run build_runner
+dart run build_runner build               # run build_runner
 flutter analyze                          # analyze/lint
 dart format .                            # format
 flutter test                             # run tests
@@ -119,18 +117,18 @@ flutter test                             # run tests
 
 Codemagic watches git tags and handles all builds + Play Store deploys. The workflows live in `codemagic.yaml` at the repo root (edit that file, not the Codemagic UI). Flutter is pinned there as `flutter_pin` and a script fails the build if it differs from `.fvmrc`, so change both in the same PR as any toolchain upgrade, never to a floating value like `stable`. Java 21 is set in the same file.
 
-Prod tags build the production flavor and upload to the Play **internal** track; the promote workflow then moves the same release to **alpha** (below). Version bumps go through a PR (`scripts/release.sh` pushes straight to `main`, so for a protected flow bump `pubspec.yaml` in a PR, merge it, then tag the merged `main` commit `prod@X.Y.Z`).
+Prod tags build the production flavor and upload to the Play **internal** track; the promote workflow then moves the same release to **alpha** (below). The prod workflow fails at its first step unless the tagged commit is on `origin/main`, and runs `flutter analyze` before the tests and the build.
 
-**Creating a release (manual):**
+**Creating a release (manual).** Nothing pushes to `main`, and nothing pushes a tag unless `--push` is given:
 ```bash
-# Dev release (any branch)
-bash scripts/release.sh dev
-
-# Prod release (must be on main)
-bash scripts/release.sh prod
+# 1. Version bump: branch release/bump-X.Y.Z from origin/dev, commit, push, PR to dev
+bash scripts/release.sh bump 1.4.10        # or: major | minor | patch
+# 2. Merge the PR, then merge dev into main through your normal flow
+# 3. On the merged main commit: annotated tag prod@X.Y.Z (prints the push command)
+git switch main && git pull --ff-only
+bash scripts/release.sh tag                # add --push to push the tag (starts the build)
 ```
-
-The script bumps `pubspec.yaml` version, commits, creates a tag (`prod@X.Y.Z` or `dev@X.Y.Z`), and pushes. Codemagic picks up the tag automatically.
+Both steps accept `--dry-run` (runs the checks, changes nothing). `tag` refuses unless the tree is clean, `HEAD` equals `origin/main`, `pubspec.yaml` has the version being tagged, and the tag exists neither locally nor on origin. `bump` refuses on a dirty tree, when the current branch is behind its upstream, when `origin/dev` cannot be fetched, or when `prod@X.Y.Z` already exists; rerunning after a partial run reuses the local bump branch. `tag dev` tags `origin/dev` as `dev@X.Y.Z` the same way. The old one-step `release.sh prod|dev` is refused. Tests for the script: `bash scripts/test_release.sh` (throwaway repos, not run in CI).
 
 **Auto promotion to closed testing (alpha):** every `prod@*` tag also runs the `Promote Play release` workflow. It waits (up to about 50 minutes) until Codemagic has put that version code on the internal track, then promotes it to alpha as `completed`, without rebuilding. If the Codemagic build fails, nothing is promoted and the run fails. It can also be run by hand from the Actions tab with other tracks, a version code or a draft status. It uses the repo secret `PLAY_STORE_SERVICE_ACCOUNT`. Whether Play sends the release to review depends on the track and on Managed publishing in the Play Console.
 
@@ -140,11 +138,15 @@ The script bumps `pubspec.yaml` version, commits, creates a tag (`prod@X.Y.Z` or
 
 - **launchApp fallback**: `MainActivity.kt` has a 3-tier fallback for opening apps: launcher intent → exported activity → app info settings page. Some deeply system-integrated apps may still fail to open — this is a platform limitation.
 - **Icon cache**: SharedPreferences-based icon cache can grow unbounded. Needs LRU eviction.
-- **Test coverage**: Minimal. 6 widget tests exist but many flows (settings, dashboard, subscription, native bridge) are untested.
+- **Test coverage**: about 1,140 Dart test cases (`test` and `testWidgets`) in about 70 files under `test/`, the Worker has 38 tests (`npm test` in `worker/`), and there are nine Kotlin unit test files under `android/app/src/test/` that the `kotlin-test` job in `android-test.yml` runs with `gradle testDevelopmentDebugUnitTest` (the wrapper is not tracked). Not covered: the `NotificationListenerService`, `MainActivity` channel methods, the widget provider, real Play Billing and any on-device test. See `docs/PRD.md` section 11.5.
 
 ## Project TODO
 
 See [TODO.md](TODO.md) for the feature roadmap, bug tracker, and tech debt backlog.
+
+## Product Requirements
+
+See [docs/PRD.md](docs/PRD.md) for the product as built at 1.4.9 (features, data model, Worker contract, privacy, known limitations).
 
 ## Review guidelines
 
@@ -153,3 +155,4 @@ See [TODO.md](TODO.md) for the feature roadmap, bug tracker, and tech debt backl
 - Settings that change what is captured must reach both the Dart and the Android side.
 - Turn the AI premium gate on in the app and in the Worker together, never one.
 - Schema changes need a migration, a version bump and an upgrade test.
+- A migration from schema 9 onward must keep notifications, history and bookmarks. Dropping a table (or its rows) is not allowed; copy the data into the new shape instead. Only versions older than 9 were allowed to drop (already shipped, do not copy that code). Process for a schema change: bump `schemaVersion`, write the step, run `dart run drift_dev schema dump lib/database/app_database.dart drift_schemas/` and `dart run drift_dev schema generate drift_schemas/ test/generated_migrations/`, commit the new `drift_schemas/drift_schema_vN.json` and `test/generated_migrations/schema_vN.dart`, and extend `test/database_upgrade_test.dart` (it fails if a migration loses rows or `saved` flags).

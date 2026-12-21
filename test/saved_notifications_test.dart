@@ -186,7 +186,7 @@ void main() {
       // The provider omits `saved` when false, as for a live update of the
       // same notification (same row id).
       await d.insertNotification(first);
-      final rows = await d.select(d.notifications).get();
+      final rows = await d.select(d.messages).get();
       expect(rows.single.saved, isTrue);
     });
 

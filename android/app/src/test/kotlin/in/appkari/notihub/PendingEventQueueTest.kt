@@ -32,6 +32,42 @@ class PendingEventQueueTest {
         assertEquals(true, events[0]["fromQueue"])
     }
 
+    @Test fun anUnacknowledgedEventIsReplayedOnceAfterARestart() {
+        val f = file()
+        val first = PendingEventQueue(f)
+        first.append(event(1), "m")
+        val handedOut = first.drainBlocking()!!
+        assertEquals(1, handedOut.size)
+        // The process dies before Dart acknowledges: a new queue reads the same file.
+        val restarted = PendingEventQueue(f)
+        val again = restarted.drainBlocking()!!
+        assertEquals(listOf("t1"), again.map { it["title"] })
+        assertEquals(handedOut[0]["seq"], again[0]["seq"])
+        // It is handed out once per session, not on every drain.
+        assertTrue(restarted.drainBlocking()!!.isEmpty())
+        restarted.acknowledge((again[0]["seq"] as Number).toLong())
+        restarted.flush()
+        assertTrue(PendingEventQueue(f).drainBlocking()!!.isEmpty())
+    }
+
+    @Test fun theTestNotificationFlagIsKept() {
+        val q = PendingEventQueue(file())
+        q.append(event(1) + ("isTestNotification" to true), "m")
+        q.append(event(2), "m")
+        val events = q.drainBlocking()!!
+        assertEquals(true, events[0]["isTestNotification"])
+        assertFalse(events[1].containsKey("isTestNotification"))
+    }
+
+    @Test fun theLiveFlagIsKept() {
+        val q = PendingEventQueue(file())
+        q.append(event(1) + ("live" to true), "m")
+        q.append(event(2), "m")
+        val events = q.drainBlocking()!!
+        assertEquals(true, events[0]["live"])
+        assertFalse(events[1].containsKey("live"))
+    }
+
     @Test fun drainDoesNotRepeatAndAckRemovesByIdentity() {
         val f = file()
         val q = PendingEventQueue(f)
@@ -138,5 +174,140 @@ class PendingEventQueueTest {
         assertEquals(0, q.drainBlocking()!!.size)
         q.resetDelivered()
         assertEquals(1, q.drainBlocking()!!.size)
+    }
+
+    private val post = "onNotificationReceived"
+    private val gone = "onNotificationRemoved"
+
+    private fun keyed(title: String, key: String) = mapOf<String, Any?>(
+        "packageName" to "com.a", "title" to title, "id" to 1, "key" to key,
+    )
+
+    @Test fun manyUpdatesOfOneKeyDoNotPushOutDistinctPosts() {
+        val f = file()
+        val q = PendingEventQueue(f)
+        for (i in 1..10) q.append(keyed("real$i", "0|com.a|$i|null|1"), post)
+        for (i in 1..600) q.append(keyed("progress$i", "0|com.dl|7|null|1"), post)
+        q.flush()
+        val events = q.drainBlocking()!!
+        val titles = events.map { it["title"] }
+        assertEquals(11, titles.size)
+        for (i in 1..10) assertTrue(titles.contains("real$i"))
+        assertTrue(titles.contains("progress600"))
+        assertFalse(titles.contains("progress599"))
+        assertEquals(11, f.readLines().size)
+    }
+
+    @Test fun ackBySeqStillWorksAfterReplacement() {
+        val f = file()
+        val q = PendingEventQueue(f)
+        q.append(keyed("a1", "ka"), post)
+        q.append(keyed("b1", "kb"), post)
+        q.append(keyed("a2", "ka"), post)
+        val drained = q.drainBlocking()!!
+        assertEquals(listOf("b1", "a2"), drained.map { it["title"] })
+        assertEquals(drained.map { (it["seq"] as Number).toLong() }.sorted(), drained.map { (it["seq"] as Number).toLong() })
+        q.acknowledge((drained[0]["seq"] as Number).toLong())
+        q.append(keyed("a3", "ka"), post)
+        q.flush()
+        assertEquals(listOf("a3"), titles(q))
+        q.acknowledge(Long.MAX_VALUE)
+        q.flush()
+        assertFalse(f.exists())
+    }
+
+    @Test fun aPostAfterARemovalOfTheSameKeyIsANewNotification() {
+        val q = PendingEventQueue(file())
+        q.append(keyed("first", "k"), post)
+        q.append(keyed("first", "k"), gone)
+        q.append(keyed("second", "k"), post)
+        val events = q.drainBlocking()!!
+        assertEquals(listOf(post, gone, post), events.map { it["method"] })
+        assertEquals(listOf("first", "first", "second"), events.map { it["title"] })
+    }
+
+    @Test fun aRemovalKeepsItsOrderAfterItsPostAndBeforeLaterPostsOfOtherKeys() {
+        val q = PendingEventQueue(file())
+        q.append(keyed("a", "ka"), post)
+        q.append(keyed("b", "kb"), post)
+        q.append(keyed("a", "ka"), gone)
+        q.append(keyed("b2", "kb"), post)
+        val events = q.drainBlocking()!!
+        assertEquals(listOf("a:onNotificationReceived", "a:onNotificationRemoved", "b2:onNotificationReceived"),
+            events.map { "${it["title"]}:${it["method"]}" })
+    }
+
+    @Test fun queueKeepsLookingKeysUpAfterARestart() {
+        val f = file()
+        val q1 = PendingEventQueue(f)
+        q1.append(keyed("old", "k"), post)
+        q1.flush()
+        val q2 = PendingEventQueue(f)
+        q2.append(keyed("new", "k"), post)
+        assertEquals(listOf("new"), titles(q2))
+    }
+
+    @Test fun whenFullRemovalsAreDroppedBeforeDistinctPosts() {
+        val dropped = mutableListOf<Int>()
+        val q = PendingEventQueue(file(), maxEvents = 10, trimTo = 6, onDropped = { dropped.add(it) })
+        for (i in 1..5) q.append(keyed("p$i", "k$i"), post)
+        for (i in 1..5) q.append(keyed("p$i", "k$i"), gone)
+        q.flush()
+        q.append(keyed("p6", "k6"), post)
+        q.flush()
+        // 10 lines in, room for 5 plus the new one: five removals go, all posts stay.
+        val left = q.drainBlocking()!!
+        assertEquals(listOf("p1", "p2", "p3", "p4", "p5", "p6"), left.map { it["title"] })
+        assertTrue(left.all { it["method"] == post })
+        assertEquals(listOf(5), dropped)
+    }
+
+    @Test fun whenFullAndAllDistinctTheOldestPostsGoFirst() {
+        val dropped = mutableListOf<Int>()
+        val q = PendingEventQueue(file(), maxEvents = 10, trimTo = 6, onDropped = { dropped.add(it) })
+        for (i in 1..10) q.append(keyed("p$i", "k$i"), post)
+        q.flush()
+        q.append(keyed("p11", "k11"), post)
+        assertEquals(listOf("p6", "p7", "p8", "p9", "p10", "p11"), titles(q))
+        assertEquals(listOf(5), dropped)
+    }
+
+    @Test fun postsWithoutKeysAreNeverReplaced() {
+        val q = PendingEventQueue(file())
+        q.append(mapOf("title" to "x", "packageName" to "a"), post)
+        q.append(mapOf("title" to "y", "packageName" to "a"), post)
+        assertEquals(listOf("x", "y"), titles(q))
+    }
+
+    private fun rawLine(method: String, key: String, title: String, seq: Int) =
+        "{\"method\":\"$method\",\"key\":\"$key\",\"title\":\"$title\",\"seq\":$seq," +
+            "\"timestamp\":${System.currentTimeMillis()}}"
+
+    @Test fun whenFullAnOlderPostOfTheSameKeyGoesBeforeADistinctPost() {
+        val f = file()
+        // A file written by an older version: two posts of key k with no removal between.
+        f.writeText(
+            listOf(
+                rawLine(post, "a", "a", 1), rawLine(post, "k", "k-old", 2),
+                rawLine(post, "b", "b", 3), rawLine(post, "k", "k-new", 4),
+            ).joinToString("\n") + "\n",
+        )
+        val q = PendingEventQueue(f, maxEvents = 4, trimTo = 4)
+        q.append(keyed("c", "kc"), post)
+        assertEquals(listOf("a", "b", "k-new", "c"), titles(q))
+    }
+
+    @Test fun aThrowingDropCallbackDoesNotLoseTheEvent() {
+        val q = PendingEventQueue(file(), maxEvents = 3, trimTo = 2, onDropped = { throw IllegalStateException("x") })
+        for (i in 1..3) q.append(keyed("p$i", "k$i"), post)
+        q.append(keyed("p4", "k4"), post)
+        assertEquals(listOf("p3", "p4"), titles(q))
+    }
+
+    @Test fun anEmptyKeyIsNeverUsedToReplace() {
+        val q = PendingEventQueue(file())
+        q.append(keyed("x", ""), post)
+        q.append(keyed("y", ""), post)
+        assertEquals(listOf("x", "y"), titles(q))
     }
 }

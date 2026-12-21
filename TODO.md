@@ -1,63 +1,41 @@
-# TODO — Notification Hub
+# TODO - Notification Hub
 
-## ⚠️ Known Bug
+Open work only; the current bugs and fixes are tracked in the GitHub issues of this repository. Shipped features (search, save and share, bulk select, snooze and
+alert rules, export and backup, home widget, duplicate folding, history
+retention, privacy lock, quiet hours, blocked log) are described in
+[docs/PRD.md](docs/PRD.md). Section 13 there has the longer roadmap and open
+questions.
 
-- [ ] **[BUG] Some apps don't open on tap — toast says "could not open" but the app should be launchable**
+## Launch and release
 
-  **Location**: `MainActivity.kt:202` and `notification_item_widget.dart:94`
+- [ ] **Promote alpha to production** - run the `Promote Play release` workflow with target `production` (draft or small staged rollout)
+- [ ] **Premium launch** - after production is live: create the Play product `notihub_monthly_premium`, then flip `kAiRulesRequirePremium` (`lib/services/ai_rule_client.dart`) and `REQUIRE_SUBSCRIPTION` (`worker/wrangler.toml`) together, keep the `RATE` binding, and test with a license tester (see [SUBSCRIPTION_SETUP.md](SUBSCRIPTION_SETUP.md))
 
-  **Root cause**: `getLaunchIntentForPackage()` returns null for apps without a MAIN launcher activity. This affects system apps (Phone, Contacts, Settings provider), background/service-only apps, and some OEM pre-installed apps.
+## Known Bug
 
-  **On the Flutter side** (`notification_item_widget.dart:70-141`): when `launchApp` returns false, the error snackbar is shown.
+- [ ] **Some apps do not open on tap** - `launchApp` has a 3-step fallback (launcher intent, exported activity, app info page) but a few deeply system-integrated apps still fail; this is partly a platform limit
 
-  **Fix options**:
-  1. Fall back to `packageManager.queryIntentActivities()` with a broader Intent to find any exported activity
-  2. Last resort: open app's Android Settings info page (`Settings.ACTION_APPLICATION_DETAILS_SETTINGS`)
-  3. Log the failing package name for debugging
+## Features
 
-## Next Up
+- [ ] **Favorites / Pinned Notifications** - keep important notifications at the top of the list
+- [ ] **Tag / Label System** - user-assignable tags (Work, Personal, Finance, Travel)
+- [ ] **Notification Notes / Annotations** - personal notes on a notification
+- [ ] **Advanced Filtering** - combine app, keyword, date range and channel
+- [ ] **Enhanced Dashboard Analytics** - heatmap, app leaderboard, volume trends (the dashboard has per-app, per-day and hourly counts today)
+- [ ] **Dark Theme Polish** - review all screens for consistent dark mode
+- [ ] **Notification Forwarding** - Telegram bot, email or webhook
+- [ ] **Regex-Based Filtering** - pattern-based filtering
+- [ ] **Notification Categories Tab Bar** - tabs for All, Unread, Saved, Alerts
+- [ ] **Read Receipt Tracking** - read and unread state with an indicator
+- [ ] **Markdown Rendering** - render rich text notification content
+- [ ] **In-App Preview** - expandable content on the card
+- [ ] **Quick Action Shortcuts** - Android launcher shortcuts for key screens
 
-- [ ] **Save / Share Notification** — Long-press or action to save notification as a note, share via system share sheet, or bookmark for later reference
-- [ ] **Notification Search** — Search bar at top of home screen to filter notifications by title, body, or app name
+## Tech Debt
 
-## Medium Priority
-
-- [ ] **Favorites / Pinned Notifications** — Pin important notifications to keep them at the top of the list regardless of recency
-- [ ] **Export / Backup** — ~~Export notification history as JSON/CSV~~ (done, Settings > Export history); backup/restore the Drift database
-- [ ] **Bulk Select & Batch Actions** — Select multiple notifications and dismiss, save, share, or clear them in bulk
-- [ ] **Snooze Notifications** — Temporarily hide a notification and bring it back after a configurable time period
-- [ ] **Custom Alert Rules** — Rules engine: vibrate, flash LED, or mute based on app, channel, keywords, or time of day
-- [ ] **Home Screen Widget** — Android App Widget showing recent notifications directly on the home screen
-- [ ] **Enhanced Dashboard Analytics** — Hourly heatmap, app leaderboard, notification volume trends, peak times
-- [ ] **Tag / Label System** — User-assignable tags (Work, Personal, Finance, Travel) to categorize notifications
-- [ ] **Notification Notes / Annotations** — Add personal notes to any notification for context
-- [ ] **Advanced Filtering** — Multi-criteria filters combining app, keyword, date range, and channel
-- [ ] **Dark Theme Polish** — Review all screens for consistent dark mode support
-
-## Low Priority
-
-- [ ] **Notification Forwarding** — Forward notifications to Telegram bot, email, or webhook
-- [ ] **Regex-Based Filtering** — Advanced pattern-based notification filtering using regular expressions
-- [ ] **Notification Categories Tab Bar** — Separate tabs on home screen: All, Unread, Saved, Alerts
-- [ ] **Read Receipt Tracking** — Mark notifications as read/unread with visual indicator
-- [ ] **Markdown Rendering** — Render rich text notification content properly
-- [ ] **In-App Preview** — Expandable notification content on the card itself without navigating to detail screen
-- [ ] **Duplicate Detection** — Collapse near-identical notifications (same app, same/similar title)
-- [ ] **Time-Based Auto-Cleanup** — Auto-delete notifications older than a user-set duration
-- [ ] **Lock Screen / Secure Mode** — Hide notification content, require biometric auth to view sensitive notifications
-- [ ] **Quick Action Shortcuts** — Android launcher shortcuts (long-press app icon) for key screens
-
-## Tech Debt & Improvements
-
-- [ ] **launchApp Bug Fix** — Handle apps with no launch intent gracefully (see bug section above)
-- [ ] **Icon Cache Size Management** — LRU eviction for SharedPreferences icon storage that grows unbounded
-- [ ] **Notification List Virtualization** — Add pagination limits to home screen fetch for performance
-- [ ] **Error Handling** — Surface `sendTestNotification` fallback failures to the user
-- [ ] **Unit / Widget Test Coverage** — Add meaningful tests for critical flows (capture, launch, filtering)
-- [ ] **CI Pipeline** — GitHub Actions for automated build, lint, test on PRs
-- [ ] **Update Android Target SDK** — Stay current with latest API level requirements
-
----
-
-> **Tip**: Prioritize the **launchApp bug fix** first — it's the most impactful user-facing issue.
-> **Save/Share Notification** and **Notification Search** are queued as the next feature work.
+- [ ] **Kotlin tests in CI** - `PendingEventQueueTest.kt` is not run by GitHub Actions or Codemagic (add `gradlew test`)
+- [ ] **More tests** - capture, launch and filtering flows; the listener service, `MainActivity` channel methods and the widget provider are not covered
+- [ ] **Surface `sendTestNotification` failures** to the user
+- [ ] **Release script** - `scripts/release.sh` pushes to `main` directly, which a protected branch cannot accept
+- [ ] **Keep the target SDK current** with Play requirements
+- [ ] **On-device test checklist** - write one and record the results

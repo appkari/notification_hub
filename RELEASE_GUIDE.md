@@ -49,37 +49,55 @@ Builds are defined in `codemagic.yaml`. In Codemagic, open the app, Settings, an
 
 ### Creating a Release
 
-1. **Tag your release using the helper script (recommended):**
+1. **Bump the version through a PR to `dev`:**
    ```bash
-   # For a dev release (any branch):
-   ./scripts/release.sh dev
-
-   # For a prod release (must be on main):
-   ./scripts/release.sh prod
+   ./scripts/release.sh bump 1.0.2      # or: major | minor | patch
    ```
+   This fetches, creates `release/bump-1.0.2` from `origin/dev` (not from your local `dev`), bumps `pubspec.yaml` (version and build number), commits, pushes that branch and opens a PR to `dev` with `gh pr create` (if `gh` is not installed it prints the exact command). It refuses on a dirty tree, when your current branch is behind its upstream, when `origin/dev` cannot be fetched, or when `prod@1.0.2` already exists. It never pushes `main`. If a run stops half way (for example the push fails), run the same command again: the local bump branch is reused; if the branch is already pushed too, it only retries the PR; if only the remote branch exists it prints the PR command.
 
-   Or create the tag manually:
+2. **Merge the PR, then merge `dev` into `main`** through your normal flow.
+
+3. **Tag the merged `main` commit:**
    ```bash
-   # Dev release:
-   git tag dev@1.0.2
-   git push origin dev@1.0.2
-
-   # Prod release (from main):
-   git tag prod@1.0.2
-   git push origin prod@1.0.2
+   git switch main && git pull --ff-only
+   ./scripts/release.sh tag             # creates the annotated tag prod@1.0.2, prints the push command
+   ./scripts/release.sh tag --push      # same, and pushes the tag (this starts the production build)
    ```
+   `tag` refuses unless the tree is clean, `HEAD` is exactly `origin/main` (after a fetch), the `pubspec.yaml` version is the one being tagged (pass it explicitly, `tag prod 1.0.2`, to double-check) and the tag exists neither locally nor on `origin`. Pushing a `prod@*` tag is what triggers the build, so the tag is only pushed with `--push` (or by running the printed `git push origin refs/tags/prod@1.0.2` yourself). Both `bump` and `tag` take `--dry-run` to run the checks and print the plan without changing anything. For a development build, `./scripts/release.sh tag dev` does the same against `origin/dev` and creates `dev@X.Y.Z`.
 
-2. **Codemagic will automatically** (workflows are in `codemagic.yaml`; the Flutter version is pinned there and checked against `.fvmrc`):
+   The old one-step `release.sh prod` / `release.sh dev` (bump, tag and push to `main`) was removed and is refused with a pointer to these steps.
+
+   To check the script itself: `bash scripts/test_release.sh` (builds throwaway repositories in a temp directory; takes under a minute; not part of CI).
+
+   Do not create `prod@*` tags by hand on other branches: Codemagic fails the build unless the tagged commit is on `origin/main`.
+
+4. **Codemagic will automatically** (workflows are in `codemagic.yaml`; the Flutter version is pinned there and checked against `.fvmrc`):
+   - For `prod@*` tags: fail unless the tagged commit is on `origin/main` (first step; Codemagic tag builds are shallow, so the step fetches `main` with full history), then run `flutter analyze` and the tests
    - Build the signed App Bundle for the production flavor
    - Upload prod tags to the Play **internal testing** track
    - Dev tags are built but not deployed to Play
 
-3. **Auto promotion to closed testing (alpha):** every `prod@*` tag also runs the `Promote Play release` GitHub Actions workflow (`.github/workflows/promote-play-release.yml`). It waits until Codemagic has put that version code on the internal track (up to about 50 minutes), then promotes the same release to **alpha** as `completed`, without rebuilding. If the Codemagic build fails, nothing is promoted and the run fails.
+5. **Auto promotion to closed testing (alpha):** every `prod@*` tag also runs the `Promote Play release` GitHub Actions workflow (`.github/workflows/promote-play-release.yml`). It waits until Codemagic has put that version code on the internal track (up to about 50 minutes), then promotes the same release to **alpha** as `completed`, without rebuilding. If the Codemagic build fails, nothing is promoted and the run fails.
    - It uses the `PLAY_STORE_SERVICE_ACCOUNT` secret (raw or base64 JSON). The service account needs release permission in the Play Console.
    - To run it by hand (other tracks, a specific version code, draft or staged status), use Actions, "Promote Play release", Run workflow.
    - Promotion to **production** stays manual: run the same workflow with target track `production`, preferably as `draft` or `inProgress` with a small rollout fraction. Production releases go to Google Play review.
 
-4. **Toolchain upgrades:** change `.fvmrc`, the Gradle wrapper, the Android Gradle Plugin and the NDK in one PR. Change `flutter_pin` in `codemagic.yaml` together with `.fvmrc`. The release build needs JDK 21 (`java: 21` in `codemagic.yaml`). Play also requires an up-to-date Play Billing library (currently 9.1.0 through `in_app_purchase_android`).
+6. **Toolchain upgrades:** change `.fvmrc`, the Gradle wrapper, the Android Gradle Plugin and the NDK in one PR. Change `flutter_pin` in `codemagic.yaml` together with `.fvmrc`. The release build needs JDK 21 (`java: 21` in `codemagic.yaml`). Play also requires an up-to-date Play Billing library (currently 9.1.0 through `in_app_purchase_android`).
+
+### CI checks and Worker deploy (GitHub Actions)
+
+**Checks** (`.github/workflows/android-test.yml`, on push and pull request to `main`, `dev`, `develop` and `improve`):
+- `test`: `flutter analyze`, format check and `flutter test`.
+- `worker-test`: `npm test` in `worker/`.
+- `kotlin-test`: JDK 21 (Temurin) and Flutter 3.50.3 (same pin as `.fvmrc`), `flutter pub get`, Gradle 9.5.0 installed by `gradle/actions/setup-gradle` (`android/gradlew` is not tracked, so the job does not use the wrapper; a step fails if the version differs from `android/gradle/wrapper/gradle-wrapper.properties`), then `cd android && gradle testDevelopmentDebugUnitTest`. It runs the JVM unit tests in `android/app/src/test/` (for example `PendingEventQueueTest`). Locally, run the same command from `android/` (needs the Android SDK; `./gradlew` exists there after a Flutter build has created it).
+
+**Worker deploy** (`.github/workflows/worker-deploy.yml`): the Cloudflare Worker in `worker/` is deployed from CI so that `worker/wrangler.toml` (including `REQUIRE_SUBSCRIPTION`) cannot drift from production.
+- A push to `main` that touches `worker/**` runs `npm test` and then `npx wrangler deploy` (working directory `worker/`). The Worker has no npm dependencies and no lockfile, so there is no `npm ci` step.
+- It can also be started by hand: Actions, "Deploy Worker", Run workflow. A manual run always runs the tests, but the deploy job only runs when the workflow was started on `main`; started on any other branch it tests only, so a feature branch cannot reach production by accident.
+- Runs are serialized (concurrency group `worker-deploy`, never cancelled midway) and the token is only exposed to the deploy step. The step fails with a clear message if the secret is empty.
+- Releases reach `main` by merging from `dev`, so a Worker change goes live when it is merged to `main`, not when it lands on `dev`.
+- **One-time setup, by the repository owner:** create the repository secret `CLOUDFLARE_API_TOKEN` (Settings, Secrets and variables, Actions, New repository secret). Create the token in the Cloudflare dashboard (My Profile, API Tokens) from the "Edit Cloudflare Workers" template, limited to the account that hosts `notihub-rules`. `wrangler.toml` has no `account_id`: with a single-account token wrangler picks the account itself; otherwise add `account_id` to `wrangler.toml`. Worker secrets (`OPENAI_API_KEY` and so on) are not touched by a deploy and stay as set in Cloudflare.
+- Manual deploy from a laptop still works: `cd worker && npx wrangler deploy`.
 
 ---
 
@@ -149,11 +167,12 @@ git commit -m "fix: crash on notification click"
 
 ### Scenario 2: New Version with Native Changes
 ```bash
-# Update version in pubspec.yaml
 # Make code changes
 git add .
 git commit -m "feat: new dashboard"
-./scripts/release.sh prod  # Bumps version, tags prod@1.2.0, pushes
+./scripts/release.sh bump 1.2.0  # PR to dev; merge it, then merge dev into main
+git switch main && git pull --ff-only
+./scripts/release.sh tag --push  # tags prod@1.2.0 on origin/main and pushes the tag
 # Codemagic builds the app bundle and uploads it to the internal track
 
 # Then create new Shorebird baseline
@@ -172,7 +191,7 @@ git commit -m "fix: crash in settings"
 ./scripts/patch.sh production  # Choose "patch" — second incremental update
 
 # When ready for major release
-./scripts/release.sh prod  # Bumps version, tags prod@1.1.0, pushes
+./scripts/release.sh bump 1.1.0   # then merge, and: ./scripts/release.sh tag --push
 ```
 
 ---
@@ -180,7 +199,7 @@ git commit -m "fix: crash in settings"
 ## FAQ
 
 **Q: When should I use Codemagic vs Shorebird?**
-- Use **Codemagic** (git tags, `release.sh`) for: Major versions, native code changes, app store uploads
+- Use **Codemagic** (git tags, `release.sh bump` / `release.sh tag`) for: Major versions, native code changes, app store uploads
 - Use **Shorebird** (`patch.sh`) for: Dart/Flutter code fixes, quick patches, emergency hotfixes
 
 **Q: Can I release before I tag?**
@@ -194,7 +213,7 @@ shorebird release rollback 1.3.4+13 1  # Rollback to previous patch on that vers
 ```
 
 **Q: Do I need to update build number manually?**
-- For APK releases: Update version in `pubspec.yaml` (e.g., `1.0.1+2` → `1.0.2+3`)
+- For APK releases: No, `./scripts/release.sh bump` raises the version and build number in `pubspec.yaml` for you (e.g., `1.0.1+2` → `1.0.2+3`) and opens the PR
 - For code push: No build number needed, Shorebird handles it automatically
 
 **Q: How much does this cost?**

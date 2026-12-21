@@ -62,6 +62,8 @@ class FakeService implements NotificationService {
   final controller = StreamController<AppNotification>.broadcast();
   final calls = <String>[];
   final trayRemovals = <String?>[];
+  final savedTrayRemovals = <String?>[];
+  bool removeFromShade = true;
   bool listenerAtStart = false;
   int initializeFailures = 0;
   Completer<void>? initializeGate;
@@ -69,9 +71,13 @@ class FakeService implements NotificationService {
   final queued = <AppNotification>[];
   bool listenerAtDrain = false;
   void Function()? onAck;
+  final signals = StreamController<Map<String, String>>.broadcast();
+  Completer<void>? drainGate;
 
   @override
   Stream<AppNotification> get notificationsStream => controller.stream;
+  @override
+  Stream<Map<String, String>> get pendingEventSignals => signals.stream;
   @override
   bool get isListening => true;
   @override
@@ -101,6 +107,7 @@ class FakeService implements NotificationService {
     bool force = false,
   }) async {
     calls.add('drainPendingEvents');
+    await drainGate?.future;
     listenerAtDrain = controller.hasListener;
     final count = queued.length;
     for (final n in queued) {
@@ -116,8 +123,9 @@ class FakeService implements NotificationService {
     onAck?.call();
   }
 
+  Set<String> excludedApps = {};
   @override
-  Future<Set<String>> getExcludedApps() async => {};
+  Future<Set<String>> getExcludedApps() async => {...excludedApps};
   @override
   Future<Set<String>> getExcludedChannelKeys() async => {};
   @override
@@ -126,8 +134,17 @@ class FakeService implements NotificationService {
   @override
   Future<void> clearAllNotifications() async {}
   @override
+  bool get removeSystemTrayNotification => removeFromShade;
+  @override
   Future<void> removeNotificationFromSystemTray(String? key) async {
     trayRemovals.add(key);
+  }
+
+  void Function()? onSavedRemoval;
+  @override
+  Future<void> removeSavedFromSystemTray(String? key) async {
+    onSavedRemoval?.call();
+    savedTrayRemovals.add(key);
   }
 
   @override
@@ -136,6 +153,8 @@ class FakeService implements NotificationService {
     required List<String> packages,
   }) async {}
   @override
+  Future<void> excludeApp(String packageName) async {}
+  @override
   void dispose() {}
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -143,9 +162,13 @@ class FakeService implements NotificationService {
 
 class FakeIcons implements IconCacheService {
   Duration delay = Duration.zero;
+  final cached = <String>[];
   @override
-  Future<void> cacheIcon(String packageName, String base64Icon) =>
-      Future<void>.delayed(delay);
+  Future<void> cacheIcon(String packageName, String base64Icon) {
+    cached.add(packageName);
+    return Future<void>.delayed(delay);
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -410,19 +433,43 @@ class MemStore implements NotificationStore, MessageStore {
   }
 }
 
+/// A [MemStore] that counts how often the whole history is read or pruned.
+class CountingStore extends MemStore {
+  int historyReads = 0;
+  int prunes = 0;
+
+  @override
+  Future<List<db.NotificationHistoryData>> getAllHistory() {
+    historyReads++;
+    return super.getAllHistory();
+  }
+
+  @override
+  Future<void> pruneHistory({
+    DateTime? defaultCutoff,
+    Map<String, DateTime?> overrideCutoffs = const {},
+  }) {
+    prunes++;
+    return super.pruneHistory(
+      defaultCutoff: defaultCutoff,
+      overrideCutoffs: overrideCutoffs,
+    );
+  }
+}
+
 class Harness {
-  Harness() {
+  Harness({MemStore? store}) : store = store ?? MemStore() {
     provider = NotificationProvider(
       notificationService: service,
       iconCacheService: icons,
-      store: store,
+      store: this.store,
       autoInitialize: false,
       enableSummaryNotificationUpdates: false,
     );
   }
   final service = FakeService();
   final icons = FakeIcons();
-  final store = MemStore();
+  final MemStore store;
   late final NotificationProvider provider;
 }
 
@@ -692,6 +739,42 @@ void main() {
     });
   });
 
+  group('changes for one app are queued with live posts', () {
+    // A post that arrives while the change is awaiting its writes must run
+    // before or after it, never between its awaits. The change finishes first
+    // here only if it was queued ahead of the post.
+    Future<List<String>> order(
+      Future<Object?> Function(Harness h) change,
+    ) async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.debugIngest(note('1', title: 'one'));
+      h.store.historyInsertDelay = const Duration(milliseconds: 30);
+      final done = <String>[];
+      final changing = change(h).then((_) => done.add('change'));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final arriving = h.provider
+          .debugIngest(note('2', title: 'arrived meanwhile'))
+          .then((_) => done.add('post'));
+      await Future.wait([changing, arriving]);
+      return done;
+    }
+
+    test('clearAppNotifications finishes before a post that arrives', () async {
+      expect(await order((h) => h.provider.clearAppNotifications('com.a')), [
+        'change',
+        'post',
+      ]);
+    });
+
+    test('excludeApp finishes before a post that arrives', () async {
+      expect(await order((h) => h.provider.excludeApp('com.a')), [
+        'change',
+        'post',
+      ]);
+    });
+  });
+
   group('rules on updates', () {
     test('an update that now matches an ignore rule is dropped', () async {
       final h = Harness();
@@ -775,6 +858,186 @@ void main() {
       expect(storedAtAck, {'com.a|2'});
       expect(historyAtAck, {'com.a|1'});
       expect(h.provider.notifications.map((n) => n.title), ['second']);
+    });
+
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 200 && !done(); i++) {
+        await pumpEventQueue();
+      }
+    }
+
+    test('a live signal drains the queue and acks only after the event is '
+        'stored', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      h.service.calls.clear();
+      Set<String>? storedAtAck;
+      h.service.onAck = () => storedAtAck = h.store.active.keys.toSet();
+      h.service.queued.add(note('9', title: 'live'));
+      h.service.signals.add({});
+      await until(() => h.service.calls.contains('ack 7'));
+      expect(h.service.calls, ['drainPendingEvents', 'ack 7']);
+      expect(storedAtAck, {'com.a|9'});
+      expect(h.provider.notifications.map((n) => n.title), ['live']);
+    });
+
+    test('signals during a drain cost one more drain, and nothing is '
+        'lost', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      h.service.calls.clear();
+      h.service.drainGate = Completer<void>();
+      h.service.queued.add(note('1', title: 'a'));
+      h.service.signals.add({});
+      await pumpEventQueue();
+      h.service.queued.add(note('2', title: 'b'));
+      h.service.signals.add({});
+      h.service.signals.add({});
+      await pumpEventQueue();
+      h.service.drainGate!.complete();
+      await until(
+        () =>
+            h.service.calls.where((c) => c == 'drainPendingEvents').length == 2,
+      );
+      await settle(h.provider);
+      expect(h.service.calls, [
+        'drainPendingEvents',
+        'ack 7',
+        'drainPendingEvents',
+      ]);
+      expect(h.provider.notifications.map((n) => n.title).toSet(), {'a', 'b'});
+    });
+
+    test('an icon sent with a signal is used for events without one', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      h.service.queued.add(note('3', title: 'iconless'));
+      h.service.signals.add({'com.a': 'ICON64'});
+      await until(() => h.provider.notifications.isNotEmpty);
+      await settle(h.provider);
+      expect(h.provider.notifications.single.iconData, 'ICON64');
+    });
+
+    test(
+      'events that carry no icon at all are saved and cache nothing',
+      () async {
+        final h = Harness();
+        addTearDown(h.provider.dispose);
+        await h.provider.testInitialize();
+        // The native side sends an icon once per package; later events have none.
+        h.service.queued.add(note('1', title: 'first'));
+        h.service.queued.add(note('2', title: 'second'));
+        h.service.signals.add(<String, String>{});
+        await until(() => h.provider.notifications.length == 2);
+        await settle(h.provider);
+        expect(h.provider.notifications.map((n) => n.title).toSet(), {
+          'first',
+          'second',
+        });
+        expect(
+          h.provider.notifications.every((n) => n.iconData == null),
+          isTrue,
+        );
+        expect(h.icons.cached, isEmpty);
+      },
+    );
+  });
+
+  group('shade removal follows the keep decision', () {
+    AppNotification keyed(String id, {String title = 'hello'}) =>
+        note(id, title: title).copyWith(key: 'k$id');
+
+    test('a kept post is removed from the shade after it was stored', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      Set<String>? storedAtRemoval;
+      h.service.onSavedRemoval =
+          () => storedAtRemoval = h.store.active.keys.toSet();
+      h.service.controller.add(keyed('1'));
+      await settle(h.provider);
+      expect(h.service.savedTrayRemovals, ['k1']);
+      expect(storedAtRemoval, {'com.a|1'});
+      expect(h.provider.notifications, hasLength(1));
+    });
+
+    test(
+      'a post a rule ignores stays in the shade and is not stored',
+      () async {
+        final h = Harness();
+        addTearDown(h.provider.dispose);
+        await h.provider.addRule(
+          rule({
+            'action': 'ignore',
+            'anyWords': ['spam'],
+          }),
+        );
+        await h.provider.testInitialize();
+        h.service.controller.add(keyed('1', title: 'spam'));
+        await settle(h.provider);
+        expect(h.service.savedTrayRemovals, isEmpty);
+        expect(h.provider.notifications, isEmpty);
+        expect(h.store.active, isEmpty);
+      },
+    );
+
+    test('an update that a rule now ignores is not removed', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.addRule(
+        rule({
+          'action': 'ignore',
+          'anyWords': ['spam'],
+        }),
+      );
+      await h.provider.testInitialize();
+      h.service.controller.add(keyed('1', title: 'fine'));
+      h.service.controller.add(keyed('1', title: 'spam now'));
+      await settle(h.provider);
+      // Only the first, kept, version was taken out of the shade.
+      expect(h.service.savedTrayRemovals, ['k1']);
+      expect(h.store.active, isEmpty);
+    });
+
+    test('a snoozed post is stored, so it leaves the shade', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.addRule(
+        rule({
+          'action': 'snooze',
+          'snoozeMinutes': 60,
+          'anyWords': ['later'],
+        }),
+      );
+      await h.provider.testInitialize();
+      h.service.controller.add(keyed('1', title: 'later'));
+      await settle(h.provider);
+      expect(h.service.savedTrayRemovals, ['k1']);
+      expect(h.store.active, hasLength(1));
+    });
+
+    test('with the setting off nothing is removed', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.service.removeFromShade = false;
+      await h.provider.testInitialize();
+      h.service.controller.add(keyed('1'));
+      await settle(h.provider);
+      expect(h.service.savedTrayRemovals, isEmpty);
+      expect(h.provider.notifications, hasLength(1));
+    });
+
+    test('a post without a tray key asks for no removal', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      h.service.controller.add(note('1'));
+      await settle(h.provider);
+      expect(h.service.savedTrayRemovals, isEmpty);
+      expect(h.provider.notifications, hasLength(1));
     });
   });
 
@@ -882,6 +1145,35 @@ void main() {
         expect(h.provider.loadError, isNull);
       },
     );
+  });
+
+  group('test notification', () {
+    // The app's own packages are always in the excluded apps.
+    const own = 'in.appkari.notihub';
+
+    test('is saved and still listed after a reload', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.service.excludedApps = {own, 'com.blocked'};
+      await h.provider.testInitialize();
+      h.service.controller.add(note('t', pkg: own, title: 'Test Notification'));
+      await settle(h.provider);
+      expect(h.provider.notifications.map((n) => n.packageName), [own]);
+      expect(h.store.active, hasLength(1));
+
+      await h.provider.loadNotifications();
+      expect(h.provider.notifications.map((n) => n.packageName), [own]);
+    });
+
+    test('an excluded app\'s stored rows are still hidden on reload', () async {
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.service.excludedApps = {own, 'com.blocked'};
+      await h.provider.testInitialize();
+      await h.provider.debugIngest(note('1', pkg: 'com.blocked'));
+      await h.provider.loadNotifications();
+      expect(h.provider.notifications, isEmpty);
+    });
   });
 
   group('snooze bookkeeping', () {
@@ -1154,6 +1446,16 @@ void main() {
       ];
     }
 
+    Future<List<String>> tablesOf(db.AppDatabase d) async => [
+      for (final r
+          in await d
+              .customSelect(
+                "SELECT name FROM sqlite_master WHERE type = 'table'",
+              )
+              .get())
+        r.read<String>('name'),
+    ];
+
     Future<List<String>> pkOf(db.AppDatabase d, String table) async => [
       for (final r in await d.customSelect('PRAGMA table_info($table)').get())
         if (r.read<int>('pk') > 0) r.read<String>('name'),
@@ -1224,12 +1526,15 @@ void main() {
           expect(await d.getAllNotifications(), isEmpty);
           expect(await d.getAllHistory(), isEmpty);
 
-          // The file has the version 9 layout: row ids, no (package, id) key.
-          expect(await pkOf(d, 'notifications'), ['row_id']);
-          expect(await pkOf(d, 'notification_history'), ['row_id']);
+          // The file has the version 10 layout: one messages table keyed by
+          // row id, icons in their own table, the old tables gone.
+          expect(await pkOf(d, 'messages'), ['row_id']);
+          expect(await pkOf(d, 'app_icons'), ['package']);
+          expect(await tablesOf(d), isNot(contains('notifications')));
+          expect(await tablesOf(d), isNot(contains('notification_history')));
           final version =
               await d.customSelect('PRAGMA user_version').getSingle();
-          expect(version.data.values.single, 9);
+          expect(version.data.values.single, 10);
 
           // It is the same file layout as a new install.
           final fresh = db.AppDatabase(executor: NativeDatabase.memory());
@@ -1311,12 +1616,14 @@ void main() {
       expect(side.read<String>('v'), 'kept');
     }, skip: sqliteSkip);
 
-    test('a fresh install has the version 9 layout', () async {
+    test('a fresh install has the version 10 layout', () async {
       final d = db.AppDatabase(executor: NativeDatabase.memory());
       addTearDown(d.close);
       await d.getAllHistory();
-      expect(await pkOf(d, 'notifications'), ['row_id']);
-      expect(await pkOf(d, 'notification_history'), ['row_id']);
+      expect(await pkOf(d, 'messages'), ['row_id']);
+      expect(await pkOf(d, 'app_icons'), ['package']);
+      expect(await tablesOf(d), isNot(contains('notifications')));
+      expect(await tablesOf(d), isNot(contains('notification_history')));
       final indexes =
           await d
               .customSelect(
@@ -1326,11 +1633,9 @@ void main() {
       expect(
         indexes.map((r) => r.read<String>('name')),
         unorderedEquals([
-          'idx_notifications_timestamp',
-          'idx_notifications_package_id',
-          'idx_history_timestamp',
-          'idx_history_archived_at',
-          'idx_history_package_id',
+          'idx_messages_state_timestamp',
+          'idx_messages_state_archived_at',
+          'idx_messages_package_id',
         ]),
       );
       // The lookup by package and id is an index, not a unique key.
@@ -1338,7 +1643,112 @@ void main() {
         expect(r.read<String>('sql'), isNot(contains('UNIQUE')));
       }
       final version = await d.customSelect('PRAGMA user_version').getSingle();
-      expect(version.data.values.single, 9);
+      expect(version.data.values.single, 10);
     }, skip: sqliteSkip);
+  });
+
+  group('archiving does not reload the whole history', () {
+    test('100 source-app removals read history at most once', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      final readsAfterStart = store.historyReads;
+      expect(readsAfterStart, lessThanOrEqualTo(1));
+      for (var i = 0; i < 100; i++) {
+        h.service.controller.add(note('$i'));
+        h.service.controller.add(note('$i', isRemoved: true));
+      }
+      await settle(h.provider);
+      expect(store.history, hasLength(100));
+      expect(store.historyReads, lessThanOrEqualTo(1));
+      expect(store.prunes, lessThanOrEqualTo(1));
+      final shown = h.provider.notificationHistory;
+      expect(shown, hasLength(100));
+      // Newest archived first.
+      expect(shown.first.id, '99');
+      expect(shown.last.id, '0');
+    });
+
+    test('archiving the same message twice shows it once, on top', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      await h.provider.addToHistory(note('1'));
+      await h.provider.addToHistory(note('2'));
+      await h.provider.addToHistory(note('1'));
+      expect(h.provider.notificationHistory.map((n) => n.id), ['1', '2']);
+      expect(store.history, hasLength(2));
+    });
+
+    test('a bookmark survives archiving the message again', () async {
+      final h = Harness(store: CountingStore());
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      await h.provider.addToHistory(note('1').copyWith(saved: true));
+      await h.provider.addToHistory(note('1'));
+      expect(h.provider.notificationHistory.single.saved, isTrue);
+    });
+
+    test('clearing many rows reads history at most once', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      for (var i = 0; i < 20; i++) {
+        h.service.controller.add(note('$i'));
+      }
+      await settle(h.provider);
+      final before = store.historyReads;
+      await h.provider.clearAllNotifications();
+      expect(store.historyReads, before);
+      expect(h.provider.notificationHistory, hasLength(20));
+    });
+
+    test('an archive after an hour reads and prunes once more', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      await h.provider.addToHistory(note('1'));
+      final reads = store.historyReads;
+      h.provider.debugLastHistoryLoadAt = DateTime.now().subtract(
+        const Duration(minutes: 61),
+      );
+      await h.provider.addToHistory(note('2'));
+      expect(store.historyReads, reads + 1);
+      // The hour starts over.
+      await h.provider.addToHistory(note('3'));
+      expect(store.historyReads, reads + 1);
+      expect(h.provider.notificationHistory, hasLength(3));
+    });
+
+    test('a retention change is applied by the next archive', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      await h.provider.addToHistory(note('1'));
+      final prunes = store.prunes;
+      await h.provider.setHistoryRetention('com.example', 1);
+      await h.provider.addToHistory(note('2'));
+      expect(store.prunes, prunes + 1);
+    });
+
+    test('an explicit reload still reads, and prunes only when due', () async {
+      final store = CountingStore();
+      final h = Harness(store: store);
+      addTearDown(h.provider.dispose);
+      await h.provider.testInitialize();
+      final reads = store.historyReads;
+      final prunes = store.prunes;
+      await h.provider.loadHistory();
+      expect(store.historyReads, reads + 1);
+      expect(store.prunes, prunes, reason: 'pruned less than an hour ago');
+      SharedPreferences.setMockInitialValues({'historyDays': 1});
+      await h.provider.loadHistory();
+      expect(store.prunes, prunes + 1, reason: 'retention changed');
+    });
   });
 }

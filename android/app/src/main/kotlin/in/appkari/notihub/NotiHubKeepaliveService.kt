@@ -39,6 +39,7 @@ class NotiHubKeepaliveService : Service() {
         private const val NEW_APP_NOTIFICATION_BASE = 20000
         private const val PREFS_NAME = "notihub_prefs"
         private const val PREF_LISTENING_ENABLED = "pref_listening_enabled"
+        private const val PREF_KEEPALIVE_ENABLED = "pref_keepalive_enabled"
         private const val PREF_SAVED_COUNT = "pref_saved_count"
         private const val PREF_SAVED_PACKAGES = "pref_saved_packages"
 
@@ -175,6 +176,30 @@ class NotiHubKeepaliveService : Service() {
                 .edit()
                 .putBoolean(PREF_LISTENING_ENABLED, enabled)
                 .apply()
+        }
+
+        /** The optional "keep the app alive" setting. Off until the user turns it on. */
+        fun isKeepaliveEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(PREF_KEEPALIVE_ENABLED, false)
+        }
+
+        /** Stores the setting and starts or stops the service to match. */
+        fun setKeepaliveEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_KEEPALIVE_ENABLED, enabled)
+                .apply()
+            syncRunning(context)
+        }
+
+        /** Starts the service only when listening and the setting are both on, else stops it. */
+        fun syncRunning(context: Context) {
+            if (KeepalivePolicy.shouldRun(wasListeningEnabled(context), isKeepaliveEnabled(context))) {
+                start(context)
+            } else {
+                stop(context)
+            }
         }
 
         fun wasListeningEnabled(context: Context): Boolean {

@@ -24,6 +24,12 @@ skill requires.
 - After an `await`, do not use an index found before it. Re-find the item by identity.
 - A schema change needs a migration, a version bump, regenerated `app_database.g.dart`
   and a test that upgrades from the previous version.
+- **A migration from schema 9 onward must preserve data.** Block any step that
+  drops or recreates `notifications` or `notification_history` (or their
+  successors) without copying every row, and any change that loses `saved`
+  flags. Check that the PR adds `drift_schemas/drift_schema_vN.json`, the
+  generated `test/generated_migrations/schema_vN.dart`, and extends
+  `test/database_upgrade_test.dart` so the upgrade is tested with seeded rows.
 
 ## Android
 - Check Android 12 to 15 limits: foreground service starts, exported components,

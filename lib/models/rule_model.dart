@@ -85,6 +85,9 @@ class Rule {
     final to = json['toHour'];
     if ((from == null) != (to == null)) return null;
     if (from != null && (_hour(from) == null || _hour(to) == null)) return null;
+    // An equal pair is an empty window (`matches` would never fire), so refuse it
+    // like the editor does.
+    if (from != null && from == to) return null;
 
     final rule = Rule(
       name: name.trim(),

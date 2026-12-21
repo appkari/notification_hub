@@ -24,6 +24,16 @@ class NotificationService {
   Stream<AppNotification> get notificationsStream =>
       _notificationsStreamController.stream;
 
+  final _pendingSignalsController =
+      StreamController<Map<String, String>>.broadcast();
+
+  /// The Android side queued a live event: drain the queue now. Every event is
+  /// stored natively first and handed over by [drainPendingEvents]; this signal
+  /// only says there is something to fetch. It carries the app icons that were
+  /// not sent before (package name to base64 PNG), because the queue keeps none.
+  Stream<Map<String, String>> get pendingEventSignals =>
+      _pendingSignalsController.stream;
+
   bool _isListening = false;
   bool get isListening => _isListening;
 
@@ -34,16 +44,25 @@ class NotificationService {
   bool _excludedChannelsLoaded = false;
   static const String _excludedChannelsKey = 'excludedNotificationChannels';
 
-  // Track programmatic removals
-  final Set<String> _programmaticallyRemovedKeys = {};
+  /// This app's own packages (production and development). They are always in
+  /// the excluded apps so its status notification cannot loop; only the test
+  /// notification gets through (see [_handleMethodCall]).
+  static const Set<String> ownPackages = {
+    'in.appkari.notihub',
+    'in.appkari.notihub.dev',
+  };
 
-  // Default excluded app package names (WhatsApp, SMS, call apps, and self)
+  // Default excluded app package names (WhatsApp, SMS, call apps, clock apps
+  // for alarms and timers, and self)
   static const List<String> _defaultExcludedApps = [
     'com.whatsapp', // WhatsApp
     'com.google.android.apps.messaging', // Google Messages
     'com.android.mms', // Default SMS/MMS
     'com.android.dialer', // Default Phone/Dialer
     'com.truecaller', // Truecaller (calls/SMS)
+    'com.google.android.deskclock', // Google Clock (alarms, timers)
+    'com.android.deskclock', // AOSP and many OEM clocks
+    'com.sec.android.app.clockpackage', // Samsung Clock
     'in.appkari.notihub', // Production version of this app
     'in.appkari.notihub.dev', // Development version of this app
   ];
@@ -54,6 +73,13 @@ class NotificationService {
 
   bool _removeSystemTrayNotification = true;
   bool get removeSystemTrayNotification => _removeSystemTrayNotification;
+
+  /// SharedPreferences key of the optional keepalive (persistent notification) setting.
+  static const String keepaliveKey = 'keepaliveService';
+  bool _keepaliveEnabled = false;
+
+  /// Whether the persistent "keep the app alive" notification is wanted. Off by default.
+  bool get keepaliveEnabled => _keepaliveEnabled;
 
   // New setting: remove notification from app if source app removes it
   static const String _removeIfSourceAppRemovesKey = 'removeIfSourceAppRemoves';
@@ -113,6 +139,8 @@ class NotificationService {
         prefs.getBool(_removeIfSourceAppRemovesKey) ?? false;
     // Sync the setting to the Android service on app start
     await updateRemoveSystemTraySetting(_removeSystemTrayNotification);
+    _keepaliveEnabled = prefs.getBool(keepaliveKey) ?? false;
+    await updateKeepaliveSetting(_keepaliveEnabled);
     debugPrint(
       'NotificationService: Initialized. Excluded apps loaded: $_excludedApps',
     );
@@ -189,15 +217,23 @@ class NotificationService {
         final method = data.remove('method');
         final seq = data.remove('seq');
         if (seq is int && (upToSeq == null || seq > upToSeq)) upToSeq = seq;
+        // Queued while this app was running: a live event, not a replay.
+        final live = data.remove('live') == true;
         final timestamp = data['timestamp'];
         if (method is! String) continue;
         if (timestamp is int &&
             DateTime.fromMillisecondsSinceEpoch(timestamp).isBefore(cutoff)) {
           continue;
         }
-        // Order events by when they were posted, not when they were queued.
+        // Order replayed events by when they were posted, not when they were
+        // queued. A live event keeps its queue time (about now) and is judged
+        // like one that arrived directly.
         final postTime = data.remove('postTime');
-        if (postTime is int) data['timestamp'] = postTime;
+        if (live) {
+          data['fromQueue'] = false;
+        } else if (postTime is int) {
+          data['timestamp'] = postTime;
+        }
         count++;
         try {
           await _handleMethodCall(MethodCall(method, data));
@@ -276,14 +312,11 @@ class NotificationService {
               'NotificationService: Self-notification detected: ${notification.title} | ${notification.body}',
             );
 
-            // Allow test notifications (they have specific characteristics)
-            final titleLower = notification.title.toLowerCase();
-            final bodyLower = notification.body.toLowerCase();
+            // Only the notification "Send test notification" posts is let through.
+            // The Android side marks it (isTestNotification) and drops every
+            // other notification of this app before it gets here.
             final isTestNotification =
-                titleLower.contains('test') ||
-                bodyLower.contains('test') ||
-                notification.title == 'Test Notification' ||
-                notification.title.startsWith('Test:');
+                notificationData['isTestNotification'] == true;
 
             // Block persistent summary notifications (they have specific characteristics)
             final isPersistentSummary =
@@ -345,15 +378,21 @@ class NotificationService {
           debugPrint('NotificationService: Error handling notification: $e');
         }
         break;
+      case 'pendingEventsAvailable':
+        final args = call.arguments;
+        final icons = <String, String>{};
+        if (args is Map && args['icons'] is Map) {
+          (args['icons'] as Map).forEach((k, v) {
+            if (k is String && v is String) icons[k] = v;
+          });
+        }
+        _pendingSignalsController.add(icons);
+        break;
       case 'onNotificationRemoved':
         try {
           final Map<dynamic, dynamic> notificationData =
               Map<dynamic, dynamic>.from(call.arguments);
           if (notificationData['programmatic'] == true) {
-            final removedKey = notificationData['key'] as String?;
-            if (removedKey != null) {
-              _programmaticallyRemovedKeys.remove(removedKey);
-            }
             debugPrint(
               'NotificationService: Ignoring programmatic removal for key: \\${notificationData['key']}',
             );
@@ -632,6 +671,10 @@ class NotificationService {
 
   // Send the remove system tray notification setting to the native side
   Future<void> updateRemoveSystemTraySetting(bool remove) async {
+    // Set before the call: turning the setting on makes the native side queue
+    // the shade at once, and those events must already see the new value.
+    final previous = _removeSystemTrayNotification;
+    _removeSystemTrayNotification = remove;
     try {
       await _notificationChannel.invokeMethod('updateRemoveSystemTraySetting', {
         'remove': remove,
@@ -639,32 +682,34 @@ class NotificationService {
       debugPrint(
         'Sent removeSystemTrayNotification setting to native: $remove',
       );
-      if (remove) {
-        // Remove all notifications from system tray, but keep them in the app
-        await clearAllNotificationsFromSystemTrayOnly();
-      }
-      _removeSystemTrayNotification = remove;
+      // Sweeping the tray is decided natively: only a change from off to on does
+      // it, and it saves each notification in the app first. Sending the same
+      // value again (every app start) never touches the tray.
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('removeSystemTrayNotification', remove);
     } on PlatformException catch (e) {
+      _removeSystemTrayNotification = previous;
       debugPrint(
         'Failed to send removeSystemTrayNotification setting: ${e.message}',
       );
     }
   }
 
-  /// Removes all notifications from the system tray, but keeps them in the app list
-  Future<void> clearAllNotificationsFromSystemTrayOnly() async {
+  /// Stores the keepalive setting and tells the Android side, which starts or
+  /// stops the foreground service to match (and uses it after a reboot). Sending
+  /// the same value again at every start is harmless.
+  Future<void> updateKeepaliveSetting(bool enabled) async {
+    final previous = _keepaliveEnabled;
+    _keepaliveEnabled = enabled;
     try {
-      // Instead, just call the platform to clear all notifications
-      await _notificationChannel.invokeMethod('clearAllNotifications');
-      debugPrint(
-        'NotificationService: Cleared all notifications from system tray only.',
-      );
-    } catch (e) {
-      debugPrint(
-        'NotificationService: Failed to clear all notifications from system tray: $e',
-      );
+      await _notificationChannel.invokeMethod('updateKeepaliveSetting', {
+        'enabled': enabled,
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(keepaliveKey, enabled);
+    } on PlatformException catch (e) {
+      _keepaliveEnabled = previous;
+      debugPrint('Failed to send the keepalive setting: ${e.message}');
     }
   }
 
@@ -676,7 +721,6 @@ class NotificationService {
 
   Future<void> clearAllNotifications() async {
     try {
-      _programmaticallyRemovedKeys.clear();
       await _notificationChannel.invokeMethod('clearAllNotifications');
     } catch (e) {
       debugPrint(
@@ -688,7 +732,6 @@ class NotificationService {
   /// Channel method names. They must match the handlers in MainActivity.kt;
   /// a test checks this.
   static const String getActiveMethod = 'getActiveNotifications';
-  static const String moveActiveMethod = 'moveActiveNotificationsToApp';
   static const String snoozeActiveMethod = 'snoozeActiveNotifications';
 
   /// What is in the notification bar right now. Read-only: nothing is dismissed.
@@ -703,25 +746,6 @@ class NotificationService {
         'NotificationService: Failed to read active notifications: $e',
       );
       return TraySnapshot.failed(e.toString());
-    }
-  }
-
-  /// Saves these notifications in the app and removes them from the
-  /// notification bar. Returns the keys that were actually moved. Ongoing and
-  /// foreground-service notifications are skipped, because Android does not
-  /// let other apps remove them.
-  Future<Set<String>> moveActiveToApp(Iterable<String> keys) async {
-    final list = keys.toList();
-    if (list.isEmpty) return {};
-    try {
-      final moved = await _notificationChannel.invokeMethod<List<dynamic>>(
-        moveActiveMethod,
-        {'keys': list},
-      );
-      return (moved ?? const []).map((e) => e.toString()).toSet();
-    } catch (e) {
-      debugPrint('NotificationService: Failed to move notifications: $e');
-      return {};
     }
   }
 
@@ -773,21 +797,31 @@ class NotificationService {
     );
   }
 
+  /// Takes a notification out of the shade after the app stored it. The native
+  /// side keeps the stored tap action and ignores one that is gone or that
+  /// Android does not let us remove.
+  Future<void> removeSavedFromSystemTray(String? key) async {
+    if (key == null) return;
+    try {
+      await _notificationChannel.invokeMethod('removeSavedNotification', {
+        'key': key,
+      });
+    } catch (e) {
+      debugPrint(
+        'NotificationService: Failed to remove saved notification: \\$e',
+      );
+    }
+  }
+
   Future<void> removeNotificationFromSystemTray(String? key) async {
     if (key == null) return;
     try {
-      _programmaticallyRemovedKeys.add(key);
       await _notificationChannel.invokeMethod('removeNotification', {
         'key': key,
       });
     } catch (e) {
-      _programmaticallyRemovedKeys.remove(key);
       debugPrint('NotificationService: Failed to remove notification: \\$e');
     }
-  }
-
-  void clearProgrammaticallyRemovedKey(String key) {
-    _programmaticallyRemovedKeys.remove(key);
   }
 
   /// Updates the single persistent notification (app icons and the saved

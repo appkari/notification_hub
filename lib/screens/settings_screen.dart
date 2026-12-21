@@ -36,6 +36,7 @@ class SettingsScreenState extends State<SettingsScreen>
   bool? _hasAccess;
   bool _removeSystemTrayNotification = true; // Default to no removal
   static const _removeSystemTrayKey = 'removeSystemTrayNotification';
+  bool _keepaliveEnabled = false;
 
   // Cached so a provider rebuild does not restart the reads; refreshed
   // explicitly after the user changes the underlying data.
@@ -83,6 +84,8 @@ class SettingsScreenState extends State<SettingsScreen>
     setState(() {
       _removeSystemTrayNotification =
           prefs.getBool(_removeSystemTrayKey) ?? true; // Default to false
+      _keepaliveEnabled =
+          prefs.getBool(NotificationService.keepaliveKey) ?? false;
     });
   }
 
@@ -397,7 +400,7 @@ class SettingsScreenState extends State<SettingsScreen>
               SwitchListTile(
                 title: const Text('Remove Notifications from Shade'),
                 subtitle: const Text(
-                  'Disable to keep notifications in the shade after they are captured.',
+                  'Saved notifications leave the shade once the app has stored them (after it starts, if it was closed). Ones a rule hides, ones from excluded apps, and ongoing ones stay. Turn off to keep every notification in the shade.',
                 ),
                 value: _removeSystemTrayNotification,
                 onChanged: (value) async {
@@ -408,6 +411,25 @@ class SettingsScreenState extends State<SettingsScreen>
                   await NotificationService().updateRemoveSystemTraySetting(
                     value,
                   );
+                },
+              ),
+
+              SwitchListTile(
+                title: const Text('Keep App Running in Background'),
+                subtitle: const Text(
+                  'Shows a persistent notification with your saved count and app icons, and runs a foreground service so Android is less likely to stop the app. It also lets the app tell you when a new app is installed. Uses a little more battery. Off by default; capture works without it, but some phones stop the app more often.',
+                ),
+                value: _keepaliveEnabled,
+                onChanged: (value) async {
+                  setState(() {
+                    _keepaliveEnabled = value;
+                  });
+                  await NotificationService().updateKeepaliveSetting(value);
+                  if (!mounted) return;
+                  // Show what was really applied (the call is undone on failure).
+                  setState(() {
+                    _keepaliveEnabled = NotificationService().keepaliveEnabled;
+                  });
                 },
               ),
 
@@ -475,7 +497,9 @@ class SettingsScreenState extends State<SettingsScreen>
                     if (context.mounted) {
                       messenger.showSnackBar(
                         const SnackBar(
-                          content: Text('Test notification sent successfully!'),
+                          content: Text(
+                            'Test notification posted. It should appear in your list in a moment.',
+                          ),
                           duration: Duration(seconds: 2),
                         ),
                       );
@@ -846,8 +870,8 @@ class SettingsScreenState extends State<SettingsScreen>
                     children: const [
                       SizedBox(height: AppSpace.l),
                       Text(
-                        'This app captures notifications from your device and hides them from the system. '
-                        'Notifications will only appear in this app, grouped by individual apps.',
+                        'This app captures notifications from your device and, once saved, removes them from the notification shade '
+                        '(you can turn that off in Settings). Notifications will appear in this app, grouped by individual apps.',
                       ),
                     ],
                   );
@@ -1004,6 +1028,7 @@ class SettingsScreenState extends State<SettingsScreen>
       }
       final text = BackupService.build(
         notifications: provider.exportableNotifications,
+        activeKeys: provider.activeMessageKeys,
         rules: provider.rules,
         retention: await provider.getHistoryRetentionOverrides(),
       );

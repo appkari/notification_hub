@@ -32,8 +32,11 @@ class MainActivity : FlutterFragmentActivity() {
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         ownChannel = channel
         NotiHubNotificationService.channel = channel
-        // Dart is not listening yet; events queue until it calls drainPendingEvents.
+        // Dart is not listening yet. Every event is queued on disk; once Dart has
+        // drained and caught up it is signalled for each new one and drains again.
         NotiHubNotificationService.dartReady = false
+        // A new Dart side has no icons yet.
+        NotiHubNotificationService.iconsSent.clear()
         // A new Dart side has seen nothing yet: resend what was not acknowledged.
         NotiHubNotificationService.pendingQueue(this).resetDelivered()
 
@@ -44,6 +47,15 @@ class MainActivity : FlutterFragmentActivity() {
                     if (key != null) {
                         NotiHubNotificationService.removeNotificationByKey(key)
                         result.success(null)
+                    } else {
+                        result.error("INVALID_KEY", "Key is null", null)
+                    }
+                }
+                "removeSavedNotification" -> {
+                    // The app stored this notification: take it out of the tray.
+                    val key = call.argument<String>("key")
+                    if (key != null) {
+                        result.success(NotiHubNotificationService.removeSavedFromTray(key))
                     } else {
                         result.error("INVALID_KEY", "Key is null", null)
                     }
@@ -88,11 +100,9 @@ class MainActivity : FlutterFragmentActivity() {
                     // Allows Flutter to control whether notifications are removed from the system tray
                     val remove = call.argument<Boolean>("remove")
                     if (remove != null) {
-                        NotiHubNotificationService.shouldRemoveSystemTrayNotification = remove
-                        if (remove) {
-                            // When enabling, clear all notifications from system tray immediately
-                            NotiHubNotificationService.clearAllNotifications()
-                        }
+                        // The app sends this on every start. Only a real change from off
+                        // to on sweeps the tray, and the sweep saves before it removes.
+                        NotiHubNotificationService.setRemoveFromTray(this, remove)
                         result.success(null)
                     } else {
                         result.error("INVALID_ARGUMENT", "Argument 'remove' is null", null)
@@ -134,12 +144,28 @@ class MainActivity : FlutterFragmentActivity() {
                     NotiHubNotificationService.isListening = true
                     try {
                         NotiHubKeepaliveService.setListeningEnabled(this, true)
-                        NotiHubKeepaliveService.start(this)
+                        // Starts the keepalive only when the user turned it on.
+                        NotiHubKeepaliveService.syncRunning(this)
                     } catch (e: Exception) {
                         // Listening still works without the keepalive service.
                         Log.e("MainActivity", "Could not start the keepalive service: ${e.message}")
                     }
                     result.success(true)
+                }
+                "updateKeepaliveSetting" -> {
+                    // The app sends this at every start and when the switch changes.
+                    val enabled = call.argument<Boolean>("enabled")
+                    if (enabled != null) {
+                        try {
+                            NotiHubKeepaliveService.setKeepaliveEnabled(this, enabled)
+                            result.success(null)
+                        } catch (e: Exception) {
+                            Log.e("MainActivity", "Could not apply the keepalive setting: ${e.message}")
+                            result.error("KEEPALIVE_ERROR", "Could not apply the keepalive setting", null)
+                        }
+                    } else {
+                        result.error("INVALID_ARGUMENT", "Argument 'enabled' is null", null)
+                    }
                 }
                 "updateSummary" -> {
                     val count = call.argument<Int>("count") ?: 0
@@ -205,11 +231,6 @@ class MainActivity : FlutterFragmentActivity() {
                         Log.e("MainActivity", "Error sending test notification: ${e.message}")
                         result.error("NOTIFICATION_ERROR", e.message, null)
                     }
-                }
-                "moveActiveNotificationsToApp" -> {
-                    val keys = call.argument<List<String>>("keys") ?: emptyList()
-                    val service = NotiHubNotificationService.instance
-                    result.success(service?.moveToApp(keys) ?: emptyList<String>())
                 }
                 "snoozeActiveNotifications" -> {
                     val keys = call.argument<List<String>>("keys") ?: emptyList()

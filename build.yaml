@@ -1,0 +1,10 @@
+targets:
+  $default:
+    builders:
+      drift_dev:
+        options:
+          # Schema snapshots and generated upgrade-test helpers (#129).
+          # `dart run drift_dev schema dump` / `schema generate` use the same
+          # folders, see AGENTS.md.
+          schema_dir: drift_schemas/
+          test_dir: test/generated_migrations/
