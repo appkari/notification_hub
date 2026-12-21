@@ -56,17 +56,31 @@ class NotiHubNotificationService : NotificationListenerService() {
          * sent again when Dart next starts. The queue keeps no icons, so an icon
          * (put in the event only when [iconsSent] asked for it) goes along with the
          * signal.
+         *
+         * With [confirmDurable], and no live Dart side, the call waits until the
+         * event is in the queue file, and the result says whether it is (see
+         * [Delivery]). Only for a caller that removes the notification next; it
+         * blocks, so call it from the capture worker.
          */
-        fun deliver(context: Context, method: String, data: Map<String, Any?>) {
+        fun deliver(
+            context: Context,
+            method: String,
+            data: Map<String, Any?>,
+            confirmDurable: Boolean = false,
+        ): Delivery {
             // Work that was waiting on the worker when capture was stopped must not
             // reach the queue the stop just cleared.
-            if (!isListening) return
+            if (!isListening) return Delivery.NOT_QUEUED
             val ch = channel
             val live = ch != null && dartReady
             val event = HashMap<String, Any?>(data)
             event["live"] = live
-            pendingQueue(context).append(event, method)
-            if (!live || ch == null) return
+            val queue = pendingQueue(context)
+            if (!live && confirmDurable) {
+                return if (queue.appendAndWait(event, method)) Delivery.QUEUED_DURABLY else Delivery.NOT_QUEUED
+            }
+            queue.append(event, method)
+            if (!live || ch == null) return Delivery.QUEUED_UNCONFIRMED
             var sentIcon: String? = null
             var args: Map<String, Any?>? = null
             if (method == PendingEventQueue.POST_METHOD) {
@@ -90,15 +104,58 @@ class NotiHubNotificationService : NotificationListenerService() {
                     Log.w("NotiHubService", "Could not signal Dart: ${e.message}")
                 }
             }
+            return Delivery.LIVE
         }
         var instance: NotiHubNotificationService? = null
-        // The "remove from the shade" setting. The app decides what to remove: it
-        // asks for a removal (removeSavedFromTray) after it stored a notification, so
-        // the listener never cancels on its own. The value is kept here only to tell a
-        // real change from off to on from the app re-sending the same value at every
-        // start. Until a value was ever stored there is none.
+        // The "remove from the shade" setting. While the app runs it decides what to
+        // remove: it asks for a removal (removeSavedFromTray) after it stored a
+        // notification. While the app is closed the listener removes what the app
+        // would keep, once it is durably queued (see ClosedAppRemoval). The value is
+        // also used to tell a real change from off to on from the app re-sending the
+        // same value at every start. Until a value was ever stored there is none, and
+        // that counts as off.
         private const val TRAY_PREFS = "notihub_tray"
         private const val TRAY_KEY = "removeFromTray"
+
+        /** The stored setting, or null when the app never sent one (treated as off). */
+        fun removeFromTraySetting(context: Context): Boolean? {
+            val prefs = context.getSharedPreferences(TRAY_PREFS, Context.MODE_PRIVATE)
+            return if (prefs.contains(TRAY_KEY)) prefs.getBoolean(TRAY_KEY, false) else null
+        }
+
+        // The user's enabled hide rules, mirrored by the app at every start and every
+        // rule change, so the listener can tell what the app would keep while the app
+        // is closed (see ClosedAppRemoval). Null means missing or unreadable: then
+        // nothing is removed on the listener's own.
+        private const val RULES_PREFS = "notihub_rules"
+        private const val RULES_KEY = "ignoreRules"
+        @Volatile private var ignoreRules: IgnoreRules? = null
+        @Volatile private var ignoreRulesLoaded = false
+
+        /**
+         * Stores the mirrored rules (a JSON array, see [IgnoreRules.parse]). Returns
+         * false when they cannot be read; they are then forgotten, so the listener
+         * removes nothing on its own rather than judging by stale rules.
+         */
+        fun setIgnoreRules(context: Context, json: String?): Boolean {
+            val parsed = IgnoreRules.parse(json)
+            val edit = context.getSharedPreferences(RULES_PREFS, Context.MODE_PRIVATE).edit()
+            if (parsed == null) edit.remove(RULES_KEY) else edit.putString(RULES_KEY, json)
+            edit.apply()
+            ignoreRules = parsed
+            ignoreRulesLoaded = true
+            return parsed != null
+        }
+
+        private fun loadIgnoreRules(context: Context): IgnoreRules? {
+            if (!ignoreRulesLoaded) {
+                val raw = context.getSharedPreferences(RULES_PREFS, Context.MODE_PRIVATE)
+                    .getString(RULES_KEY, null)
+                ignoreRules = IgnoreRules.parse(raw)
+                ignoreRulesLoaded = true
+            }
+            return ignoreRules
+        }
 
         /**
          * Stores the setting. Only a change from off to on sweeps the tray: every
@@ -277,13 +334,18 @@ class NotiHubNotificationService : NotificationListenerService() {
          * that is no longer in the tray or that Android does not let us remove, so no
          * key is left marked as removed by us. Returns whether it was removed.
          */
-        fun removeSavedFromTray(key: String): Boolean {
+        fun removeSavedFromTray(key: String, queuedPostTime: Long? = null): Boolean {
             val service = instance ?: return false
             val sbn = try {
                 service.activeNotifications?.firstOrNull { it.key == key }
             } catch (e: Exception) {
                 null
             } ?: return false
+            // With [queuedPostTime], only the post that was queued: a newer version
+            // of the key is not stored yet and must stay.
+            if (queuedPostTime != null && !ClosedAppRemoval.isSamePost(queuedPostTime, sbn.postTime)) {
+                return false
+            }
             if (!markProgrammatic(key, sbn)) return false
             try {
                 service.cancelNotification(key)
@@ -458,14 +520,16 @@ class NotiHubNotificationService : NotificationListenerService() {
             debounceHandler.postDelayed(runnable, DEBOUNCE_MS)
         }
 
-        // The notification stays in the tray. The app removes it (when the setting is
-        // on) after it stored it; one a rule hides is not saved and stays here.
+        // The notification stays in the tray here. A running app removes it (when the
+        // setting is on) after it stored it; with the app closed, the capture worker
+        // removes it once it is queued (removeWhileAppIsClosed). One a rule hides is
+        // not saved and stays in the tray either way.
     }
 
     private fun forwardSafely(sbn: StatusBarNotification) {
         worker.post {
             try {
-                forwardPostedNotification(sbn)
+                forwardPostedNotification(sbn, allowClosedAppRemoval = true)
             } catch (e: Exception) {
                 Log.e("NotiHubService", "Could not forward a notification: ${e.message}")
             }
@@ -675,7 +739,7 @@ class NotiHubNotificationService : NotificationListenerService() {
             // On the worker, behind the posts already waiting there, so the order of
             // a key holds; this call waits because it removes the notification next.
             val left = deadline - android.os.SystemClock.uptimeMillis()
-            if (left <= 0 || !runOnWorkerAndWait(left) { forwardPostedNotification(sbn) }) {
+            if (left <= 0 || !runOnWorkerAndWait(left) { forwardPostedNotification(sbn, allowClosedAppRemoval = false) }) {
                 // One bad notification must not stop the rest, and it is not removed
                 // because it was not queued.
                 Log.e("NotiHubService", "Could not queue ${sbn.key}")
@@ -723,7 +787,10 @@ class NotiHubNotificationService : NotificationListenerService() {
         return accepted
     }
 
-    private fun forwardPostedNotification(sbn: StatusBarNotification) {
+    // With [allowClosedAppRemoval], a notification the app would keep also leaves the
+    // shade here when no Dart side is running (see ClosedAppRemoval). The tray sweep
+    // passes false: the app removes what it keeps once it has stored the rows.
+    private fun forwardPostedNotification(sbn: StatusBarNotification, allowClosedAppRemoval: Boolean) {
         val packageManager = applicationContext.packageManager
         val appName = try {
             val applicationInfo = packageManager.getApplicationInfo(sbn.packageName, 0)
@@ -789,7 +856,50 @@ class NotiHubNotificationService : NotificationListenerService() {
         // The one extra Dart reads: it lets this app's own test notification through.
         if (isTestNotification(sbn)) notificationData["isTestNotification"] = true
 
-        deliver(applicationContext, "onNotificationReceived", notificationData)
+        val setting = if (allowClosedAppRemoval) removeFromTraySetting(applicationContext) else null
+        val delivery = deliver(
+            applicationContext,
+            "onNotificationReceived",
+            notificationData,
+            confirmDurable = setting == true,
+        )
+        if (delivery == Delivery.QUEUED_DURABLY) {
+            removeWhileAppIsClosed(sbn, setting, delivery, appName, title, text, channelId, channelName)
+        }
+    }
+
+    // The app is not running and the post is durably queued. Removes the notification
+    // from the shade when the app would keep it. The app judges a replayed post on the
+    // text the queue keeps, at the time it was posted, so this does the same.
+    private fun removeWhileAppIsClosed(
+        sbn: StatusBarNotification,
+        setting: Boolean?,
+        delivery: Delivery,
+        appName: String,
+        title: String,
+        text: String,
+        channelId: String?,
+        channelName: String?,
+    ) {
+        // The "send test notification" one of this app is left to the app.
+        if (sbn.packageName == packageName) return
+        val ignored = try {
+            val candidate = RuleCandidate(
+                packageName = PendingEventQueue.clip(sbn.packageName),
+                appName = PendingEventQueue.clip(appName),
+                channelId = channelId?.let { PendingEventQueue.clip(it) },
+                channelName = channelName?.let { PendingEventQueue.clip(it) },
+                title = PendingEventQueue.clip(title),
+                body = PendingEventQueue.clip(text),
+            )
+            val hour = java.util.Calendar.getInstance().apply { timeInMillis = sbn.postTime }
+                .get(java.util.Calendar.HOUR_OF_DAY)
+            loadIgnoreRules(applicationContext)?.isIgnored(candidate, hour)
+        } catch (e: Exception) {
+            null
+        }
+        if (!ClosedAppRemoval.shouldRemove(setting, delivery, ignored)) return
+        removeSavedFromTray(sbn.key, queuedPostTime = sbn.postTime)
     }
 
     // The app icon as a small base64 PNG, or null when it cannot be drawn.

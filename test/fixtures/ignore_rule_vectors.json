@@ -1,0 +1,1470 @@
+{
+  "about": "Parity vectors for the hide-rule matcher. Run by test/ignore_rule_parity_test.dart (Dart: StoredRule.tryParse and evaluateRules) and by IgnoreRulesTest (Kotlin: IgnoreRules.parse and isIgnored). A case says whether any enabled hide rule matches the notification at the given local hour. Each invalid entry must be refused by both parsers. Change one side and this file together, or a test fails.",
+  "cases": [
+    {
+      "name": "no rules keeps the notification",
+      "rules": [],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "package matches",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "package in the rule is lower-cased",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "COM.Shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "package is an exact match, not a substring",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop.pro",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "one of several packages is enough",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.a",
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "app name is a case-insensitive substring",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "appNames": [
+              "SHOP"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "My shop app",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "app name that is absent does not match",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "appNames": [
+              "bank"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "My shop app",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "channel matches the channel name",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "channels": [
+              "deal"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "x1",
+        "channelName": "Deals and offers",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "channel matches the channel id",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "channels": [
+              "x1"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "X1",
+        "channelName": "Other",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "channel rule does not match a post without a channel",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "channels": [
+              "deal"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "any word in the body",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "Big SALE today"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "any word in the title",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Sale!",
+        "body": ""
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "any word absent",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale",
+              "offer"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "hello"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "all words must be present",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "allWords": [
+              "sale",
+              "today"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "sale today"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "one missing word of all words",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "allWords": [
+              "sale",
+              "today"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "sale tomorrow"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "not words stop the rule",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "notWords": [
+              "otp"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "Your OTP is 1234"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "not words absent: the rule applies",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "notWords": [
+              "otp"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "sale"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "title and body are joined by a newline",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "foo\nbar"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "foo",
+        "body": "bar"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "terms are trimmed",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "  Sale  "
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "a sale"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "empty terms are dropped",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "",
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "a sale"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "special characters are plain text",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "(today) 50%"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "Deal (today) 50% off"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "non-ASCII text is lower-cased",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "\u00e9cole"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "\u00c9COLE ferme"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "Cyrillic text is lower-cased",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "\u043f\u0440\u0438\u0432\u0435\u0442"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "\u041f\u0420\u0418\u0412\u0415\u0422 \u043c\u0438\u0440"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "all conditions must hold: app and word",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "appNames": [
+              "shop"
+            ],
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "hello"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "all conditions must hold: both met",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "appNames": [
+              "shop"
+            ],
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "sale"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "a disabled rule does nothing",
+      "rules": [
+        {
+          "id": "1",
+          "enabled": false,
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "a missing enabled flag means enabled",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "a snooze rule never ignores",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "snooze",
+            "snoozeMinutes": 30,
+            "packages": [
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "an important rule never ignores",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "important",
+            "packages": [
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "the second rule can match",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.a"
+            ]
+          }
+        },
+        {
+          "id": "2",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "ignore wins over snooze",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "snooze",
+            "snoozeMinutes": 5,
+            "packages": [
+              "com.shop"
+            ]
+          }
+        },
+        {
+          "id": "2",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "hours 9 to 17 at 8",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 9,
+            "toHour": 17
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 8,
+      "ignored": false
+    },
+    {
+      "name": "hours 9 to 17 at 9",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 9,
+            "toHour": 17
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 9,
+      "ignored": true
+    },
+    {
+      "name": "hours 9 to 17 at 16",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 9,
+            "toHour": 17
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 16,
+      "ignored": true
+    },
+    {
+      "name": "hours 9 to 17 at 17",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 9,
+            "toHour": 17
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 17,
+      "ignored": false
+    },
+    {
+      "name": "hours 22 to 7 (past midnight) at 21",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 22,
+            "toHour": 7
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 21,
+      "ignored": false
+    },
+    {
+      "name": "hours 22 to 7 (past midnight) at 22",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 22,
+            "toHour": 7
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 22,
+      "ignored": true
+    },
+    {
+      "name": "hours 22 to 7 (past midnight) at 23",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 22,
+            "toHour": 7
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 23,
+      "ignored": true
+    },
+    {
+      "name": "hours 22 to 7 (past midnight) at 0",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 22,
+            "toHour": 7
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 0,
+      "ignored": true
+    },
+    {
+      "name": "hours 22 to 7 (past midnight) at 3",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 22,
+            "toHour": 7
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 3,
+      "ignored": true
+    },
+    {
+      "name": "hours 22 to 7 (past midnight) at 6",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 22,
+            "toHour": 7
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 6,
+      "ignored": true
+    },
+    {
+      "name": "hours 22 to 7 (past midnight) at 7",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 22,
+            "toHour": 7
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 7,
+      "ignored": false
+    },
+    {
+      "name": "hours 22 to 7 (past midnight) at 12",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "packages": [
+              "com.shop"
+            ],
+            "fromHour": 22,
+            "toHour": 7
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "hours alone are a condition (inside)",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "fromHour": 0,
+            "toHour": 6
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 3,
+      "ignored": true
+    },
+    {
+      "name": "hours alone are a condition (outside)",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "fromHour": 0,
+            "toHour": 6
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": "deals",
+        "channelName": "Deals",
+        "title": "Hello",
+        "body": "World"
+      },
+      "hour": 6,
+      "ignored": false
+    },
+    {
+      "name": "empty strings in the post",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "x"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "",
+        "channelId": null,
+        "channelName": null,
+        "title": "",
+        "body": ""
+      },
+      "hour": 12,
+      "ignored": false
+    }
+  ],
+  "invalidRules": [
+    {
+      "name": "empty name",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "  ",
+          "action": "ignore",
+          "packages": [
+            "a"
+          ]
+        }
+      }
+    },
+    {
+      "name": "name too long",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "action": "ignore",
+          "packages": [
+            "a"
+          ]
+        }
+      }
+    },
+    {
+      "name": "unknown action",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "delete",
+          "packages": [
+            "a"
+          ]
+        }
+      }
+    },
+    {
+      "name": "snooze without minutes",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "snooze",
+          "packages": [
+            "a"
+          ]
+        }
+      }
+    },
+    {
+      "name": "snooze of 0 minutes",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "snooze",
+          "snoozeMinutes": 0,
+          "packages": [
+            "a"
+          ]
+        }
+      }
+    },
+    {
+      "name": "snooze of more than a day",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "snooze",
+          "snoozeMinutes": 1441,
+          "packages": [
+            "a"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a term that is not a string",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "anyWords": [
+            "a",
+            5
+          ]
+        }
+      }
+    },
+    {
+      "name": "terms that are not a list",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "anyWords": "sale"
+        }
+      }
+    },
+    {
+      "name": "more than 20 terms",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "anyWords": [
+            "w0",
+            "w1",
+            "w2",
+            "w3",
+            "w4",
+            "w5",
+            "w6",
+            "w7",
+            "w8",
+            "w9",
+            "w10",
+            "w11",
+            "w12",
+            "w13",
+            "w14",
+            "w15",
+            "w16",
+            "w17",
+            "w18",
+            "w19",
+            "w20"
+          ]
+        }
+      }
+    },
+    {
+      "name": "hour out of range",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "packages": [
+            "a"
+          ],
+          "fromHour": 9,
+          "toHour": 24
+        }
+      }
+    },
+    {
+      "name": "hour as text",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "packages": [
+            "a"
+          ],
+          "fromHour": "9",
+          "toHour": 17
+        }
+      }
+    },
+    {
+      "name": "hour as a fraction",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "packages": [
+            "a"
+          ],
+          "fromHour": 9.5,
+          "toHour": 17
+        }
+      }
+    },
+    {
+      "name": "only one hour",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "packages": [
+            "a"
+          ],
+          "fromHour": 9
+        }
+      }
+    },
+    {
+      "name": "equal hours",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "packages": [
+            "a"
+          ],
+          "fromHour": 9,
+          "toHour": 9
+        }
+      }
+    },
+    {
+      "name": "no condition",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore"
+        }
+      }
+    },
+    {
+      "name": "only empty terms",
+      "entry": {
+        "id": "1",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "anyWords": [
+            "  ",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "empty id",
+      "entry": {
+        "id": "",
+        "rule": {
+          "name": "r",
+          "action": "ignore",
+          "packages": [
+            "a"
+          ]
+        }
+      }
+    },
+    {
+      "name": "rule is not an object",
+      "entry": {
+        "id": "1",
+        "rule": "x"
+      }
+    },
+    {
+      "name": "no rule",
+      "entry": {
+        "id": "1"
+      }
+    }
+  ]
+}

@@ -44,11 +44,13 @@ class RulesController {
     required DateTime Function() clock,
     required void Function() onChanged,
     required Future<void> Function(Future<void> Function() task) track,
+    Future<void> Function(List<StoredRule> rules)? mirror,
   }) : _ruleStore = ruleStore,
        _blockedLog = blockedLog,
        _clock = clock,
        _onChanged = onChanged,
-       _track = track;
+       _track = track,
+       _mirror = mirror;
 
   final RuleStore _ruleStore;
   final BlockedLogStore _blockedLog;
@@ -58,6 +60,13 @@ class RulesController {
   /// Runs a background write the owner keeps track of (see the provider's
   /// `_tracked`).
   final Future<void> Function(Future<void> Function() task) _track;
+
+  /// Hands the rules to the Android side every time they are read or changed,
+  /// so the listener can tell what the app would keep while the app is closed.
+  /// It never throws here: a failed hand-over must not undo a rule change, and
+  /// it is not waited for, so a slow channel cannot hold up the rule queue (calls
+  /// on one channel reach the native side in the order they were made).
+  final Future<void> Function(List<StoredRule> rules)? _mirror;
 
   List<StoredRule> _rules = [];
 
@@ -70,7 +79,20 @@ class RulesController {
   /// Reads the saved rules. Inside the queue so a stale read cannot overwrite
   /// a change.
   Future<void> load() async {
-    await enqueue(() async => _rules = await _ruleStore.load());
+    await enqueue(() async {
+      _rules = await _ruleStore.load();
+      unawaited(_mirrorRules(_rules));
+    });
+  }
+
+  Future<void> _mirrorRules(List<StoredRule> rules) async {
+    final mirror = _mirror;
+    if (mirror == null) return;
+    try {
+      await mirror(rules);
+    } catch (e) {
+      debugPrint('RulesController: could not mirror the rules: $e');
+    }
   }
 
   /// Runs rule changes one at a time. Each task reads the current rules when
@@ -89,6 +111,7 @@ class RulesController {
     await _ruleStore.save(next);
     _rules = next;
     _onChanged();
+    unawaited(_mirrorRules(next));
   }
 
   /// Adds a rule. Returns false when the limit is reached (extra rules would be

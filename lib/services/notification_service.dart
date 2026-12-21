@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert' show jsonDecode, jsonEncode;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:material_ui/material_ui.dart' show debugPrint;
 import 'package:flutter/services.dart'
     show MethodChannel, PlatformException, MethodCall, MissingPluginException;
@@ -8,6 +9,8 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/notification_model.dart';
+import '../models/rule_model.dart' show RuleAction;
+import 'rule_engine.dart' show StoredRule;
 
 class NotificationService {
   // Singleton pattern
@@ -527,6 +530,30 @@ class NotificationService {
       debugPrint('NotificationService: Failed to sync exclusions: $e');
     }
   }
+
+  /// The enabled hide rules are also needed on the Android side, which takes a
+  /// notification out of the shade while the app is closed, but only when the
+  /// app would keep it. Sent at every start and every rule change. The native
+  /// side removes nothing on its own until it has rules it can read.
+  Future<void> syncIgnoreRulesToNative(Iterable<StoredRule> rules) async {
+    try {
+      await _notificationChannel.invokeMethod('updateIgnoreRules', {
+        'rules': mirroredIgnoreRulesJson(rules),
+      });
+    } catch (e) {
+      debugPrint('NotificationService: Failed to sync rules: $e');
+    }
+  }
+
+  /// What [syncIgnoreRulesToNative] sends: the enabled hide rules, as stored
+  /// rules (see `StoredRule.toJson`). Other rules never decide whether the app
+  /// keeps a notification.
+  @visibleForTesting
+  static String mirroredIgnoreRulesJson(Iterable<StoredRule> rules) =>
+      jsonEncode([
+        for (final r in rules)
+          if (r.enabled && r.rule.action == RuleAction.ignore) r.toJson(),
+      ]);
 
   Future<void> _saveExcludedApps() async {
     try {

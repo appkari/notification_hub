@@ -14,6 +14,7 @@ import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/services/icon_cache_service.dart';
 import 'package:notihub/services/notification_service.dart';
 import 'package:notihub/services/notification_store.dart';
+import 'package:notihub/services/rule_engine.dart' show StoredRule;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Same library name the sqlite3 package opens on this platform.
@@ -63,6 +64,9 @@ class FakeService implements NotificationService {
   final calls = <String>[];
   final trayRemovals = <String?>[];
   final savedTrayRemovals = <String?>[];
+
+  /// Every list of rules the provider handed to the Android side.
+  final mirroredRules = <List<StoredRule>>[];
   bool removeFromShade = true;
   bool listenerAtStart = false;
   int initializeFailures = 0;
@@ -96,6 +100,11 @@ class FakeService implements NotificationService {
       initializeFailures--;
       throw StateError('init failed');
     }
+  }
+
+  @override
+  Future<void> syncIgnoreRulesToNative(Iterable<StoredRule> rules) async {
+    mirroredRules.add(rules.toList());
   }
 
   @override

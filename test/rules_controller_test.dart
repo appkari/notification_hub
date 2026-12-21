@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:notihub/models/blocked_entry.dart';
 import 'package:notihub/models/notification_model.dart';
 import 'package:notihub/models/rule_model.dart';
+import 'package:notihub/services/backup_service.dart' show BackupContents;
 import 'package:notihub/services/blocked_log_store.dart';
 import 'package:notihub/services/rule_engine.dart';
 import 'package:notihub/services/rule_store.dart';
@@ -72,6 +73,96 @@ void main() {
   });
 
   tearDown(() => dir.deleteSync(recursive: true));
+
+  group('mirror to the Android side', () {
+    late List<List<String>> mirrored;
+    late bool failMirror;
+
+    RulesController withMirror() => RulesController(
+      ruleStore: store,
+      blockedLog: log,
+      clock: DateTime.now,
+      onChanged: () => changed++,
+      track: (task) => task(),
+      mirror: (rules) async {
+        mirrored.add([for (final r in rules) '${r.rule.name}:${r.enabled}']);
+        if (failMirror) throw StateError('channel gone');
+      },
+    );
+
+    setUp(() {
+      mirrored = [];
+      failMirror = false;
+      c = withMirror();
+    });
+
+    test(
+      'load hands over the stored rules, even when there are none',
+      () async {
+        await c.load();
+        expect(mirrored, [<String>[]]);
+        await c.add(ignore('a'));
+        mirrored.clear();
+        final fresh = withMirror();
+        await fresh.load();
+        expect(mirrored, [
+          ['a:true'],
+        ]);
+      },
+    );
+
+    test('every change hands over the new list', () async {
+      await c.add(ignore('a'));
+      await c.add(ignore('b'));
+      final idA = c.rules.last.id;
+      await c.setEnabled(idA, false);
+      await c.update(idA, ignore('a2'));
+      await c.remove(c.rules.first.id);
+      expect(mirrored, [
+        ['a:true'],
+        ['b:true', 'a:true'],
+        ['b:true', 'a:false'],
+        ['b:true', 'a2:false'],
+        ['a2:false'],
+      ]);
+    });
+
+    test('a refused add hands nothing over', () async {
+      for (var i = 0; i < RuleStore.maxRules; i++) {
+        await c.add(ignore('r$i'));
+      }
+      mirrored.clear();
+      expect(await c.add(ignore('extra')), isFalse);
+      expect(mirrored, isEmpty);
+    });
+
+    test('a failed save hands nothing over', () async {
+      store.failSave = true;
+      await expectLater(c.add(ignore('a')), throwsStateError);
+      expect(mirrored, isEmpty);
+      expect(c.rules, isEmpty);
+    });
+
+    test('a failing hand-over neither throws nor undoes the change', () async {
+      failMirror = true;
+      expect(await c.add(ignore('a')), isTrue);
+      expect(c.rules.map((r) => r.rule.name), ['a']);
+      expect((await RuleStore().load()).map((r) => r.rule.name), ['a']);
+      expect(mirrored, hasLength(1));
+    });
+
+    test('a backup import hands over the merged list', () async {
+      await c.add(ignore('a'));
+      mirrored.clear();
+      final contents = BackupContents(
+        rules: [StoredRule(id: 'x', rule: ignore('imported'))],
+      );
+      await c.mergeBackup(contents);
+      expect(mirrored, [
+        ['imported:true', 'a:true'],
+      ]);
+    });
+  });
 
   test('add puts the new rule first, saves it and signals once', () async {
     expect(await c.add(ignore('a')), isTrue);
