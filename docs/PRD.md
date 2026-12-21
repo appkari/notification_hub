@@ -476,7 +476,7 @@ Android NotificationListenerService (NotiHubNotificationService.kt)
   -> status notification, widget summary
 ```
 
-- Kotlin: `MainActivity.kt` (MethodChannel handler: launchApp, openUri, app and channel settings, updateExclusions, drainPendingEvents, setSecureWindow, getActiveNotifications, snoozeActiveNotifications, moveActiveNotificationsToApp and others), `NotiHubNotificationService.kt`, `NotiHubKeepaliveService.kt` (foreground status notification, new-app notices), `NotiHubBootReceiver.kt`, `NotiHubWidgetProvider.kt`, `PendingEventQueue.kt`, `ListenerAccess.kt`.
+- Kotlin: `MainActivity.kt` (MethodChannel handler: launchApp, openUri, app and channel settings, updateExclusions, drainPendingEvents, setSecureWindow, getActiveNotifications, snoozeActiveNotifications and others), `NotiHubNotificationService.kt`, `NotiHubKeepaliveService.kt` (foreground status notification, new-app notices), `NotiHubBootReceiver.kt`, `NotiHubWidgetProvider.kt`, `PendingEventQueue.kt`, `ListenerAccess.kt`.
 - Dart state: `NotificationProvider` (large, owns capture handling, rules, holds, bookmarks, backup import), `SubscriptionProvider`, `ThemeProvider`, `PrivacyController`.
 - Serial event queue: events from the listener run one after another in arrival order so a removal never overtakes its post, and wait for the first database load (up to 20 s) so the load cannot overwrite them. Rule changes also run one at a time.
 - Storage: `NotificationStore` / `DriftNotificationStore` wrap Drift (optional capabilities: `HistoryImporter`, `MessageStore`, `DeadlineStore`, `MessageSearch`); stores for rules, blocked log, suggestions and retention use SharedPreferences or JSON files.

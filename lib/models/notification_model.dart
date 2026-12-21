@@ -139,7 +139,6 @@ class TrayNotification {
     required this.appName,
     required this.title,
     required this.body,
-    required this.isSilent,
     required this.canRemove,
     bool? isOngoing,
     this.importance,
@@ -152,9 +151,6 @@ class TrayNotification {
   final String appName;
   final String title;
   final String body;
-
-  /// No sound and no pop-up (importance LOW or below).
-  final bool isSilent;
 
   /// False for ongoing and foreground-service notifications, which Android
   /// does not let other apps remove.
@@ -198,7 +194,6 @@ class TrayNotification {
       appName: map['appName']?.toString() ?? 'Unknown App',
       title: map['title']?.toString() ?? '',
       body: map['body']?.toString() ?? '',
-      isSilent: map['isSilent'] == true,
       canRemove: map['canRemove'] != false,
       isOngoing: map['isOngoing'] is bool ? map['isOngoing'] as bool : null,
       importance: map['importance'] is int ? map['importance'] as int : null,

@@ -535,16 +535,6 @@ class NotiHubNotificationService : NotificationListenerService() {
         return null
     }
 
-    // Silent = no sound and no heads-up (importance LOW or below).
-    private fun isSilent(sbn: StatusBarNotification): Boolean {
-        val importance = importanceOf(sbn)
-        if (importance != null && importance != NotificationManager.IMPORTANCE_UNSPECIFIED) {
-            return importance <= NotificationManager.IMPORTANCE_LOW
-        }
-        @Suppress("DEPRECATION")
-        return sbn.notification.priority <= Notification.PRIORITY_LOW
-    }
-
     // Android does not let a listener remove ongoing or foreground-service
     // notifications.
     private fun canRemove(sbn: StatusBarNotification): Boolean {
@@ -620,18 +610,11 @@ class NotiHubNotificationService : NotificationListenerService() {
                 "channelName" to channelName,
                 "timestamp" to sbn.postTime,
                 "importance" to importanceOf(sbn),
-                "isSilent" to isSilent(sbn),
                 "canRemove" to canRemove(sbn),
                 "isOngoing" to isOngoing(sbn)
             )
         }
     }
-
-    // Saves each notification into the app through the normal capture path
-    // (so title, body, icon and tap action are kept), then removes it from the
-    // notification bar. Returns the keys that were moved. This is the user's
-    // explicit "move to the app", so it removes right after queueing.
-    fun moveToApp(keys: List<String>): List<String> = forwardActive(keys, cancel = true)
 
     // Queues the notifications with the given keys for the app. With [cancel] it
     // also removes each from the bar once it is queued (durably, see deliver).

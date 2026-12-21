@@ -31,13 +31,11 @@ void main() {
         'appName': 'A',
         'title': 't',
         'body': 'b',
-        'isSilent': true,
         'canRemove': false,
         'importance': 2,
         'channelId': 'c',
         'channelName': 'Chan',
       });
-      expect(n.isSilent, true);
       expect(n.canRemove, false);
       expect(n.importanceLabel, 'Low');
       expect(n.channelName, 'Chan');
@@ -61,9 +59,8 @@ void main() {
       expect(TrayNotification.fromMap({'key': 'k'}).isOngoing, false);
     });
 
-    test('defaults: not silent, removable, unknown importance', () {
+    test('defaults: removable, unknown importance', () {
       final n = TrayNotification.fromMap({'key': 'k'});
-      expect(n.isSilent, false);
       expect(n.canRemove, true);
       expect(n.importanceLabel, 'Unknown');
     });
@@ -75,7 +72,6 @@ void main() {
           'android/app/src/main/kotlin/in/appkari/notihub/MainActivity.kt',
         ).readAsStringSync();
     expect(kotlin, contains('"${NotificationService.getActiveMethod}" ->'));
-    expect(kotlin, contains('"${NotificationService.moveActiveMethod}" ->'));
     expect(kotlin, contains('"${NotificationService.snoozeActiveMethod}" ->'));
   });
 
@@ -155,8 +151,6 @@ void main() {
             );
             snoozedKeys.addAll(keys);
             return keys;
-          case NotificationService.moveActiveMethod:
-            return List<String>.from((call.arguments as Map)['keys'] as List);
         }
         return null;
       });
@@ -187,11 +181,6 @@ void main() {
     List<MethodCall> snoozes() =>
         calls
             .where((c) => c.method == NotificationService.snoozeActiveMethod)
-            .toList();
-
-    List<MethodCall> moves() =>
-        calls
-            .where((c) => c.method == NotificationService.moveActiveMethod)
             .toList();
 
     testWidgets(
@@ -293,9 +282,7 @@ void main() {
       expect(find.textContaining('boom'), findsOneWidget);
     });
 
-    testWidgets('ongoing is snoozed and stays listed, nothing is moved', (
-      tester,
-    ) async {
+    testWidgets('ongoing is snoozed and stays listed', (tester) async {
       await pumpScreen(tester);
 
       await tester.tap(find.text('Ongoing title'));
@@ -307,7 +294,6 @@ void main() {
       expect(snoozes(), hasLength(1));
       expect((snoozes().single.arguments as Map)['keys'], ['ongoing-key']);
       expect((snoozes().single.arguments as Map)['durationMs'], 3600000);
-      expect(moves(), isEmpty);
       // The snoozed notification stays listed with its return time.
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Snoozed till'), findsOneWidget);
@@ -330,7 +316,6 @@ Map<String, Object?> _tray(
   'appName': package,
   'title': title,
   'body': body,
-  'isSilent': silent,
   'canRemove': canRemove,
   if (isOngoing != null) 'isOngoing': isOngoing,
   'importance': silent ? 2 : 3,
