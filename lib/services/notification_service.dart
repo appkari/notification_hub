@@ -52,13 +52,17 @@ class NotificationService {
     'in.appkari.notihub.dev',
   };
 
-  // Default excluded app package names (WhatsApp, SMS, call apps, and self)
+  // Default excluded app package names (WhatsApp, SMS, call apps, clock apps
+  // for alarms and timers, and self)
   static const List<String> _defaultExcludedApps = [
     'com.whatsapp', // WhatsApp
     'com.google.android.apps.messaging', // Google Messages
     'com.android.mms', // Default SMS/MMS
     'com.android.dialer', // Default Phone/Dialer
     'com.truecaller', // Truecaller (calls/SMS)
+    'com.google.android.deskclock', // Google Clock (alarms, timers)
+    'com.android.deskclock', // AOSP and many OEM clocks
+    'com.sec.android.app.clockpackage', // Samsung Clock
     'in.appkari.notihub', // Production version of this app
     'in.appkari.notihub.dev', // Development version of this app
   ];
