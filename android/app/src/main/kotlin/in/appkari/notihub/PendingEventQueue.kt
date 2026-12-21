@@ -27,6 +27,12 @@ import java.util.concurrent.atomic.AtomicLong
  * that comes after a removal of its key is a new notification and is kept as
  * well. When the cap is hit anyway, superseded posts go first, then removals,
  * and distinct posts last; [onDropped] gets the number of lines lost that way.
+ *
+ * An event whose notification the listener already removed from the shade is
+ * marked "removedNatively" (see [appendAndWait]). Its line is the only copy of
+ * the text, so it is exempt from the age limit, from the cap trim (up to
+ * [FLAGGED_HARD_CAP] such lines), from [clear] and from replacement by a newer
+ * post of the same key. It leaves the file only when the app acknowledges it.
  */
 class PendingEventQueue(
     private val file: File,
@@ -34,6 +40,7 @@ class PendingEventQueue(
     private val trimTo: Int = DEFAULT_TRIM_TO,
     private val maxAgeMs: Long = DEFAULT_MAX_AGE_MS,
     private val onDropped: (Int) -> Unit = {},
+    private val flaggedHardCap: Int = FLAGGED_HARD_CAP,
 ) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "notihub-pending-queue").apply { isDaemon = true }
@@ -49,7 +56,7 @@ class PendingEventQueue(
     private var nextSeq = -1L
 
     // Tray key -> the last line queued for it. Only touched on the executor thread.
-    private class Last(val seq: Long, val post: Boolean)
+    private class Last(val seq: Long, val post: Boolean, val removedNatively: Boolean = false)
     private val lastByKey = HashMap<String, Last>()
 
     // Highest seq already handed out by [drain] in this process.
@@ -59,9 +66,32 @@ class PendingEventQueue(
     fun append(event: Map<String, Any?>, method: String, queuedAtMs: Long = System.currentTimeMillis()) {
         submitted.incrementAndGet()
         try {
-            executor.execute { appendNow(event, method, queuedAtMs) }
+            executor.execute { appendNow(event, method, queuedAtMs, false) }
         } catch (e: Exception) {
             // The executor is gone; losing one event beats crashing the listener.
+        }
+    }
+
+    /**
+     * Queues an event and waits until it is written. True only when the line is
+     * in the file. For a caller that removes the notification next, which is only
+     * safe once the text is stored. Call it from a worker thread, never the main
+     * thread. With [removedNatively] the line is marked before the caller removes
+     * the notification, so it is kept until acknowledged (see the class comment).
+     */
+    fun appendAndWait(
+        event: Map<String, Any?>,
+        method: String,
+        queuedAtMs: Long = System.currentTimeMillis(),
+        timeoutMs: Long = 3000,
+        removedNatively: Boolean = false,
+    ): Boolean {
+        submitted.incrementAndGet()
+        return try {
+            executor.submit(Callable { appendNow(event, method, queuedAtMs, removedNatively) })
+                .get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            false
         }
     }
 
@@ -122,17 +152,33 @@ class PendingEventQueue(
         }
     }
 
-    /** Deletes the queue file. Runs after every earlier append. */
+    /**
+     * Drops the queue. Runs after every earlier append. Lines marked
+     * "removedNatively" stay: their notification is gone from the shade and the
+     * line holds its only copy. A file that cannot be read is left as it is.
+     */
     fun clear() {
         try {
             executor.execute {
-                if (file.exists()) file.delete()
-                lineCount = 0
-                deliveredSeq = 0
-                lastByKey.clear()
+                try {
+                    writeLines(readLines().filter { isFlagged(it) })
+                    deliveredSeq = 0
+                } catch (e: Exception) {
+                    // Could not read: leave the file as it is.
+                }
             }
         } catch (e: Exception) {
         }
+    }
+
+    /**
+     * The number of lines in the file after every earlier append, or null when it
+     * cannot be told in time. Call it from a worker thread.
+     */
+    fun size(timeoutMs: Long = 1000): Int? = try {
+        executor.submit(Callable { ensureState(); lineCount }).get(timeoutMs, TimeUnit.MILLISECONDS)
+    } catch (e: Exception) {
+        null
     }
 
     /** Waits for queued work. For tests. */
@@ -140,8 +186,9 @@ class PendingEventQueue(
         executor.submit(Callable { }).get(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun appendNow(event: Map<String, Any?>, method: String, queuedAtMs: Long) {
-        try {
+    /** Writes one event. Returns whether it is in the file. */
+    private fun appendNow(event: Map<String, Any?>, method: String, queuedAtMs: Long, removedNatively: Boolean): Boolean {
+        return try {
             ensureState()
             val json = JSONObject()
             for (key in FIELDS) {
@@ -152,11 +199,18 @@ class PendingEventQueue(
             json.put("timestamp", queuedAtMs)
             json.put("fromQueue", true)
             json.put("seq", nextSeq)
+            if (removedNatively) json.put(REMOVED_KEY, true)
             val line = json.toString()
             // The same form rebuildIndex reads back from the stored line.
             val key = (event["key"] as? String)?.takeIf { it.isNotEmpty() }?.take(MAX_STRING)
             val isPost = method == POST_METHOD
-            val replaced = if (isPost && key != null) lastByKey[key]?.takeIf { it.post } else null
+            // A line marked removedNatively is never replaced: it is the only copy of a
+            // notification that is already gone from the shade.
+            val replaced = if (isPost && key != null) {
+                lastByKey[key]?.takeIf { it.post && !it.removedNatively }
+            } else {
+                null
+            }
             file.parentFile?.mkdirs()
             if (replaced != null) {
                 // The older post of this key never reached Dart: the new one replaces it.
@@ -169,11 +223,13 @@ class PendingEventQueue(
                 val prefix = if (endsWithoutNewline()) "\n" else ""
                 file.appendText(prefix + line + "\n")
                 lineCount += 1
-                if (key != null) lastByKey[key] = Last(nextSeq, isPost)
+                if (key != null) lastByKey[key] = Last(nextSeq, isPost, removedNatively)
             }
             nextSeq += 1
+            true
         } catch (e: Exception) {
             // A full disk or a bad value must never crash the listener.
+            false
         }
     }
 
@@ -203,7 +259,9 @@ class PendingEventQueue(
             try {
                 val json = JSONObject(line)
                 if (!json.has("seq")) return@mapNotNull null
-                if (now - json.optLong("timestamp", now) > maxAgeMs) return@mapNotNull null
+                if (!json.optBoolean(REMOVED_KEY, false) && now - json.optLong("timestamp", now) > maxAgeMs) {
+                    return@mapNotNull null
+                }
                 val map = HashMap<String, Any?>()
                 for (key in json.keys()) {
                     val value = json.get(key)
@@ -228,7 +286,11 @@ class PendingEventQueue(
             try {
                 val j = JSONObject(l)
                 val key = j.optString("key", "").takeIf { j.has("key") && !j.isNull("key") && it.isNotEmpty() } ?: continue
-                lastByKey[key] = Last(j.optLong("seq", 0), j.optString(METHOD_KEY) == POST_METHOD)
+                lastByKey[key] = Last(
+                    j.optLong("seq", 0),
+                    j.optString(METHOD_KEY) == POST_METHOD,
+                    j.optBoolean(REMOVED_KEY, false),
+                )
             } catch (e: Exception) {
             }
         }
@@ -237,18 +299,23 @@ class PendingEventQueue(
     /**
      * Makes room for one more line: drops stale and corrupt lines, then, when
      * still over [trimTo] - 1, superseded posts, removals and distinct posts in
-     * that order, oldest first.
+     * that order, oldest first. Lines marked removedNatively are not in that
+     * order at all; only when more than [FLAGGED_HARD_CAP] of them remain are the
+     * oldest of those dropped too.
      */
     private fun trim(lines: List<String>, now: Long): List<String> {
         val fresh = lines.filter { !isStale(it, now) }
         val room = trimTo - 1
-        if (fresh.size <= room) return fresh
         // Class 0: a post with a later post of the same key and no removal between.
-        // Class 1: a removal. Class 2: any other post.
+        // Class 1: a removal. Class 2: any other post. Class 3: marked removedNatively.
         val classes = IntArray(fresh.size)
         val laterPost = HashSet<String>()
         for (i in fresh.indices.reversed()) {
             val j = try { JSONObject(fresh[i]) } catch (e: Exception) { null } ?: continue
+            if (j.optBoolean(REMOVED_KEY, false)) {
+                classes[i] = 3
+                continue
+            }
             val key = if (j.has("key") && !j.isNull("key")) j.optString("key") else null
             val post = j.optString(METHOD_KEY) == POST_METHOD
             classes[i] = when {
@@ -258,25 +325,44 @@ class PendingEventQueue(
             }
             if (key != null) { if (post) laterPost.add(key) else laterPost.remove(key) }
         }
-        val drop = fresh.indices.sortedWith(compareBy({ classes[it] }, { it }))
-            .take(fresh.size - room).toSet()
-        try {
-            onDropped(drop.size)
-        } catch (e: Exception) {
-            // A logging callback must never cost the event being appended.
+        val drop = HashSet<Int>()
+        if (fresh.size > room) {
+            drop.addAll(
+                fresh.indices.filter { classes[it] != 3 }
+                    .sortedWith(compareBy({ classes[it] }, { it }))
+                    .take(fresh.size - room),
+            )
+        }
+        val flagged = fresh.indices.filter { classes[it] == 3 }
+        if (flagged.size > flaggedHardCap) {
+            drop.addAll(flagged.take(flagged.size - flaggedHardCap))
+        }
+        if (drop.isNotEmpty()) {
+            try {
+                onDropped(drop.size)
+            } catch (e: Exception) {
+                // A logging callback must never cost the event being appended.
+            }
         }
         return fresh.filterIndexed { i, _ -> i !in drop }
     }
 
+    private fun isFlagged(line: String): Boolean = try {
+        JSONObject(line).optBoolean(REMOVED_KEY, false)
+    } catch (e: Exception) {
+        false
+    }
+
     private fun isStale(line: String, now: Long): Boolean = try {
-        now - JSONObject(line).optLong("timestamp", now) > maxAgeMs
+        val j = JSONObject(line)
+        !j.optBoolean(REMOVED_KEY, false) && now - j.optLong("timestamp", now) > maxAgeMs
     } catch (e: Exception) {
         true
     }
 
     private fun sanitize(value: Any?): Any? = when (value) {
         null -> JSONObject.NULL
-        is String -> if (value.length > MAX_STRING) value.substring(0, MAX_STRING) else value
+        is String -> clip(value)
         is Int, is Long, is Boolean -> value
         else -> value.toString().take(MAX_STRING)
     }
@@ -312,7 +398,22 @@ class PendingEventQueue(
         const val DEFAULT_MAX_AGE_MS = 24L * 60 * 60 * 1000
         const val MAX_STRING = 2000
         const val METHOD_KEY = "method"
+
+        /** Marks a line whose notification the listener already removed from the shade. */
+        const val REMOVED_KEY = "removedNatively"
+
+        /** The most such lines kept; only past this are the oldest of them dropped. */
+        const val FLAGGED_HARD_CAP = 5000
         const val FILE_NAME = "notihub_pending_events.jsonl"
+
+        /** What the queue keeps of a string; the app judges its rules on this text. */
+        fun clip(value: String): String {
+            if (value.length <= MAX_STRING) return value
+            // Never end on half a surrogate pair: it would be written as "?" and the
+            // app would judge different text than the listener did.
+            val end = if (Character.isHighSurrogate(value[MAX_STRING - 1])) MAX_STRING - 1 else MAX_STRING
+            return value.substring(0, end)
+        }
 
         /** The only fields Dart reads. Notification extras are never stored. */
         val FIELDS = listOf(

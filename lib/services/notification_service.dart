@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert' show jsonDecode, jsonEncode;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:material_ui/material_ui.dart' show debugPrint;
 import 'package:flutter/services.dart'
     show MethodChannel, PlatformException, MethodCall, MissingPluginException;
@@ -8,6 +9,8 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/notification_model.dart';
+import '../models/rule_model.dart' show RuleAction;
+import 'rule_engine.dart' show StoredRule;
 
 class NotificationService {
   // Singleton pattern
@@ -189,7 +192,8 @@ class NotificationService {
   /// running, oldest first, through the same path as live events. The caller
   /// must already be subscribed to [notificationsStream], because that stream
   /// drops events with no listener. This does not delete anything natively:
-  /// call [ackPendingEvents] once the replayed events have been processed.
+  /// call [ackPendingEvents] once the replayed events have been handled
+  /// successfully (saved, or dropped on purpose by a rule or exclusion).
   /// When [PendingDrain.ready] is false, more events were queued meanwhile and
   /// the caller should drain again.
   Future<PendingDrain> drainPendingEvents({
@@ -211,17 +215,29 @@ class NotificationService {
       final cutoff = (now ?? DateTime.now()).subtract(pendingEventMaxAge);
       var count = 0;
       int? upToSeq;
+      final seqs = <int>[];
+      final marked = <int, String>{};
       for (final event in events) {
         if (event is! Map) continue;
         final data = Map<dynamic, dynamic>.from(event);
         final method = data.remove('method');
-        final seq = data.remove('seq');
-        if (seq is int && (upToSeq == null || seq > upToSeq)) upToSeq = seq;
+        // The listener already took this notification out of the shade: the
+        // queue line is the only copy of its text, so no age limit applies.
+        final removedNatively = data.remove('removedNatively') == true;
+        // The seq stays in the data: the event carries it to the provider, which
+        // reports back whether handling it worked.
+        final seq = data['seq'];
+        if (seq is int) {
+          seqs.add(seq);
+          if (removedNatively) marked[seq] = '${data['packageName']}';
+          if (upToSeq == null || seq > upToSeq) upToSeq = seq;
+        }
         // Queued while this app was running: a live event, not a replay.
         final live = data.remove('live') == true;
         final timestamp = data['timestamp'];
         if (method is! String) continue;
-        if (timestamp is int &&
+        if (!removedNatively &&
+            timestamp is int &&
             DateTime.fromMillisecondsSinceEpoch(timestamp).isBefore(cutoff)) {
           continue;
         }
@@ -241,7 +257,13 @@ class NotificationService {
           debugPrint('NotificationService: Replayed event failed: $e');
         }
       }
-      return PendingDrain(count: count, upToSeq: upToSeq, ready: ready);
+      return PendingDrain(
+        count: count,
+        upToSeq: upToSeq,
+        ready: ready,
+        seqs: seqs,
+        marked: marked,
+      );
     } on PlatformException catch (e) {
       debugPrint(
         'NotificationService: Failed to drain pending events: ${e.message}',
@@ -252,12 +274,15 @@ class NotificationService {
     return const PendingDrain(ready: true);
   }
 
-  /// Tells the native side the events up to [upToSeq] were processed, so it can
-  /// delete them.
-  Future<void> ackPendingEvents(int upToSeq) async {
+  /// Tells the native side the events up to [upToSeq] were handled, so it can
+  /// delete them. With [redeliver] it also sends the events that stay (they
+  /// failed) again with the next [drainPendingEvents]; it normally hands out
+  /// each event once per app start.
+  Future<void> ackPendingEvents(int upToSeq, {bool redeliver = false}) async {
     try {
       await _notificationChannel.invokeMethod<void>('ackPendingEvents', {
         'upToSeq': upToSeq,
+        'redeliver': redeliver,
       });
     } on PlatformException catch (e) {
       debugPrint(
@@ -512,6 +537,47 @@ class NotificationService {
       debugPrint('NotificationService: Failed to sync exclusions: $e');
     }
   }
+
+  /// The enabled hide rules are also needed on the Android side, which takes a
+  /// notification out of the shade while the app is closed, but only when the
+  /// app would keep it. Sent at every start and every rule change. The native
+  /// side removes nothing on its own until it has rules it can read.
+  /// Returns whether the native side read the rules. False (or an error, which
+  /// is swallowed) means its copy is not up to date: the caller must try again.
+  Future<bool> syncIgnoreRulesToNative(Iterable<StoredRule> rules) async {
+    try {
+      final ok = await _notificationChannel.invokeMethod<bool>(
+        'updateIgnoreRules',
+        {'rules': mirroredIgnoreRulesJson(rules)},
+      );
+      return ok == true;
+    } catch (e) {
+      debugPrint('NotificationService: Failed to sync rules: $e');
+      return false;
+    }
+  }
+
+  /// Tells the native side the rules are about to change. Until the next
+  /// successful [syncIgnoreRulesToNative] it removes nothing on its own. Sent
+  /// before the change is saved, on the same channel, so it is never later than
+  /// the rules that follow.
+  Future<void> markIgnoreRulesPending() async {
+    try {
+      await _notificationChannel.invokeMethod('markIgnoreRulesPending');
+    } catch (e) {
+      debugPrint('NotificationService: Failed to mark rules pending: $e');
+    }
+  }
+
+  /// What [syncIgnoreRulesToNative] sends: the enabled hide rules, as stored
+  /// rules (see `StoredRule.toJson`). Other rules never decide whether the app
+  /// keeps a notification.
+  @visibleForTesting
+  static String mirroredIgnoreRulesJson(Iterable<StoredRule> rules) =>
+      jsonEncode([
+        for (final r in rules)
+          if (r.enabled && r.rule.action == RuleAction.ignore) r.toJson(),
+      ]);
 
   Future<void> _saveExcludedApps() async {
     try {
@@ -789,11 +855,15 @@ class NotificationService {
     }
   }
 
+  /// Saves the app's record of what it snoozed. Entries with no return time
+  /// (ones Android reported but the app did not snooze) are not kept.
   Future<void> saveSnoozed(List<SnoozedNotification> items) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _snoozedKey,
-      jsonEncode(items.map((e) => e.toJson()).toList()),
+      jsonEncode(
+        items.where((e) => e.until != null).map((e) => e.toJson()).toList(),
+      ),
     );
   }
 
@@ -963,7 +1033,21 @@ extension StringExtension on String {
 
 /// Result of one native queue drain.
 class PendingDrain {
-  const PendingDrain({this.count = 0, this.upToSeq, this.ready = true});
+  const PendingDrain({
+    this.count = 0,
+    this.upToSeq,
+    this.ready = true,
+    this.seqs = const [],
+    this.marked = const {},
+  });
+
+  /// Events whose notification the listener already removed from the shade,
+  /// as sequence number to package name. Their text exists only in the queue.
+  final Map<int, String> marked;
+
+  /// Sequence numbers of every event the native side sent, including ones not
+  /// replayed because they were too old.
+  final List<int> seqs;
 
   /// Events handed to the live path.
   final int count;

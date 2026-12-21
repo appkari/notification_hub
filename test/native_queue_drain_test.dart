@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notihub/services/native_queue_drain.dart';
 import 'package:notihub/services/notification_service.dart' show PendingDrain;
@@ -7,17 +8,22 @@ import 'package:notihub/services/notification_service.dart' show PendingDrain;
 import 'support/recording_service.dart';
 
 class _Rig {
-  _Rig({Duration flushTimeout = const Duration(seconds: 5)}) {
+  _Rig({
+    Duration flushTimeout = const Duration(seconds: 5),
+    Duration retryDelay = const Duration(hours: 1),
+  }) {
     service = RecordingService(log);
     drain = NativeQueueDrain(
       service: service,
       serial: (task) async {
         log.add('serial');
         await serialGate?.future;
+        beforeSerial?.call();
         await task();
       },
       isDisposed: () => disposed,
       flushTimeout: () => flushTimeout,
+      retryDelay: retryDelay,
     );
   }
 
@@ -26,6 +32,7 @@ class _Rig {
   late final NativeQueueDrain drain;
   bool disposed = false;
   Completer<void>? serialGate;
+  void Function()? beforeSerial;
 }
 
 void main() {
@@ -103,6 +110,170 @@ void main() {
     final r = _Rig()..disposed = true;
     await r.drain.drainNativeQueue();
     expect(r.log, isEmpty);
+  });
+
+  group('failed events', () {
+    // The rig's serial task stands in for the provider handling the events:
+    // [outcome] runs inside it, as the provider records results there.
+    test('a failure stops the ack before the failed event', () async {
+      final r = _Rig();
+      r.service.drains.add(const PendingDrain(upToSeq: 9));
+      r.beforeSerial = () {
+        r.drain.eventHandled(5);
+        r.drain.eventFailed(6);
+        r.drain.eventHandled(7);
+      };
+      await r.drain.drainNativeQueue();
+      expect(r.log, ['service.drain force=false', 'serial', 'service.ack 5']);
+    });
+
+    test('a failure of the first event acknowledges nothing', () async {
+      final r = _Rig();
+      r.service.drains.add(const PendingDrain(upToSeq: 9));
+      r.beforeSerial = () => r.drain.eventFailed(1);
+      await r.drain.drainNativeQueue();
+      expect(r.log, ['service.drain force=false', 'serial']);
+    });
+
+    test('the next drain asks for the failed events again', () async {
+      final r = _Rig();
+      r.service.drains.addAll([
+        const PendingDrain(upToSeq: 9, seqs: [4, 9]),
+        const PendingDrain(upToSeq: 9, seqs: [4, 9]),
+      ]);
+      r.beforeSerial = () => r.drain.eventFailed(4);
+      await r.drain.drainNativeQueue();
+      r.beforeSerial = () => r.drain.eventHandled(4);
+      r.drain.onPendingSignal({});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(r.log, [
+        'service.drain force=false',
+        'serial',
+        'service.ack 3',
+        'service.ack 0 redeliver',
+        'service.drain force=false',
+        'serial',
+        'service.ack 9',
+      ]);
+    });
+
+    test('a failed event the native side replaced stops blocking the ack and '
+        'no retry stays armed', () async {
+      final r = _Rig(retryDelay: const Duration(milliseconds: 5));
+      r.service.drains.addAll([
+        const PendingDrain(upToSeq: 5, seqs: [5]),
+        // Seq 5 was replaced by a newer post of the same tray key.
+        const PendingDrain(upToSeq: 9, seqs: [9]),
+      ]);
+      r.beforeSerial = () => r.drain.eventFailed(5);
+      await r.drain.drainNativeQueue();
+      expect(r.drain.retryArmed, isTrue);
+      r.beforeSerial = () => r.drain.eventHandled(9);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(r.log, [
+        'service.drain force=false',
+        'serial',
+        'service.ack 4',
+        'service.ack 0 redeliver',
+        'service.drain force=false',
+        'serial',
+        'service.ack 9',
+      ]);
+      expect(r.drain.retryArmed, isFalse);
+      // Nothing is drained again by a timer.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(r.service.forceArgs, hasLength(2));
+    });
+
+    test(
+      'a failed event that is gone and not replaced clears the retry',
+      () async {
+        final r = _Rig(retryDelay: const Duration(milliseconds: 5));
+        r.service.drains.addAll([
+          const PendingDrain(upToSeq: 5, seqs: [5]),
+          const PendingDrain(),
+        ]);
+        r.beforeSerial = () => r.drain.eventFailed(5);
+        await r.drain.drainNativeQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(r.drain.retryArmed, isFalse);
+        expect(r.drain.isRetry(5), isFalse);
+        expect(r.service.forceArgs, hasLength(2));
+      },
+    );
+
+    test('dispose stops the retry timer', () async {
+      final r = _Rig(retryDelay: const Duration(milliseconds: 5));
+      r.service.drains.add(const PendingDrain(upToSeq: 5, seqs: [5]));
+      r.beforeSerial = () => r.drain.eventFailed(5);
+      await r.drain.drainNativeQueue();
+      r.drain.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(r.service.forceArgs, hasLength(1));
+    });
+
+    test('handled events are skipped when sent again', () async {
+      final r = _Rig();
+      expect(r.drain.shouldSkip(5), isFalse);
+      r.drain.eventHandled(5);
+      expect(r.drain.shouldSkip(5), isTrue);
+      expect(r.drain.shouldSkip(null), isFalse);
+    });
+
+    test('an event is given up after maxAttempts failures', () async {
+      final r = _Rig();
+      r.service.drains.addAll(
+        List.generate(5, (_) => const PendingDrain(upToSeq: 8, seqs: [8])),
+      );
+      r.beforeSerial = () => r.drain.eventFailed(8);
+      await r.drain.drainNativeQueue();
+      for (var i = 1; i < NativeQueueDrain.maxAttempts; i++) {
+        r.drain.onPendingSignal({});
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(r.log.where((l) => l.startsWith('service.ack 8')), hasLength(1));
+      expect(r.drain.shouldSkip(8), isFalse);
+    });
+  });
+
+  group('giving up a marked event', () {
+    Future<List<String>> giveUp(Map<int, String> marked) async {
+      final printed = <String>[];
+      final original = debugPrint;
+      debugPrint = (String? m, {int? wrapWidth}) => printed.add(m ?? '');
+      try {
+        final r = _Rig();
+        r.service.drains.addAll(
+          List.generate(
+            5,
+            (_) => PendingDrain(upToSeq: 8, seqs: const [8], marked: marked),
+          ),
+        );
+        r.beforeSerial = () => r.drain.eventFailed(8);
+        await r.drain.drainNativeQueue();
+        for (var i = 1; i < NativeQueueDrain.maxAttempts; i++) {
+          r.drain.onPendingSignal({});
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        // Later events are still acknowledged: nothing is kept back.
+        expect(r.log.where((l) => l.startsWith('service.ack 8')), hasLength(1));
+      } finally {
+        debugPrint = original;
+      }
+      return printed;
+    }
+
+    test('is logged loudly with package and seq, and no text', () async {
+      final printed = await giveUp({8: 'com.bank'});
+      final lost = printed.where((l) => l.contains('LOST'));
+      expect(lost, hasLength(1));
+      expect(lost.single, allOf(contains('8'), contains('com.bank')));
+    });
+
+    test('an unmarked event gives no loss message', () async {
+      final printed = await giveUp(const {});
+      expect(printed.where((l) => l.contains('LOST')), isEmpty);
+    });
   });
 
   group('signals', () {

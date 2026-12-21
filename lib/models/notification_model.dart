@@ -24,6 +24,11 @@ class AppNotification {
   /// True for an event replayed from the Android queue. Not stored.
   final bool fromQueue;
 
+  /// Sequence number the Android queue gave this event, so the replay can
+  /// acknowledge it once handled. Null for an event that did not come from the
+  /// queue. Not stored and not part of [toMap].
+  final int? pendingSeq;
+
   AppNotification({
     required this.id,
     required this.packageName,
@@ -40,6 +45,7 @@ class AppNotification {
     this.fromQueue = false,
     this.saved = false,
     this.rowId,
+    this.pendingSeq,
   });
 
   /// Names this row in lists and selections. Two rows can share a package and
@@ -73,6 +79,7 @@ class AppNotification {
       channelName: map['channelName']?.toString(),
       fromQueue: map['fromQueue'] == true,
       saved: map['saved'] == true,
+      pendingSeq: map['seq'] is int ? map['seq'] as int : null,
     );
   }
 
@@ -109,6 +116,8 @@ class AppNotification {
     String? channelName,
     bool? saved,
     int? rowId,
+    int? pendingSeq,
+    bool? fromQueue,
     bool clearKey = false,
   }) {
     return AppNotification(
@@ -124,9 +133,10 @@ class AppNotification {
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
-      fromQueue: fromQueue,
+      fromQueue: fromQueue ?? this.fromQueue,
       saved: saved ?? this.saved,
       rowId: rowId ?? this.rowId,
+      pendingSeq: pendingSeq ?? this.pendingSeq,
     );
   }
 }
@@ -209,14 +219,28 @@ class TraySnapshot {
     required this.items,
     required this.connected,
     this.error,
+    this.snoozed,
   });
 
   final List<TrayNotification> items;
+
+  /// What Android really has snoozed, or null when it could not be read. Null
+  /// is "unknown", never "nothing is snoozed".
+  final List<TrayNotification>? snoozed;
 
   /// False when the notification listener is not connected, so the list is
   /// not a real "nothing is there".
   final bool connected;
   final String? error;
+
+  static List<TrayNotification>? _parseSnoozed(Object? raw) {
+    if (raw is! List) return null;
+    return raw
+        .whereType<Map<dynamic, dynamic>>()
+        .map(TrayNotification.fromMap)
+        .where((n) => n.key.isNotEmpty)
+        .toList();
+  }
 
   factory TraySnapshot.failed(String error) =>
       TraySnapshot(items: const [], connected: false, error: error);
@@ -232,6 +256,7 @@ class TraySnapshot {
               .toList(),
       connected: map['connected'] != false,
       error: map['error']?.toString(),
+      snoozed: _parseSnoozed(map['snoozed']),
     );
   }
 }
@@ -256,9 +281,10 @@ class NotificationChannelInfo {
   String get storageKey => '$packageName|$channelId';
 }
 
-/// An ongoing notification the user asked Android to snooze. Android has no
-/// way to bring a snoozed notification back early, so the app remembers it to
-/// keep showing it until [until].
+/// An ongoing notification Android has snoozed. Android has no way to bring a
+/// snoozed notification back early, so the app remembers when it returns
+/// ([until]). [until] is null for one the app did not snooze itself: Android
+/// reports that it is snoozed but not for how long.
 class SnoozedNotification {
   const SnoozedNotification({
     required this.key,
@@ -276,11 +302,11 @@ class SnoozedNotification {
   final String appName;
   final String title;
   final String body;
-  final DateTime until;
+  final DateTime? until;
   final String? channelId;
   final String? channelName;
 
-  factory SnoozedNotification.from(TrayNotification n, DateTime until) =>
+  factory SnoozedNotification.from(TrayNotification n, DateTime? until) =>
       SnoozedNotification(
         key: n.key,
         packageName: n.packageName,
@@ -292,13 +318,25 @@ class SnoozedNotification {
         channelName: n.channelName,
       );
 
+  /// The same notification with no known return time.
+  SnoozedNotification withoutUntil() => SnoozedNotification(
+    key: key,
+    packageName: packageName,
+    appName: appName,
+    title: title,
+    body: body,
+    until: null,
+    channelId: channelId,
+    channelName: channelName,
+  );
+
   Map<String, Object?> toJson() => {
     'key': key,
     'packageName': packageName,
     'appName': appName,
     'title': title,
     'body': body,
-    'until': until.millisecondsSinceEpoch,
+    'until': until?.millisecondsSinceEpoch,
     'channelId': channelId,
     'channelName': channelName,
   };

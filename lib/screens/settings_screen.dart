@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Consumer, Provider;
 import 'package:notification_listener_service/notification_listener_service.dart'
     show NotificationListenerService;
-import 'package:installed_apps/installed_apps.dart' show InstalledApps;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/notification_provider.dart' show NotificationProvider;
@@ -14,9 +13,7 @@ import '../services/backup_service.dart'
 import '../services/export_service.dart' show ExportFormat, ExportService;
 import '../services/notification_service.dart' show NotificationService;
 import '../providers/theme_provider.dart';
-import '../models/notification_model.dart' show NotificationChannelInfo;
 import '../services/app_version_service.dart';
-import '../utils/excluded_apps.dart' show pruneUninstalledApps;
 import '../theme/app_theme.dart';
 import '../widgets/quiet_hours_settings_section.dart'
     show QuietHoursSettingsSection;
@@ -41,17 +38,12 @@ class SettingsScreenState extends State<SettingsScreen>
   // Cached so a provider rebuild does not restart the reads; refreshed
   // explicitly after the user changes the underlying data.
   int _historyDays = 7;
-  // Null until the first read completes.
-  Set<String>? _excludedApps;
-  Set<String> _excludedChannels = {};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _refreshHistoryDays();
-    _refreshExcludedApps();
-    _refreshExcludedChannels();
     _refreshAccess();
     _loadSetting();
     _showLockTipIfFirstLaunch();
@@ -111,55 +103,6 @@ class SettingsScreenState extends State<SettingsScreen>
   Future<void> _refreshHistoryDays() async {
     final days = await _loadHistoryDays();
     if (mounted) setState(() => _historyDays = days);
-  }
-
-  /// Reads the excluded apps and removes the ones no longer installed.
-  Future<void> _refreshExcludedApps() async {
-    final provider = _provider;
-    final excluded = await provider.getExcludedApps();
-    Set<String> apps;
-    try {
-      apps = await pruneUninstalledApps(
-        excluded,
-        InstalledApps.isAppInstalled,
-        provider.includeApp,
-      );
-    } catch (_) {
-      // A failed install check must not hide the list.
-      apps = excluded;
-    }
-    if (mounted) setState(() => _excludedApps = apps);
-  }
-
-  Future<void> _refreshExcludedChannels() async {
-    final keys = await _provider.getExcludedChannelKeys();
-    if (mounted) setState(() => _excludedChannels = keys);
-  }
-
-  /// Updates the switch at once and puts it back if saving fails.
-  Future<void> _setChannelEnabled(
-    NotificationChannelInfo channel,
-    bool enabled,
-  ) async {
-    final key = channel.storageKey;
-    final provider = _provider;
-    setState(() {
-      _excludedChannels = {..._excludedChannels};
-      enabled ? _excludedChannels.remove(key) : _excludedChannels.add(key);
-    });
-    try {
-      await provider.setChannelEnabled(
-        packageName: channel.packageName,
-        channelId: channel.channelId,
-        enabled: enabled,
-      );
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _excludedChannels = {..._excludedChannels};
-        enabled ? _excludedChannels.add(key) : _excludedChannels.remove(key);
-      });
-    }
   }
 
   Future<void> _changeHistoryDays(int days) async {
@@ -400,7 +343,7 @@ class SettingsScreenState extends State<SettingsScreen>
               SwitchListTile(
                 title: const Text('Remove Notifications from Shade'),
                 subtitle: const Text(
-                  'Saved notifications leave the shade once the app has stored them (after it starts, if it was closed). Ones a rule hides, ones from excluded apps, and ongoing ones stay. Turn off to keep every notification in the shade.',
+                  'Saved notifications leave the shade once they are stored, also when the app is closed (open the app once after an update or a rule change so it can tell what to keep). A hide rule with a word in a script the app cannot compare safely (for example Armenian or Cherokee) turns this off while the app is closed. Ones a rule hides, ones from excluded apps, and ongoing ones stay. Turn off to keep every notification in the shade.',
                 ),
                 value: _removeSystemTrayNotification,
                 onChanged: (value) async {
@@ -560,13 +503,9 @@ class SettingsScreenState extends State<SettingsScreen>
               _sectionHeading(context, 'Apps and channels'),
               ListTile(
                 title: const Text('Manage Apps'),
-                subtitle: const Text('Select which apps to track'),
+                subtitle: const Text('Choose which apps and channels to save'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap:
-                    () => Navigator.pushNamed(
-                      context,
-                      '/apps',
-                    ).then((_) => _refreshExcludedApps()),
+                onTap: () => Navigator.pushNamed(context, '/apps'),
               ),
               ListTile(
                 title: const Text('Rules'),
@@ -589,272 +528,6 @@ class SettingsScreenState extends State<SettingsScreen>
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.pushNamed(context, '/subscription'),
                 ),
-              Builder(
-                builder: (context) {
-                  final excludedApps = _excludedApps;
-                  if (excludedApps == null) return const SizedBox.shrink();
-
-                  if (excludedApps.isEmpty) {
-                    return ListTile(
-                      title: const Text('Excluded Apps'),
-                      subtitle: const Text('No apps are currently excluded'),
-                    );
-                  }
-
-                  return ExpansionTile(
-                    title: const Text('Excluded Apps'),
-                    subtitle: Text('${excludedApps.length} excluded apps'),
-                    children:
-                        excludedApps.map((packageName) {
-                          final appName = _getAppNameFromPackage(packageName);
-
-                          return Dismissible(
-                            key: ValueKey(packageName),
-                            direction: DismissDirection.endToStart,
-                            background: Container(
-                              color:
-                                  Theme.of(context).colorScheme.errorContainer,
-                              alignment: Alignment.centerRight,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpace.l,
-                              ),
-                              child: Icon(
-                                Icons.delete_outline,
-                                color:
-                                    Theme.of(
-                                      context,
-                                    ).colorScheme.onErrorContainer,
-                              ),
-                            ),
-                            onDismissed: (direction) async {
-                              // Remove synchronously: a dismissed row must
-                              // leave the tree in the same frame.
-                              setState(() {
-                                _excludedApps = {...?_excludedApps}
-                                  ..remove(packageName);
-                              });
-                              try {
-                                await provider.includeApp(packageName);
-                              } catch (_) {
-                                if (mounted) {
-                                  setState(() {
-                                    _excludedApps = {
-                                      ...?_excludedApps,
-                                      packageName,
-                                    };
-                                  });
-                                }
-                                return;
-                              }
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    '$appName will be tracked again',
-                                  ),
-                                ),
-                              );
-                            },
-                            child: ListTile(
-                              title: Text(appName),
-                              subtitle: Text(packageName),
-                              trailing: TextButton(
-                                onPressed: () async {
-                                  await provider.includeApp(packageName);
-                                  _refreshExcludedApps();
-                                  if (!context.mounted) return;
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        '$appName will be tracked again',
-                                      ),
-                                    ),
-                                  );
-                                },
-                                child: const Text('Remove'),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                  );
-                },
-              ),
-
-              Builder(
-                builder: (context) {
-                  final excludedChannels = _excludedChannels;
-                  final channels = provider.getKnownNotificationChannels();
-
-                  if (channels.isEmpty) {
-                    return const ListTile(
-                      title: Text('Notification Channels'),
-                      subtitle: Text(
-                        'Channels will appear here after notifications are captured.',
-                      ),
-                    );
-                  }
-
-                  final groupedChannels =
-                      <String, List<NotificationChannelInfo>>{};
-                  for (final channel in channels) {
-                    groupedChannels
-                        .putIfAbsent(channel.packageName, () => [])
-                        .add(channel);
-                  }
-
-                  final appEntries =
-                      groupedChannels.entries.toList()..sort(
-                        (a, b) => a.value.first.appName.toLowerCase().compareTo(
-                          b.value.first.appName.toLowerCase(),
-                        ),
-                      );
-
-                  return ExpansionTile(
-                    title: const Text('Notification Channels'),
-                    subtitle: Text(
-                      '${channels.length} tracked channel${channels.length == 1 ? '' : 's'}',
-                    ),
-                    children:
-                        appEntries.map((entry) {
-                          final appChannels =
-                              entry.value..sort(
-                                (a, b) => a.channelName.toLowerCase().compareTo(
-                                  b.channelName.toLowerCase(),
-                                ),
-                              );
-
-                          return ExpansionTile(
-                            title: Text(appChannels.first.appName),
-                            subtitle: Text(
-                              '${appChannels.length} channel${appChannels.length == 1 ? '' : 's'}',
-                            ),
-                            children:
-                                appChannels.map((channel) {
-                                  final isEnabled =
-                                      !excludedChannels.contains(
-                                        channel.storageKey,
-                                      );
-
-                                  return ListTile(
-                                    title: Text(channel.channelName),
-                                    subtitle: Text(
-                                      '${channel.notificationCount} notification${channel.notificationCount == 1 ? '' : 's'}',
-                                    ),
-                                    onTap: () async {
-                                      final messenger = ScaffoldMessenger.of(
-                                        context,
-                                      );
-                                      final success = await provider
-                                          .openChannelNotificationSettings(
-                                            packageName: channel.packageName,
-                                            channelId: channel.channelId,
-                                          );
-                                      if (!mounted || success) return;
-                                      messenger.showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            'Could not open settings for ${channel.channelName}',
-                                          ),
-                                          duration: const Duration(seconds: 2),
-                                        ),
-                                      );
-                                    },
-                                    onLongPress: () async {
-                                      final messenger = ScaffoldMessenger.of(
-                                        context,
-                                      );
-                                      await showModalBottomSheet<void>(
-                                        context: context,
-                                        builder: (sheetContext) {
-                                          return SafeArea(
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                ListTile(
-                                                  leading: const Icon(
-                                                    Icons.block_outlined,
-                                                  ),
-                                                  title: const Text(
-                                                    'Exclude channel',
-                                                  ),
-                                                  subtitle: Text(
-                                                    channel.channelName,
-                                                  ),
-                                                  onTap: () async {
-                                                    Navigator.pop(sheetContext);
-                                                    await _setChannelEnabled(
-                                                      channel,
-                                                      false,
-                                                    );
-                                                    if (!mounted) return;
-                                                    messenger.showSnackBar(
-                                                      SnackBar(
-                                                        content: Text(
-                                                          '${channel.channelName} will be ignored',
-                                                        ),
-                                                      ),
-                                                    );
-                                                  },
-                                                ),
-                                                ListTile(
-                                                  leading: const Icon(
-                                                    Icons
-                                                        .notifications_outlined,
-                                                  ),
-                                                  title: const Text(
-                                                    'Notification settings',
-                                                  ),
-                                                  subtitle: Text(
-                                                    channel.channelName,
-                                                  ),
-                                                  onTap: () async {
-                                                    Navigator.pop(sheetContext);
-                                                    final success = await provider
-                                                        .openChannelNotificationSettings(
-                                                          packageName:
-                                                              channel
-                                                                  .packageName,
-                                                          channelId:
-                                                              channel.channelId,
-                                                        );
-                                                    if (!mounted || success) {
-                                                      return;
-                                                    }
-                                                    messenger.showSnackBar(
-                                                      SnackBar(
-                                                        content: Text(
-                                                          'Could not open settings for ${channel.channelName}',
-                                                        ),
-                                                        duration:
-                                                            const Duration(
-                                                              seconds: 2,
-                                                            ),
-                                                      ),
-                                                    );
-                                                  },
-                                                ),
-                                              ],
-                                            ),
-                                          );
-                                        },
-                                      );
-                                    },
-                                    trailing: Switch(
-                                      value: isEnabled,
-                                      onChanged:
-                                          (value) => _setChannelEnabled(
-                                            channel,
-                                            value,
-                                          ),
-                                    ),
-                                  );
-                                }).toList(),
-                          );
-                        }).toList(),
-                  );
-                },
-              ),
-
               ListTile(
                 title: const Text('About'),
                 subtitle: const Text(
@@ -1131,14 +804,6 @@ class SettingsScreenState extends State<SettingsScreen>
     ),
     child: Text(title, style: Theme.of(context).textTheme.titleLarge),
   );
-
-  // Helper method to get readable app name from package name
-  String _getAppNameFromPackage(String packageName) {
-    // Simple implementation similar to the one in NotificationService
-    final parts = packageName.split('.');
-    if (parts.isEmpty) return 'Unknown';
-    return parts.last[0].toUpperCase() + parts.last.substring(1);
-  }
 
   String _themeModeLabel(ThemeMode mode) {
     switch (mode) {
