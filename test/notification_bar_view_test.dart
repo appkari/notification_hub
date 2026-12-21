@@ -31,21 +31,36 @@ void main() {
         'appName': 'A',
         'title': 't',
         'body': 'b',
-        'isSilent': true,
         'canRemove': false,
         'importance': 2,
         'channelId': 'c',
         'channelName': 'Chan',
       });
-      expect(n.isSilent, true);
       expect(n.canRemove, false);
       expect(n.importanceLabel, 'Low');
       expect(n.channelName, 'Chan');
     });
 
-    test('defaults: not silent, removable, unknown importance', () {
+    test('isOngoing is read from the native map, not taken from canRemove', () {
+      final n = TrayNotification.fromMap({
+        'key': 'k',
+        'canRemove': false,
+        'isOngoing': false,
+      });
+      expect(n.canRemove, false);
+      expect(n.isOngoing, false);
+    });
+
+    test('isOngoing follows canRemove when the native side omits it', () {
+      expect(
+        TrayNotification.fromMap({'key': 'k', 'canRemove': false}).isOngoing,
+        true,
+      );
+      expect(TrayNotification.fromMap({'key': 'k'}).isOngoing, false);
+    });
+
+    test('defaults: removable, unknown importance', () {
       final n = TrayNotification.fromMap({'key': 'k'});
-      expect(n.isSilent, false);
       expect(n.canRemove, true);
       expect(n.importanceLabel, 'Unknown');
     });
@@ -57,11 +72,10 @@ void main() {
           'android/app/src/main/kotlin/in/appkari/notihub/MainActivity.kt',
         ).readAsStringSync();
     expect(kotlin, contains('"${NotificationService.getActiveMethod}" ->'));
-    expect(kotlin, contains('"${NotificationService.moveActiveMethod}" ->'));
     expect(kotlin, contains('"${NotificationService.snoozeActiveMethod}" ->'));
   });
 
-  group('silent notifications screen', () {
+  group('notification bar screen', () {
     const channel = MethodChannel('notification_capture');
     final calls = <MethodCall>[];
     var nativeState = 'ok';
@@ -98,7 +112,6 @@ void main() {
                           'com.quiet',
                           'Quiet title',
                           silent: true,
-                          body: 'Secret code 4242',
                         ),
                         _tray(
                           'loud-key',
@@ -112,6 +125,15 @@ void main() {
                           'Ongoing title',
                           silent: true,
                           canRemove: false,
+                          body: 'Secret code 4242',
+                        ),
+                        _tray(
+                          'fgs-key',
+                          'org.mozilla.firefox',
+                          'Download complete',
+                          silent: true,
+                          canRemove: false,
+                          isOngoing: false,
                         ),
                         _tray(
                           'excluded-key',
@@ -129,8 +151,6 @@ void main() {
             );
             snoozedKeys.addAll(keys);
             return keys;
-          case NotificationService.moveActiveMethod:
-            return List<String>.from((call.arguments as Map)['keys'] as List);
         }
         return null;
       });
@@ -163,20 +183,26 @@ void main() {
             .where((c) => c.method == NotificationService.snoozeActiveMethod)
             .toList();
 
-    List<MethodCall> moves() =>
-        calls
-            .where((c) => c.method == NotificationService.moveActiveMethod)
-            .toList();
+    testWidgets(
+      'a dismissable foreground-service notification is not Ongoing',
+      (tester) async {
+        await pumpScreen(tester);
 
-    testWidgets('lists silent, then ongoing, with importance', (tester) async {
+        expect(find.text('Ongoing title'), findsOneWidget);
+        expect(find.text('Download complete'), findsNothing);
+      },
+    );
+
+    testWidgets('lists only ongoing ones, with importance', (tester) async {
       await pumpScreen(tester);
 
-      expect(find.text('Silent'), findsOneWidget);
-      expect(find.text('Alerting (1)'), findsNothing);
+      // A dismissable notification is not listed here, silent or not.
+      expect(find.text('Silent'), findsNothing);
+      expect(find.text('Quiet title'), findsNothing);
+      expect(find.text('Loud title'), findsNothing);
+      expect(find.text('Excluded title'), findsNothing);
       expect(find.text('Ongoing'), findsOneWidget);
-      double top(String text) => tester.getTopLeft(find.text(text)).dy;
-      expect(top('Ongoing title'), greaterThan(top('Quiet title')));
-      expect(find.text('Quiet title'), findsOneWidget);
+      expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Importance: Low'), findsWidgets);
     });
 
@@ -256,23 +282,7 @@ void main() {
       expect(find.textContaining('boom'), findsOneWidget);
     });
 
-    testWidgets('tapping a notification moves it out of the bar', (
-      tester,
-    ) async {
-      await pumpScreen(tester);
-
-      await tester.tap(find.text('Quiet title'));
-      await tester.pumpAndSettle();
-
-      expect(moves(), hasLength(1));
-      expect((moves().single.arguments as Map)['keys'], ['quiet-key']);
-      expect(find.text('Quiet title'), findsNothing);
-      expect(find.text('Silent'), findsOneWidget);
-    });
-
-    testWidgets('ongoing is snoozed and stays listed, excluded is not moved', (
-      tester,
-    ) async {
+    testWidgets('ongoing is snoozed and stays listed', (tester) async {
       await pumpScreen(tester);
 
       await tester.tap(find.text('Ongoing title'));
@@ -280,32 +290,14 @@ void main() {
       await tester.tap(find.text('1 hour'));
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Excluded title'));
-      await tester.pumpAndSettle();
 
       expect(snoozes(), hasLength(1));
       expect((snoozes().single.arguments as Map)['keys'], ['ongoing-key']);
       expect((snoozes().single.arguments as Map)['durationMs'], 3600000);
-      expect(moves(), isEmpty);
       // The snoozed notification stays listed with its return time.
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Snoozed till'), findsOneWidget);
       expect(find.text('Ongoing'), findsOneWidget);
-      expect(find.text('Excluded title'), findsOneWidget);
-    });
-
-    testWidgets('remove-all moves only the movable silent ones', (
-      tester,
-    ) async {
-      await pumpScreen(tester);
-
-      await tester.tap(
-        find.byTooltip('Remove all silent from the notification bar'),
-      );
-      await tester.pumpAndSettle();
-
-      expect(moves(), hasLength(1));
-      expect((moves().single.arguments as Map)['keys'], ['quiet-key']);
     });
   });
 }
@@ -316,6 +308,7 @@ Map<String, Object?> _tray(
   String title, {
   required bool silent,
   bool canRemove = true,
+  bool? isOngoing,
   String body = '',
 }) => {
   'key': key,
@@ -323,8 +316,8 @@ Map<String, Object?> _tray(
   'appName': package,
   'title': title,
   'body': body,
-  'isSilent': silent,
   'canRemove': canRemove,
+  if (isOngoing != null) 'isOngoing': isOngoing,
   'importance': silent ? 2 : 3,
 };
 

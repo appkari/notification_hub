@@ -178,7 +178,7 @@ void main() {
       expect(text, isNot(contains('SECRETICON')));
       final m = jsonDecode(text) as Map<String, dynamic>;
       expect(m['app'], 'notification_hub');
-      expect(m['format'], 1);
+      expect(m['format'], 2);
       final c = BackupService.parse(Uint8List.fromList(utf8.encode(text)));
       expect(c.notifications, hasLength(2));
       expect(c.notifications.first.title, 'Héllo 日本');
@@ -205,7 +205,7 @@ void main() {
           retention: {'com.bank': 0, 'com.promo': 1},
         );
         final m = jsonDecode(text) as Map<String, dynamic>;
-        expect(m['format'], 1);
+        expect(m['format'], 2);
         expect(m['retention'], {'com.bank': 0, 'com.promo': 1});
         final c = BackupService.parse(Uint8List.fromList(utf8.encode(text)));
         expect(c.retention, {'com.bank': 0, 'com.promo': 1});
@@ -336,7 +336,7 @@ void main() {
 
     test('a newer format is refused with an update message', () {
       expect(
-        () => BackupService.parse(_bytes({..._file([]), 'format': 2})),
+        () => BackupService.parse(_bytes({..._file([]), 'format': 3})),
         throwsA(
           isA<BackupFormatException>().having(
             (e) => e.message,
@@ -1350,7 +1350,7 @@ void main() {
       expect(f.$1, startsWith('notification_hub_backup_'));
       expect(f.$2, 'application/json');
       final m = jsonDecode(f.$3) as Map<String, dynamic>;
-      expect(m['format'], 1);
+      expect(m['format'], 2);
       expect((m['notifications'] as List).single['title'], 'otp');
       expect(m['rules'], hasLength(1));
       expect(m, isNot(contains('retention')));

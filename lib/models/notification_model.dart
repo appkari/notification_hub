@@ -139,12 +139,12 @@ class TrayNotification {
     required this.appName,
     required this.title,
     required this.body,
-    required this.isSilent,
     required this.canRemove,
+    bool? isOngoing,
     this.importance,
     this.channelId,
     this.channelName,
-  });
+  }) : isOngoing = isOngoing ?? !canRemove;
 
   final String key;
   final String packageName;
@@ -152,12 +152,16 @@ class TrayNotification {
   final String title;
   final String body;
 
-  /// No sound and no pop-up (importance LOW or below).
-  final bool isSilent;
-
   /// False for ongoing and foreground-service notifications, which Android
   /// does not let other apps remove.
   final bool canRemove;
+
+  /// True when the user cannot swipe the notification away. Not the same as
+  /// [canRemove]: from Android 14 a foreground-service notification (a download
+  /// in Firefox, say) can be swiped away although other apps still cannot cancel
+  /// it. Only these are listed as Ongoing. Older native builds do not send it,
+  /// so it then follows [canRemove].
+  final bool isOngoing;
 
   /// Android importance level, if known (1 = min, 2 = low, 3 = default ...).
   final int? importance;
@@ -190,8 +194,8 @@ class TrayNotification {
       appName: map['appName']?.toString() ?? 'Unknown App',
       title: map['title']?.toString() ?? '',
       body: map['body']?.toString() ?? '',
-      isSilent: map['isSilent'] == true,
       canRemove: map['canRemove'] != false,
+      isOngoing: map['isOngoing'] is bool ? map['isOngoing'] as bool : null,
       importance: map['importance'] is int ? map['importance'] as int : null,
       channelId: map['channelId']?.toString(),
       channelName: map['channelName']?.toString(),

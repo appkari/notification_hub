@@ -53,13 +53,19 @@ test("isActive needs an active state and the right product", () => {
   assert.equal(isActive({ ...sub, subscriptionState: "SUBSCRIPTION_STATE_EXPIRED" }, "p"), false);
 });
 
-test("model list is only available in test mode", async () => {
-  const get = () => new Request("https://x.test/v1/models");
+test("model list needs test mode and the debug token", async () => {
+  const get = (token) =>
+    new Request("https://x.test/v1/models", { headers: token ? { "x-debug-token": token } : {} });
   const list = async () => new Response(JSON.stringify({ data: [{ id: "b" }, { id: "a-luna" }] }));
-  const on = await handle(get(), env, list);
+  const e = { ...env, DEBUG_TOKEN: "s3cret" };
+  const on = await handle(get("s3cret"), e, list);
   assert.deepEqual((await on.json()).models, ["a-luna", "b"]);
-  const off = await handle(get(), { ...env, REQUIRE_SUBSCRIPTION: "true" }, list);
-  assert.equal(off.status, 404);
+  // No header, a wrong header, or no secret configured: not found.
+  assert.equal((await handle(get(), e, list)).status, 404);
+  assert.equal((await handle(get("nope"), e, list)).status, 404);
+  assert.equal((await handle(get("s3cret"), env, list)).status, 404);
+  // The switch on: not found even with the token.
+  assert.equal((await handle(get("s3cret"), { ...e, REQUIRE_SUBSCRIPTION: "true" }, list)).status, 404);
 });
 
 test("isActive keeps a cancelled subscription until its expiry time", () => {

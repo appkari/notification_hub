@@ -1,5 +1,8 @@
 // Turns a sentence into the JSON the app understands (see lib/models/rule_model.dart).
 export const MAX_TEXT = 300;
+// One rule is well under 400 tokens. The cap leaves room for a model that
+// spends tokens thinking, and keeps one request from costing more than this.
+export const MAX_OUTPUT_TOKENS = 1500;
 
 export const RULE_SCHEMA = {
   type: "object",
@@ -62,6 +65,7 @@ export async function askOpenAI(env, text, apps, fetchFn = fetch) {
     headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
     body: JSON.stringify({
       model: env.OPENAI_MODEL,
+      max_completion_tokens: MAX_OUTPUT_TOKENS,
       messages: [
         { role: "system", content: SYSTEM_PROMPT + (apps.length ? `\nApps the user has: ${apps.join(", ")}` : "") },
         { role: "user", content: text },
@@ -70,8 +74,18 @@ export async function askOpenAI(env, text, apps, fetchFn = fetch) {
     }),
   });
   if (!res.ok) throw new Error(`openai_${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const data = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string") throw new Error("openai_empty");
-  return toAppRule(JSON.parse(content));
+  // From here OpenAI has answered and billed the tokens, so a failure is marked
+  // `billed` and the caller keeps the use counted.
+  try {
+    const data = await res.json();
+    // Cut off by the token cap: the JSON is incomplete, so it is not a rule.
+    if (data?.choices?.[0]?.finish_reason === "length") throw new Error("openai_truncated");
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== "string") throw new Error("openai_empty");
+    return toAppRule(JSON.parse(content));
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    err.billed = true;
+    throw err;
+  }
 }

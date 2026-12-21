@@ -179,6 +179,18 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                       : const Text('Subscribe Now'),
             ),
           ),
+          const SizedBox(height: AppSpace.s),
+          SizedBox(
+            width: double.infinity,
+            child: TextButton(
+              onPressed:
+                  subscriptionProvider.isLoading ||
+                          subscriptionProvider.purchasePending
+                      ? null
+                      : subscriptionProvider.refreshSubscriptionStatus,
+              child: const Text('Restore purchases'),
+            ),
+          ),
           if (subscriptionProvider.error != null) ...[
             const SizedBox(height: AppSpace.m),
             Container(

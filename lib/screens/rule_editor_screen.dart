@@ -236,6 +236,14 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
                   ),
               ],
             ),
+            if (_draft.action == RuleAction.ignore) ...[
+              const SizedBox(height: AppSpace.s),
+              Text(
+                'Hidden notifications are not saved here. They stay in the '
+                'notification shade and are listed in the blocked log for 7 days.',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
             if (_draft.action == RuleAction.snooze) ...[
               const SizedBox(height: AppSpace.s),
               TextField(

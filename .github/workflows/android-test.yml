@@ -51,3 +51,43 @@ jobs:
 
       - name: Run worker tests
         run: npm test
+
+  kotlin-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      # Same Flutter pin as the test job and .fvmrc. The Gradle build needs the
+      # Flutter SDK (settings.gradle.kts reads flutter.sdk from
+      # android/local.properties, which flutter pub get writes).
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.3'
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      # android/gradlew and the wrapper jar are not tracked (android/.gitignore;
+      # Flutter injects them during flutter build), so use the Gradle that
+      # setup-gradle installs. The version must match
+      # android/gradle/wrapper/gradle-wrapper.properties (checked below).
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Check Gradle version matches the wrapper
+        run: grep -Eq 'gradle-9\.5\.0-(bin|all)\.zip$' android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Run Kotlin unit tests
+        working-directory: android
+        run: gradle testDevelopmentDebugUnitTest
