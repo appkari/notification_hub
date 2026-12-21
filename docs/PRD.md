@@ -201,7 +201,7 @@ Status: shipped in 1.4.0 (PR #32). The "Silent" section that shipped with it was
 Status: shipped as two mechanisms. There is no per-item "snooze" button for ordinary notifications.
 
 - Rule snooze (6.5): a matching notification is saved but hidden for N minutes (1 to 1440), then returns. Deadlines persist in the `snoozed_until` column of the row (schema 10; before that in `rule_snoozed_until_v1`). A running snooze is not extended by later updates of the same row. Folding a repeat keeps the original deadline.
-- Ongoing snooze (6.3): Android-level snooze of ongoing notifications, tracked in `snoozedOngoing`.
+- Ongoing snooze (6.3): Android-level snooze of ongoing notifications, tracked in `snoozedOngoing`. The Snoozed list in the notification bar view follows what Android reports as snoozed (`getSnoozedNotifications`, Android 8 and later): an entry Android no longer holds is dropped from the list and from `snoozedOngoing`; one Android holds that the app did not snooze is shown as "Snoozed" without a return time (Android does not report one) and is not saved; a key snoozed in the last 30 seconds is kept until Android lists it. When Android's list cannot be read, the app's own record is used until each time passes.
 - Rule-snoozed items are left out of the visible list, the widget count and the status notification count, and Clear All does not clear them (stated in its confirmation dialog).
 
 Acceptance
