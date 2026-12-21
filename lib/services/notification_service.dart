@@ -602,17 +602,34 @@ class NotificationService {
     }
   }
 
+  /// Saves the excluded channels. Throws when they cannot be saved, so the
+  /// caller can tell the user and undo the change.
   Future<void> _saveExcludedChannels() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _excludedChannelsKey,
+      _excludedChannels.toList()..sort(),
+    );
+    await _syncExclusionsToNative();
+  }
+
+  /// Changes the excluded channels and saves them; puts the change back and
+  /// rethrows when saving fails.
+  Future<bool> _changeExcludedChannel(
+    String key, {
+    required bool exclude,
+  }) async {
+    final changed =
+        exclude ? _excludedChannels.add(key) : _excludedChannels.remove(key);
+    if (!changed) return false;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(
-        _excludedChannelsKey,
-        _excludedChannels.toList()..sort(),
-      );
-      await _syncExclusionsToNative();
+      await _saveExcludedChannels();
     } catch (e) {
+      exclude ? _excludedChannels.remove(key) : _excludedChannels.add(key);
       debugPrint('NotificationService: Error saving excluded channels: $e');
+      rethrow;
     }
+    return true;
   }
 
   Future<Set<String>> getExcludedApps() async {
@@ -671,8 +688,10 @@ class NotificationService {
   }
 
   Future<void> excludeChannel(String packageName, String channelId) async {
-    if (_excludedChannels.add(_channelPreferenceKey(packageName, channelId))) {
-      await _saveExcludedChannels();
+    if (await _changeExcludedChannel(
+      _channelPreferenceKey(packageName, channelId),
+      exclude: true,
+    )) {
       debugPrint(
         'NotificationService: Excluded channel: $packageName / $channelId',
       );
@@ -680,10 +699,10 @@ class NotificationService {
   }
 
   Future<void> includeChannel(String packageName, String channelId) async {
-    if (_excludedChannels.remove(
+    if (await _changeExcludedChannel(
       _channelPreferenceKey(packageName, channelId),
+      exclude: false,
     )) {
-      await _saveExcludedChannels();
       debugPrint(
         'NotificationService: Included channel: $packageName / $channelId',
       );
