@@ -1,3 +1,5 @@
+import 'dart:async' show Timer;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Consumer, Provider;
 
@@ -6,7 +8,9 @@ import '../../models/notification_model.dart'
 import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../theme/app_theme.dart' show AppSpace;
 import '../../utils/message_masking.dart' show maskMessageBody;
-import '../../utils/snoozed_reconcile.dart' show reconcileSnoozed;
+import '../../utils/async_lock.dart' show AsyncLock;
+import '../../utils/snoozed_reconcile.dart'
+    show reconcileSnoozed, sameSnoozedEntries, snoozeListingGrace;
 import '../privacy/privacy_reveal.dart' show PrivacyReveal;
 import '../motion.dart' show FadeSlideIn;
 import '../app_icon.dart' show AppIcon;
@@ -16,7 +20,10 @@ import '../section_header.dart' show SectionHeader;
 /// notifications. Android does not let apps remove them, so they can be
 /// snoozed here.
 class NotificationBarView extends StatefulWidget {
-  const NotificationBarView({super.key});
+  const NotificationBarView({super.key, this.clock});
+
+  /// The current time; replaceable so tests can move it.
+  final DateTime Function()? clock;
 
   @override
   State<NotificationBarView> createState() => NotificationBarViewState();
@@ -27,8 +34,10 @@ class NotificationBarViewState extends State<NotificationBarView> {
   TraySnapshot? _snapshot;
   List<SnoozedNotification> _snoozed = [];
   int _lastSavedCount = -1;
-  // Keys snoozed a moment ago: Android may not list them as snoozed yet.
-  final Map<String, DateTime> _recentlySnoozed = {};
+  // Reading and writing the snoozed record is one step at a time, so a load
+  // cannot overwrite what a snooze just saved.
+  final AsyncLock _recordLock = AsyncLock();
+  final List<Timer> _reloads = [];
 
   static bool _isOwn(TrayNotification n) =>
       n.packageName.startsWith('in.appkari.notihub');
@@ -39,11 +48,27 @@ class NotificationBarViewState extends State<NotificationBarView> {
     _load();
   }
 
+  DateTime _now() => (widget.clock ?? DateTime.now)();
+
+  @override
+  void dispose() {
+    for (final t in _reloads) {
+      t.cancel();
+    }
+    super.dispose();
+  }
+
   Future<void> _load() async {
-    final provider = Provider.of<NotificationProvider>(context, listen: false);
-    final snapshot = await provider.notificationService.getTraySnapshot();
-    final snoozed = await _currentSnoozed(provider, snapshot);
     if (!mounted) return;
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    // The tray is read inside the lock, so it is never older than the record.
+    final loaded = await _recordLock.run(() async {
+      final snapshot = await provider.notificationService.getTraySnapshot();
+      if (!mounted) return null;
+      return (snapshot, await _currentSnoozed(provider, snapshot));
+    });
+    if (loaded == null || !mounted) return;
+    final (snapshot, snoozed) = loaded;
     setState(() {
       _snoozed = snoozed;
       _snapshot = snapshot;
@@ -51,9 +76,19 @@ class NotificationBarViewState extends State<NotificationBarView> {
     });
   }
 
+  /// Reloads once after [delay]; used to pick up what Android lists late.
+  void _reloadLater(Duration delay) {
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _reloads.remove(timer);
+      if (mounted) _load();
+    });
+    _reloads.add(timer);
+  }
+
   /// Snoozed notifications to show, judged against what Android really has
-  /// snoozed. One Android no longer holds is dropped from the list and from the
-  /// app's record too. See [reconcileSnoozed].
+  /// snoozed. One Android does not list is hidden but stays in the app's
+  /// record until its time passes. See [reconcileSnoozed].
   Future<List<SnoozedNotification>> _currentSnoozed(
     NotificationProvider provider,
     TraySnapshot snapshot,
@@ -61,21 +96,15 @@ class NotificationBarViewState extends State<NotificationBarView> {
     final service = provider.notificationService;
     final stored = await service.loadSnoozed();
     if (!snapshot.connected) return stored;
-    final now = DateTime.now();
-    _recentlySnoozed.removeWhere(
-      (_, at) => now.difference(at) > const Duration(seconds: 30),
-    );
     final result = reconcileSnoozed(
       stored: stored,
       snapshot: snapshot,
-      now: now,
-      justSnoozed: _recentlySnoozed.keys.toSet(),
+      now: _now(),
       ignorePackage: (p) => p.startsWith('in.appkari.notihub'),
     );
-    final changed =
-        result.persist.length != stored.length ||
-        !result.persist.every((p) => stored.any((s) => s.key == p.key));
-    if (changed) await service.saveSnoozed(result.persist);
+    if (!sameSnoozedEntries(result.persist, stored)) {
+      await service.saveSnoozed(result.persist);
+    }
     return result.shown;
   }
 
@@ -121,21 +150,32 @@ class NotificationBarViewState extends State<NotificationBarView> {
     final keys = items.map((n) => n.key).toList();
     await provider.notificationService.snoozeActive(keys, duration: duration);
     await Future<void>.delayed(const Duration(milliseconds: 800));
-    final snapshot = await provider.notificationService.getTraySnapshot();
-    final activeKeys = snapshot.items.map((n) => n.key).toSet();
-    final gone = items.where((n) => !activeKeys.contains(n.key)).toList();
-    if (gone.isNotEmpty) {
-      final until = DateTime.now().add(duration);
-      final stored = await provider.notificationService.loadSnoozed();
-      final goneKeys = gone.map((n) => n.key).toSet();
-      final stamp = DateTime.now();
-      for (final k in goneKeys) {
-        _recentlySnoozed[k] = stamp;
+    final goneCount = await _recordLock.run(() async {
+      final snapshot = await provider.notificationService.getTraySnapshot();
+      final activeKeys = snapshot.items.map((n) => n.key).toSet();
+      final gone = items.where((n) => !activeKeys.contains(n.key)).toList();
+      if (gone.isNotEmpty) {
+        final stamp = _now();
+        final stored = await provider.notificationService.loadSnoozed();
+        final goneKeys = gone.map((n) => n.key).toSet();
+        await provider.notificationService.saveSnoozed([
+          ...stored.where((s) => !goneKeys.contains(s.key)),
+          ...gone.map(
+            (n) => SnoozedNotification.from(
+              n,
+              stamp.add(duration),
+              snoozedAt: stamp,
+            ),
+          ),
+        ]);
       }
-      await provider.notificationService.saveSnoozed([
-        ...stored.where((s) => !goneKeys.contains(s.key)),
-        ...gone.map((n) => SnoozedNotification.from(n, until)),
-      ]);
+      return gone.length;
+    });
+    // Android may list the snooze late: look again, and once more when the
+    // grace period for an unlisted entry ends.
+    if (goneCount > 0 && mounted) {
+      _reloadLater(const Duration(seconds: 5));
+      _reloadLater(snoozeListingGrace + const Duration(seconds: 1));
     }
     await _load();
     if (!mounted) return;
@@ -144,10 +184,10 @@ class NotificationBarViewState extends State<NotificationBarView> {
       ..showSnackBar(
         SnackBar(
           content: Text(
-            gone.isEmpty
+            goneCount == 0
                 ? 'Android did not remove it. Use the settings button to turn it off there.'
-                : '${gone.length} snoozed'
-                    '${items.length > gone.length ? ' (${items.length - gone.length} stayed)' : ''}',
+                : '$goneCount snoozed'
+                    '${items.length > goneCount ? ' (${items.length - goneCount} stayed)' : ''}',
           ),
         ),
       );

@@ -202,23 +202,39 @@ class NotificationDetailScreen extends StatelessWidget {
     final provider = Provider.of<NotificationProvider>(context, listen: false);
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.of(context);
-    await provider.setChannelEnabled(
-      packageName: notification.packageName,
-      channelId: notification.channelId!,
-      enabled: false,
-    );
+    try {
+      await provider.setChannelEnabled(
+        packageName: notification.packageName,
+        channelId: notification.channelId!,
+        enabled: false,
+      );
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not save the channel setting')),
+      );
+      return;
+    }
     navigator.pop();
     messenger.showSnackBar(
       SnackBar(
         content: Text('$_channelLabel will be ignored'),
         action: SnackBarAction(
           label: 'Undo',
-          onPressed:
-              () => provider.setChannelEnabled(
+          onPressed: () async {
+            try {
+              await provider.setChannelEnabled(
                 packageName: notification.packageName,
                 channelId: notification.channelId!,
                 enabled: true,
-              ),
+              );
+            } catch (_) {
+              messenger.showSnackBar(
+                const SnackBar(
+                  content: Text('Could not save the channel setting'),
+                ),
+              );
+            }
+          },
         ),
       ),
     );
