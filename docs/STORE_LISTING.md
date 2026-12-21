@@ -1,6 +1,8 @@
 # Play Store listing copy
 
-Source text for the Google Play listing. The Play Console is edited by hand; this file is the reviewed copy. Keep it true to `docs/PRD.md`. Limits: title 30 characters, short description 80, full description 4000.
+Source text for the Google Play listing. The Play Console is edited by hand; this file is the reviewed copy. Keep it true to `docs/PRD.md`. Limits: title 30 characters, short description 80, full description 4000. The emojis are intentional (requested for the store page); keep other docs plain ASCII.
+
+Positioning: managing notification clutter first, saving and searching as the safety net.
 
 ## Title
 
@@ -8,39 +10,43 @@ Notification Hub
 
 ## Short description
 
-Save, search and control every notification. Rules, snooze, quiet hours.
+🧹 Declutter your notifications. Auto-hide, snooze & quiet the noise.
 
 ## Full description
 
-Never lose a notification again. Notification Hub keeps a searchable copy of everything your phone shows, groups it by app, and gives you the controls Android leaves out.
+🧹 Your notification shade is a mess. Let's fix that.
 
-SAVE AND FIND
-- Every notification is saved on your phone, grouped by app.
-- Search by title, text, app or channel, including notifications you cleared.
-- Bookmark the ones that matter. Swipe to dismiss, with undo.
-- A "Copy code" button appears on one-time codes (OTP, login, password).
-- Tap a notification to open the app that sent it.
+Promo spam, group chat pings, "your order is arriving" at 6am. Notification Hub clears the noise so you only see what matters, and nothing important is lost along the way. 😌
 
-TAKE CONTROL
-- Rules: hide, snooze or mark as important by app, channel, words and hours.
-- Write a rule in your own words and the AI helper turns it into a rule you confirm before it is saved. Free while the app is in testing.
-- Rules also suggested from your own history. Accept or say "Not now".
-- Quiet hours: pick a daily window and low priority apps. Their notifications are held and shown as one digest, then return when the window ends. Nothing is deleted.
-- Stop saving single apps or single channels with one long press.
-- Optionally remove saved notifications from the notification shade, so it stays clean. Notifications the app does not keep stay in the shade.
-- Snooze notifications for a time you choose, and see the ongoing ones you cannot dismiss (Android may refuse to snooze some).
+🎛️ SET IT AND FORGET IT
+🧠 Rules that hide, snooze or flag notifications by app, channel, words and hours
+🤖 Just type it like you'd say it, like "hide promo offers after 10pm". The AI helper builds the rule and you approve it. Free while we're in testing!
+💡 Smart suggestions: the app spots your noisiest senders and offers a rule in one tap
+🔕 Long press to mute a whole app or a single noisy channel
+⏰ Snooze anything and it comes back when you're ready
 
-STAYS ON YOUR PHONE
-- Notification text is stored on your device only. It is never sent to a server.
-- Optional fingerprint or screen lock for the app.
-- Export, back up and restore your notifications yourself. Android cloud backup is off.
-- The only network feature is the optional AI rule helper. It sends the sentence you type and your app names, never notification text.
+🌙 QUIET HOURS, FOR REAL
+Pick a window and your low priority apps go silent. Their notifications wait in one tidy digest, then come back when the window ends. Nothing is deleted.
 
-ALSO
-- Home screen widget and one persistent status notification showing your latest apps and the saved count.
-- Clear All as a round button you can drag anywhere.
+🧼 A SHADE THAT STAYS CLEAN
+📥 Everything is grouped by app in one calm inbox
+🧹 Optional: clear notifications out of your shade automatically
+🟢 Clear All is a button you can drag anywhere
+👆 Tap any notification to jump to the app that sent it
 
-SETUP
-Open the app and allow "Notification access" when asked. For reliable capture on some phones, set battery use for Notification Hub to Unrestricted.
+🛟 DECLUTTER WITHOUT FEAR
+Swiped something by accident? Hid it and need it back? Every notification is kept on your phone and is searchable, so clearing the clutter never costs you the good stuff.
+🔍 Search by title, text, app or channel
+🔑 One-tap "Copy code" on OTPs and login codes
+⭐ Bookmark the keepers
 
-Notification Hub needs notification access to do its job. It reads notifications only to save them on your device, and never shares them.
+🔒 PRIVATE BY DESIGN
+📱 Your notifications stay on your phone. No account, no upload.
+🔐 Optional fingerprint / screen lock
+💾 Export, back up and restore any time
+🛡️ The only online feature is the optional AI helper. It sees the sentence you type and your app names, never your notification text.
+
+🚀 GET STARTED
+Open the app and allow "Notification access". On some phones, set battery use to Unrestricted so the rules keep working in the background.
+
+Notification Hub reads notifications only to organize them on your device, and never shares them unless you choose to. 💙
