@@ -855,11 +855,15 @@ class NotificationService {
     }
   }
 
+  /// Saves the app's record of what it snoozed. Entries with no return time
+  /// (ones Android reported but the app did not snooze) are not kept.
   Future<void> saveSnoozed(List<SnoozedNotification> items) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _snoozedKey,
-      jsonEncode(items.map((e) => e.toJson()).toList()),
+      jsonEncode(
+        items.where((e) => e.until != null).map((e) => e.toJson()).toList(),
+      ),
     );
   }
 

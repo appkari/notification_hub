@@ -1,3 +1,4 @@
+import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -75,16 +76,29 @@ void main() {
     expect(kotlin, contains('"${NotificationService.snoozeActiveMethod}" ->'));
   });
 
+  test('the native snapshot sends Android\'s own snoozed list', () {
+    final service =
+        File(
+          'android/app/src/main/kotlin/in/appkari/notihub/NotiHubNotificationService.kt',
+        ).readAsStringSync();
+    expect(service, contains('"snoozed" to snoozedSnapshot()'));
+    expect(service, contains('snoozedNotifications'));
+  });
+
   group('notification bar screen', () {
     const channel = MethodChannel('notification_capture');
     final calls = <MethodCall>[];
     var nativeState = 'ok';
     final snoozedKeys = <String>{};
+    // What the mocked Android reports as snoozed; null is an older native side
+    // that does not send the list.
+    List<Object?>? Function()? androidSnoozed;
 
     void mockNative(WidgetTester tester) {
       calls.clear();
       nativeState = 'ok';
       snoozedKeys.clear();
+      androidSnoozed = null;
       SharedPreferences.setMockInitialValues({});
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         call,
@@ -102,9 +116,11 @@ void main() {
             if (nativeState == 'throws') {
               throw PlatformException(code: 'X', message: 'boom');
             }
+            final reported = androidSnoozed?.call();
             return {
               'connected': true,
               'error': null,
+              if (reported != null) 'snoozed': reported,
               'items':
                   <Object?>[
                         _tray(
@@ -280,6 +296,110 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('boom'), findsOneWidget);
+    });
+
+    String storedSnoozed(List<Map<String, Object?>> items) => jsonEncode(items);
+
+    Map<String, Object?> record(String key, String title, DateTime until) => {
+      'key': key,
+      'packageName': 'com.$key',
+      'appName': 'App $key',
+      'title': title,
+      'body': '',
+      'until': until.millisecondsSinceEpoch,
+    };
+
+    Future<void> pumpWithStored(
+      WidgetTester tester,
+      List<Map<String, Object?>> stored,
+      List<Object?>? Function()? android,
+    ) async {
+      mockNative(tester);
+      SharedPreferences.setMockInitialValues({
+        'snoozedOngoing': storedSnoozed(stored),
+      });
+      androidSnoozed = android;
+      final provider = _ListeningProvider();
+      addTearDown(provider.dispose);
+      tester.view.physicalSize = const Size(800, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<List<String>> savedKeys() async {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('snoozedOngoing');
+      if (raw == null) return [];
+      return [
+        for (final m in jsonDecode(raw) as List) (m as Map)['key'] as String,
+      ];
+    }
+
+    final soon = DateTime.now().add(const Duration(hours: 5));
+
+    testWidgets('snoozed list follows what Android really has snoozed', (
+      tester,
+    ) async {
+      await pumpWithStored(
+        tester,
+        [
+          record('kept', 'Kept title', soon),
+          record('gone', 'Gone title', soon),
+        ],
+        () => [
+          _tray('kept', 'com.kept', 'Kept title', silent: true),
+          _tray('foreign', 'com.foreign', 'Foreign title', silent: true),
+        ],
+      );
+
+      expect(find.text('Kept title'), findsOneWidget);
+      expect(find.text('Foreign title'), findsOneWidget);
+      expect(find.text('Gone title'), findsNothing);
+      // The one the app snoozed has its return time, the other does not.
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
+      expect(find.textContaining('Snoozed', findRichText: true), findsWidgets);
+      // Not snoozed any more: gone from the saved record too.
+      expect(await savedKeys(), ['kept']);
+    });
+
+    testWidgets('nothing snoozed on Android clears the whole record', (
+      tester,
+    ) async {
+      await pumpWithStored(tester, [record('a', 'A title', soon)], () => []);
+
+      expect(find.text('A title'), findsNothing);
+      expect(await savedKeys(), isEmpty);
+    });
+
+    testWidgets('an older native side keeps the app record', (tester) async {
+      await pumpWithStored(tester, [record('a', 'A title', soon)], null);
+
+      expect(find.text('A title'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
+      expect(await savedKeys(), ['a']);
+    });
+
+    testWidgets('one Android has not listed yet stays right after snoozing', (
+      tester,
+    ) async {
+      await pumpWithStored(tester, [], () => []);
+
+      await tester.tap(find.text('Ongoing title'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1 hour'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      // Android reports an empty snoozed list, as if it had not caught up.
+      expect(find.text('Ongoing title'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
     });
 
     testWidgets('ongoing is snoozed and stays listed', (tester) async {

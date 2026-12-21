@@ -6,6 +6,7 @@ import '../../models/notification_model.dart'
 import '../../providers/notification_provider.dart' show NotificationProvider;
 import '../../theme/app_theme.dart' show AppSpace;
 import '../../utils/message_masking.dart' show maskMessageBody;
+import '../../utils/snoozed_reconcile.dart' show reconcileSnoozed;
 import '../privacy/privacy_reveal.dart' show PrivacyReveal;
 import '../motion.dart' show FadeSlideIn;
 import '../app_icon.dart' show AppIcon;
@@ -26,6 +27,8 @@ class NotificationBarViewState extends State<NotificationBarView> {
   TraySnapshot? _snapshot;
   List<SnoozedNotification> _snoozed = [];
   int _lastSavedCount = -1;
+  // Keys snoozed a moment ago: Android may not list them as snoozed yet.
+  final Map<String, DateTime> _recentlySnoozed = {};
 
   static bool _isOwn(TrayNotification n) =>
       n.packageName.startsWith('in.appkari.notihub');
@@ -48,8 +51,9 @@ class NotificationBarViewState extends State<NotificationBarView> {
     });
   }
 
-  /// Snoozed notifications still to come back. A snoozed one is dropped once
-  /// its time has passed or Android has posted it again.
+  /// Snoozed notifications to show, judged against what Android really has
+  /// snoozed. One Android no longer holds is dropped from the list and from the
+  /// app's record too. See [reconcileSnoozed].
   Future<List<SnoozedNotification>> _currentSnoozed(
     NotificationProvider provider,
     TraySnapshot snapshot,
@@ -58,13 +62,21 @@ class NotificationBarViewState extends State<NotificationBarView> {
     final stored = await service.loadSnoozed();
     if (!snapshot.connected) return stored;
     final now = DateTime.now();
-    final activeKeys = snapshot.items.map((n) => n.key).toSet();
-    final kept =
-        stored
-            .where((s) => s.until.isAfter(now) && !activeKeys.contains(s.key))
-            .toList();
-    if (kept.length != stored.length) await service.saveSnoozed(kept);
-    return kept;
+    _recentlySnoozed.removeWhere(
+      (_, at) => now.difference(at) > const Duration(seconds: 30),
+    );
+    final result = reconcileSnoozed(
+      stored: stored,
+      snapshot: snapshot,
+      now: now,
+      justSnoozed: _recentlySnoozed.keys.toSet(),
+      ignorePackage: (p) => p.startsWith('in.appkari.notihub'),
+    );
+    final changed =
+        result.persist.length != stored.length ||
+        !result.persist.every((p) => stored.any((s) => s.key == p.key));
+    if (changed) await service.saveSnoozed(result.persist);
+    return result.shown;
   }
 
   Future<Duration?> _pickDuration() => showModalBottomSheet<Duration>(
@@ -116,6 +128,10 @@ class NotificationBarViewState extends State<NotificationBarView> {
       final until = DateTime.now().add(duration);
       final stored = await provider.notificationService.loadSnoozed();
       final goneKeys = gone.map((n) => n.key).toSet();
+      final stamp = DateTime.now();
+      for (final k in goneKeys) {
+        _recentlySnoozed[k] = stamp;
+      }
       await provider.notificationService.saveSnoozed([
         ...stored.where((s) => !goneKeys.contains(s.key)),
         ...gone.map((n) => SnoozedNotification.from(n, until)),
@@ -296,9 +312,13 @@ class NotificationBarViewState extends State<NotificationBarView> {
   }
 
   Widget _snoozedTile(NotificationProvider provider, SnoozedNotification n) {
-    final until = TimeOfDay.fromDateTime(n.until).format(context);
-    final sameDay = n.until.difference(DateTime.now()).inHours < 24;
-    final when = sameDay ? until : '${n.until.day}/${n.until.month} $until';
+    final end = n.until;
+    String? when;
+    if (end != null) {
+      final time = TimeOfDay.fromDateTime(end).format(context);
+      final sameDay = end.difference(DateTime.now()).inHours < 24;
+      when = sameDay ? time : '${end.day}/${end.month} $time';
+    }
     return _row(
       packageName: n.packageName,
       revealId: n.key,
@@ -307,7 +327,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
       body: n.body,
       meta:
           '${n.appName}${n.channelName != null ? ' - ${n.channelName}' : ''}'
-          '\nSnoozed till $when',
+          '\n${when == null ? 'Snoozed' : 'Snoozed till $when'}',
       dimmed: true,
       trailing: IconButton(
         icon: const Icon(Icons.settings_outlined),

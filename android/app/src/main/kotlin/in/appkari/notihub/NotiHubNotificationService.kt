@@ -664,7 +664,25 @@ class NotiHubNotificationService : NotificationListenerService() {
                 "items" to emptyList<Map<String, Any?>>()
             )
         }
-        return mapOf("connected" to true, "error" to null, "items" to snapshotOf(active))
+        return mapOf(
+            "connected" to true,
+            "error" to null,
+            "items" to snapshotOf(active),
+            "snoozed" to snoozedSnapshot(),
+        )
+    }
+
+    // What Android really has snoozed right now, or null when it cannot be read
+    // (before Android 8, or the call failed). Null means "unknown", not "none".
+    private fun snoozedSnapshot(): List<Map<String, Any?>>? {
+        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return null
+        return try {
+            val snoozed = snoozedNotifications ?: return null
+            snapshotOf(snoozed)
+        } catch (e: Exception) {
+            Log.w("NotiHubService", "Could not read snoozed notifications: ${e.message}")
+            null
+        }
     }
 
     private fun snapshotOf(active: Array<StatusBarNotification>): List<Map<String, Any?>> {
