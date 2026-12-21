@@ -1,6 +1,6 @@
 # Notification Hub
 
-A centralized Flutter application for capturing, organizing, and managing notifications from various apps on your device.
+An Android app that saves every notification your phone shows, keeps it searchable on the device, and gives you rules, snooze, quiet hours and one-time code copy to control them. Built with Flutter. The text for the Play Store listing is in [docs/STORE_LISTING.md](docs/STORE_LISTING.md).
 
 ## Features
 
