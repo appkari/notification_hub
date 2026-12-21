@@ -117,6 +117,7 @@ class AppNotification {
     bool? saved,
     int? rowId,
     int? pendingSeq,
+    bool? fromQueue,
     bool clearKey = false,
   }) {
     return AppNotification(
@@ -132,7 +133,7 @@ class AppNotification {
       hasContentIntent: hasContentIntent ?? this.hasContentIntent,
       channelId: channelId ?? this.channelId,
       channelName: channelName ?? this.channelName,
-      fromQueue: fromQueue,
+      fromQueue: fromQueue ?? this.fromQueue,
       saved: saved ?? this.saved,
       rowId: rowId ?? this.rowId,
       pendingSeq: pendingSeq ?? this.pendingSeq,

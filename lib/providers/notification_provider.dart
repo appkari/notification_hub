@@ -680,9 +680,15 @@ class NotificationProvider with ChangeNotifier {
     // The outcome is recorded inside the queued task, so it is known before the
     // drain's flush task runs. An event is acknowledged natively only after
     // this succeeded.
+    // A retry of a failed event may be older than a row saved since: judge it
+    // as a replay, so it never overwrites newer content.
+    final event =
+        _drain.isRetry(seq)
+            ? notification.copyWith(fromQueue: true)
+            : notification;
     _serial(() async {
       try {
-        await _ingest.handleEvent(notification);
+        await _ingest.handleEvent(event);
         _drain.eventHandled(seq);
       } catch (e, stack) {
         _drain.eventFailed(seq);
@@ -1006,6 +1012,7 @@ class NotificationProvider with ChangeNotifier {
     _summarySync.dispose();
     _subscription?.cancel();
     _signalSubscription?.cancel();
+    _drain.dispose();
     if (_ownsNotificationService) {
       _notificationService.dispose();
     }

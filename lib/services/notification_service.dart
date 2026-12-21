@@ -212,6 +212,7 @@ class NotificationService {
       final cutoff = (now ?? DateTime.now()).subtract(pendingEventMaxAge);
       var count = 0;
       int? upToSeq;
+      final seqs = <int>[];
       for (final event in events) {
         if (event is! Map) continue;
         final data = Map<dynamic, dynamic>.from(event);
@@ -219,7 +220,10 @@ class NotificationService {
         // The seq stays in the data: the event carries it to the provider, which
         // reports back whether handling it worked.
         final seq = data['seq'];
-        if (seq is int && (upToSeq == null || seq > upToSeq)) upToSeq = seq;
+        if (seq is int) {
+          seqs.add(seq);
+          if (upToSeq == null || seq > upToSeq) upToSeq = seq;
+        }
         // Queued while this app was running: a live event, not a replay.
         final live = data.remove('live') == true;
         final timestamp = data['timestamp'];
@@ -244,7 +248,12 @@ class NotificationService {
           debugPrint('NotificationService: Replayed event failed: $e');
         }
       }
-      return PendingDrain(count: count, upToSeq: upToSeq, ready: ready);
+      return PendingDrain(
+        count: count,
+        upToSeq: upToSeq,
+        ready: ready,
+        seqs: seqs,
+      );
     } on PlatformException catch (e) {
       debugPrint(
         'NotificationService: Failed to drain pending events: ${e.message}',
@@ -969,7 +978,16 @@ extension StringExtension on String {
 
 /// Result of one native queue drain.
 class PendingDrain {
-  const PendingDrain({this.count = 0, this.upToSeq, this.ready = true});
+  const PendingDrain({
+    this.count = 0,
+    this.upToSeq,
+    this.ready = true,
+    this.seqs = const [],
+  });
+
+  /// Sequence numbers of every event the native side sent, including ones not
+  /// replayed because they were too old.
+  final List<int> seqs;
 
   /// Events handed to the live path.
   final int count;

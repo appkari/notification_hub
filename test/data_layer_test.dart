@@ -130,7 +130,15 @@ class FakeService implements NotificationService {
     return PendingDrain(
       count: fresh.length,
       upToSeq: fresh.isEmpty ? null : fresh.last.key,
+      seqs: [for (final e in fresh) e.key],
     );
+  }
+
+  /// Like the native queue: a newer post of the same tray key replaces a
+  /// queued one, which gets a new, higher seq.
+  void supersede(int seq, AppNotification newer) {
+    native.remove(seq);
+    native[++_seq] = newer;
   }
 
   @override
@@ -1125,6 +1133,67 @@ void main() {
         expect(acks(h), ['ack 1']);
         expect(h.service.native, isEmpty);
         expect(h.store.active, isEmpty);
+      },
+    );
+
+    test(
+      'a failed event the native queue replaced does not block the ack',
+      () async {
+        final h = harness();
+        h.store.failInsertWhere = (e) => e.title.value == 'poison';
+        h.service.queued.add(note('1', title: 'poison').copyWith(key: 'k'));
+        await h.provider.testInitialize();
+        await settle(h.provider);
+        expect(acks(h), isEmpty);
+        // A newer post of the same tray key replaces the queued one (new seq).
+        h.service.supersede(1, note('1', title: 'newer').copyWith(key: 'k'));
+        await signal(h);
+        await until(() => h.service.native.isEmpty);
+        expect(h.service.native, isEmpty);
+        expect(acks(h).last, 'ack 2');
+        expect(h.store.active.values.map((e) => e.title.value), ['newer']);
+        // No later pass redelivers or re-arms anything.
+        final calls = h.service.calls.length;
+        await settle(h.provider);
+        expect(h.service.calls.length, calls);
+      },
+    );
+
+    test(
+      'a retried event never overwrites a newer row with older content',
+      () async {
+        final h = harness();
+        var failOnce = true;
+        h.store.failInsertWhere = (e) {
+          if (failOnce && e.body.value == '50%') {
+            failOnce = false;
+            return true;
+          }
+          return false;
+        };
+        final first = AppNotification(
+          id: 'p',
+          packageName: 'com.a',
+          appName: 'com.a',
+          title: 'download',
+          body: '50%',
+          timestamp: DateTime.now().subtract(const Duration(seconds: 2)),
+          key: 'kp',
+        );
+        // Both posts come in one drain: the first fails, the second is saved.
+        h.service.queued.addAll([
+          first,
+          first.copyWith(body: '60%', timestamp: DateTime.now()),
+        ]);
+        await h.provider.testInitialize();
+        await settle(h.provider);
+        expect(acks(h), isEmpty);
+        // The retry runs after the newer post was saved.
+        await signal(h);
+        await until(() => h.service.native.isEmpty);
+        expect(h.service.native, isEmpty);
+        expect(h.provider.notifications.map((n) => n.body), ['60%']);
+        expect(h.store.active.values.map((e) => e.body.value), ['60%']);
       },
     );
 

@@ -1,6 +1,6 @@
 import 'dart:async' show Timer, unawaited;
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import 'notification_service.dart' show NotificationService;
 
@@ -59,6 +59,21 @@ class NativeQueueDrain {
   bool shouldSkip(int? seq) =>
       seq != null && (_handled.contains(seq) || _givenUp.contains(seq));
 
+  /// True when the event with [seq] failed before and is now being retried. A
+  /// retry may carry older content than a row saved since, so the provider
+  /// treats it as a replay (the stale-replay check of the ingest decision).
+  bool isRetry(int? seq) => seq != null && _failures.containsKey(seq);
+
+  /// True while a retry of a failed event is waiting. For tests.
+  @visibleForTesting
+  bool get retryArmed => _retryTimer != null;
+
+  /// Stops the retry timer.
+  void dispose() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+  }
+
   /// Handling the event with [seq] worked: it was saved, or dropped on purpose
   /// by a rule or an exclusion.
   void eventHandled(int? seq) {
@@ -79,9 +94,9 @@ class NativeQueueDrain {
   /// start of initialization; runs once per provider at start. Events are
   /// acknowledged only after the serial queue has handled them successfully
   /// (an event whose handling threw stays queued and is retried, see
-  /// [maxAttempts]), and the
-  /// drain repeats until the native side reports it has caught up. After that
-  /// the native side signals every new event and [onPendingSignal] drains again.
+  /// [maxAttempts]). The drain repeats until the native side reports it has
+  /// caught up. After that the native side signals every new event and
+  /// [onPendingSignal] drains again.
   Future<void> drainNativeQueue() async {
     if (_nativeQueueDrained || _isDisposed()) return;
     _nativeQueueDrained = true;
@@ -116,10 +131,14 @@ class NativeQueueDrain {
   Future<void> _drainRounds() async {
     try {
       const maxRounds = 10;
+      // The first round after a redelivery request gets every event still in
+      // the native file, so a failed event missing from it is gone for good.
+      var resent = false;
       if (_redeliver) {
         // Events that failed are still in the native file but were handed out
         // once already: ask for them again. Nothing is acknowledged by this.
         _redeliver = false;
+        resent = true;
         await _service.ackPendingEvents(0, redeliver: true);
       }
       for (var round = 0; round < maxRounds && !_isDisposed(); round++) {
@@ -127,6 +146,7 @@ class NativeQueueDrain {
         final drain = await _service.drainPendingEvents(
           force: round == maxRounds - 1,
         );
+        if (resent && round == 0) _forgetGone(drain.seqs.toSet());
         final upTo = drain.upToSeq;
         if (upTo != null) {
           // The stream delivers in a microtask: let every replayed event reach
@@ -147,6 +167,17 @@ class NativeQueueDrain {
         'NotificationProvider: Draining queued events failed: $e\n$stack',
       );
     }
+  }
+
+  /// Drops what is known about events that the native side no longer has: a
+  /// newer post of the same tray key replaces a queued one, and old events
+  /// expire. Such an event is never sent again, so it must neither hold back
+  /// the ack nor keep the retry timer running.
+  void _forgetGone(Set<int> present) {
+    _failures.removeWhere((seq, _) => !present.contains(seq));
+    _handled.removeWhere((seq) => !present.contains(seq));
+    _givenUp.removeWhere((seq) => !present.contains(seq));
+    if (_failures.isEmpty) dispose();
   }
 
   /// Acknowledges up to [upTo], but stops before the first event that failed
