@@ -91,6 +91,46 @@ void main() {
     expect(received.first.timestamp, now.subtract(const Duration(hours: 3)));
   });
 
+  test(
+    'an old event the listener already removed from the shade is replayed',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            return {
+              'ready': true,
+              'events': [
+                {
+                  ...event(
+                    'onNotificationReceived',
+                    'gone',
+                    now.subtract(const Duration(days: 9)),
+                    seq: 5,
+                  ),
+                  'removedNatively': true,
+                },
+                event(
+                  'onNotificationReceived',
+                  'old',
+                  now.subtract(const Duration(days: 9)),
+                  seq: 6,
+                ),
+              ],
+            };
+          });
+
+      final service = NotificationService();
+      final received = <AppNotification>[];
+      final sub = service.notificationsStream.listen(received.add);
+      final drain = await service.drainPendingEvents(now: now);
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+
+      // The marked one is its only copy: no age limit. The unmarked one is dropped.
+      expect(received.map((n) => n.key).toList(), ['gone']);
+      expect(drain.upToSeq, 6);
+    },
+  );
+
   test('only this app\'s marked test notification gets through', () async {
     Map<String, dynamic> own(String key, String title, {bool test = false}) => {
       ...event('onNotificationReceived', key, now, seq: 1),

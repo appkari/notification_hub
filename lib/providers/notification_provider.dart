@@ -112,6 +112,8 @@ class NotificationProvider with ChangeNotifier {
     clock: _clock,
     onChanged: notifyListeners,
     track: _tracked,
+    mirror: (rules) => _notificationService.syncIgnoreRulesToNative(rules),
+    markStale: () => unawaited(_notificationService.markIgnoreRulesPending()),
   );
 
   /// The live rule list (owned by [_rulesController]).
@@ -322,6 +324,10 @@ class NotificationProvider with ChangeNotifier {
   /// How long to wait for replayed events before giving up on acknowledging.
   static Duration replayFlushTimeout = const Duration(seconds: 30);
 
+  /// How long to wait before a queued event whose handling failed is tried
+  /// again. A seam for tests.
+  static Duration replayRetryDelay = const Duration(seconds: 30);
+
   // Throttle rapid notifyListeners() calls triggered by frequent updates
   // (e.g. ongoing progress notifications that arrive many times per second).
   Timer? _notifyThrottle;
@@ -334,6 +340,8 @@ class NotificationProvider with ChangeNotifier {
     onResumed: () {
       // A timer may not have run while the app was in the background.
       _ledger.expireHeld();
+      // A hand-over of the rules to the Android side that failed is tried again.
+      _rulesController.retryMirror();
       unawaited(_tracked(_capture.recheckPermissionOnResume));
     },
   );
@@ -551,6 +559,7 @@ class NotificationProvider with ChangeNotifier {
     serial: (task) => _serial(task),
     isDisposed: () => _disposed,
     flushTimeout: () => replayFlushTimeout,
+    retryDelay: replayRetryDelay,
   );
 
   /// The order of the start and whether it worked.
@@ -666,11 +675,29 @@ class NotificationProvider with ChangeNotifier {
   }
 
   void _enqueueEvent(AppNotification notification) {
-    _serial(() => _ingest.handleEvent(notification)).catchError((
-      Object e,
-      StackTrace stack,
-    ) {
-      debugPrint('NotificationProvider: Error handling event: $e\n$stack');
+    final seq = notification.pendingSeq;
+    // An event the native side sent again after a neighbor failed.
+    if (_drain.shouldSkip(seq)) {
+      _serial(() async => _drain.eventHandled(seq));
+      return;
+    }
+    // The outcome is recorded inside the queued task, so it is known before the
+    // drain's flush task runs. An event is acknowledged natively only after
+    // this succeeded.
+    // A retry of a failed event may be older than a row saved since: judge it
+    // as a replay, so it never overwrites newer content.
+    final event =
+        _drain.isRetry(seq)
+            ? notification.copyWith(fromQueue: true)
+            : notification;
+    _serial(() async {
+      try {
+        await _ingest.handleEvent(event);
+        _drain.eventHandled(seq);
+      } catch (e, stack) {
+        _drain.eventFailed(seq);
+        debugPrint('NotificationProvider: Error handling event: $e\n$stack');
+      }
     });
   }
 
@@ -984,11 +1011,13 @@ class NotificationProvider with ChangeNotifier {
     _disposed = true;
     if (!_startupGate.isCompleted) _startupGate.complete();
     _lifecycle.dispose();
+    _rulesController.dispose();
     _notifyThrottle?.cancel();
     _ledger.dispose();
     _summarySync.dispose();
     _subscription?.cancel();
     _signalSubscription?.cancel();
+    _drain.dispose();
     if (_ownsNotificationService) {
       _notificationService.dispose();
     }

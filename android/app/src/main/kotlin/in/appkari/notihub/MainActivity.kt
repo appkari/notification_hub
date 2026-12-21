@@ -96,6 +96,18 @@ class MainActivity : FlutterFragmentActivity() {
                     NotiHubNotificationService.setExclusions(this, apps.toSet(), channels.toSet())
                     result.success(null)
                 }
+                "markIgnoreRulesPending" -> {
+                    // The app is about to change its rules: until the next good push of
+                    // them, the listener removes nothing on its own.
+                    NotiHubNotificationService.markIgnoreRulesPending(this)
+                    result.success(null)
+                }
+                "updateIgnoreRules" -> {
+                    // The enabled hide rules (JSON), so the listener can tell what the app
+                    // would keep while the app is closed. Unreadable rules are forgotten.
+                    val rules = call.argument<String>("rules")
+                    result.success(NotiHubNotificationService.setIgnoreRules(this, rules))
+                }
                 "updateRemoveSystemTraySetting" -> {
                     // Allows Flutter to control whether notifications are removed from the system tray
                     val remove = call.argument<Boolean>("remove")
@@ -211,7 +223,10 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "ackPendingEvents" -> {
                     val upTo = call.argument<Number>("upToSeq")?.toLong() ?: 0L
-                    NotiHubNotificationService.pendingQueue(this).acknowledge(upTo)
+                    val ackQueue = NotiHubNotificationService.pendingQueue(this)
+                    ackQueue.acknowledge(upTo)
+                    // Events Dart failed to save stay queued; send them again on the next drain.
+                    if (call.argument<Boolean>("redeliver") == true) ackQueue.resetDelivered()
                     result.success(null)
                 }
                 "stopListening" -> {
