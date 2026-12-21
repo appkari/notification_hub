@@ -282,8 +282,8 @@ Status: shipped 1.4.8 (PR #99). Off by default.
 
 Status: shipped (apps in early versions, channel controls 1.4.4 PR #44, remove button PR #45, new-app prompt 1.4.6 PR #59).
 
-- Exclude an app from the home card menu, Manage Apps screen (app list with search, background apps toggle, UNDO), or Settings > Excluded Apps (with Remove; uninstalled apps are dropped from the list).
-- Exclude a channel from an item menu, notification detail ("Stop saving this channel", with Undo) or Settings > Notification Channels. Stored per package|channel key.
+- Exclude an app from the home card menu or the Manage Apps screen (app list with search, background apps toggle, checkbox, UNDO). Manage Apps also keeps excluded apps in the list so they can be included again; an excluded app that is no longer installed is dropped when the screen loads.
+- Exclude a channel from an item menu, notification detail ("Stop saving this channel", with Undo) or Manage Apps: an app that has seen channels shows a channels button that opens a sheet with one switch per channel (channels excluded but never seen are listed by id). An app that is not excluded but has channels off carries a tag beside its name, "N channels off". Stored per package|channel key. Settings has no separate excluded or channel list.
 - Exclusions are stored in SharedPreferences (`excludedApps`, `excludedNotificationChannels`) and pushed to Kotlin (`updateExclusions`, native prefs `notihub_exclusions`). The Kotlin side filters first and leaves the notification in the shade.
 - Excluding an app moves its existing inbox rows to history, deletes them from the active table and removes them from the shade; the call returns the removed rows so UNDO can restore them. New posts from an excluded app are left alone in the shade.
 - New apps: when an app is installed after the last time the user was asked, a notification "New app: X" and a dialog ask whether to track it. The first run only records what is installed. The app's own packages are skipped. Needs `QUERY_ALL_PACKAGES`.
@@ -375,7 +375,7 @@ Status: shipped.
 
 ### 6.19 Settings
 
-Sections as built (headings other than Capture and Help are approximate): Theme (System, Light, Dark), Capture (Notification access status and switch, Remove from app if source removes, Collapse repeated notifications, widget items opt-in, Notification Listener Service state, Remove Notifications from Shade, tip to lock the app in Recents with vendor examples, Keep History For), Help (Send Test Notification), then entries for (Dashboard, Saved Notifications, Export history, Back up everything, Import / restore), Manage Apps, Rules, Blocked log, Premium (Subscription and AI rules), Excluded Apps, Notification Channels, Quiet hours, Privacy, About (version from the app, 1.4.9 fix PR #115) and Privacy Policy (in-app text). Theme mode key `themeMode`.
+Sections as built (headings other than Capture and Help are approximate): Theme (System, Light, Dark), Capture (Notification access status and switch, Remove from app if source removes, Collapse repeated notifications, widget items opt-in, Notification Listener Service state, Remove Notifications from Shade, tip to lock the app in Recents with vendor examples, Keep History For), Help (Send Test Notification), then entries for (Dashboard, Saved Notifications, Export history, Back up everything, Import / restore), Manage Apps (apps and channels), Rules, Blocked log, Premium (Subscription and AI rules), Quiet hours, Privacy, About (version from the app, 1.4.9 fix PR #115) and Privacy Policy (in-app text). Theme mode key `themeMode`.
 
 Acceptance: every capture-affecting switch takes effect without an app restart and is applied natively where relevant.
 
