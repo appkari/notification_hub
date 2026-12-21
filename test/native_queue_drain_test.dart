@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notihub/services/native_queue_drain.dart';
 import 'package:notihub/services/notification_service.dart' show PendingDrain;
@@ -232,6 +233,46 @@ void main() {
       }
       expect(r.log.where((l) => l.startsWith('service.ack 8')), hasLength(1));
       expect(r.drain.shouldSkip(8), isFalse);
+    });
+  });
+
+  group('giving up a marked event', () {
+    Future<List<String>> giveUp(Map<int, String> marked) async {
+      final printed = <String>[];
+      final original = debugPrint;
+      debugPrint = (String? m, {int? wrapWidth}) => printed.add(m ?? '');
+      try {
+        final r = _Rig();
+        r.service.drains.addAll(
+          List.generate(
+            5,
+            (_) => PendingDrain(upToSeq: 8, seqs: const [8], marked: marked),
+          ),
+        );
+        r.beforeSerial = () => r.drain.eventFailed(8);
+        await r.drain.drainNativeQueue();
+        for (var i = 1; i < NativeQueueDrain.maxAttempts; i++) {
+          r.drain.onPendingSignal({});
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        // Later events are still acknowledged: nothing is kept back.
+        expect(r.log.where((l) => l.startsWith('service.ack 8')), hasLength(1));
+      } finally {
+        debugPrint = original;
+      }
+      return printed;
+    }
+
+    test('is logged loudly with package and seq, and no text', () async {
+      final printed = await giveUp({8: 'com.bank'});
+      final lost = printed.where((l) => l.contains('LOST'));
+      expect(lost, hasLength(1));
+      expect(lost.single, allOf(contains('8'), contains('com.bank')));
+    });
+
+    test('an unmarked event gives no loss message', () async {
+      final printed = await giveUp(const {});
+      expect(printed.where((l) => l.contains('LOST')), isEmpty);
     });
   });
 

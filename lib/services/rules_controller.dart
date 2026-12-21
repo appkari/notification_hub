@@ -89,6 +89,7 @@ class RulesController {
   final void Function()? _markStale;
   final List<Duration> _retryDelays;
 
+  int _commitsInFlight = 0;
   int _mirrorGen = 0;
   bool _mirrorDirty = false;
   int _retryAttempt = 0;
@@ -102,7 +103,11 @@ class RulesController {
   /// Tries again when the last hand-over did not succeed. Called when the app
   /// resumes.
   void retryMirror() {
-    if (_mirrorDirty && !_disposed) _pushMirror(_rules);
+    if (!_mirrorDirty || _disposed) return;
+    // A change is being saved: its own hand-over follows, and a push of the old
+    // rules now would clear the native pending mark too early.
+    if (_commitsInFlight > 0) return;
+    _pushMirror(_rules);
   }
 
   void dispose() {
@@ -169,6 +174,7 @@ class RulesController {
   /// Saves [next], then makes it the current list. Memory is untouched when
   /// the save throws.
   Future<void> commit(List<StoredRule> next) async {
+    _commitsInFlight++;
     try {
       _markStale?.call();
     } catch (e) {
@@ -179,9 +185,11 @@ class RulesController {
     } catch (_) {
       // Nothing changed: make the native copy current again, so the mark set
       // above does not stay.
+      _commitsInFlight--;
       _pushMirror(_rules);
       rethrow;
     }
+    _commitsInFlight--;
     _rules = next;
     _onChanged();
     _pushMirror(next);

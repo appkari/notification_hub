@@ -47,6 +47,9 @@ class NativeQueueDrain {
   final Map<int, int> _failures = {};
   // Events given up after [maxAttempts]; they no longer hold back the ack.
   final Set<int> _givenUp = {};
+  // Events the listener already removed from the shade (seq to package), for the
+  // log when one of them is given up.
+  final Map<int, String> _marked = {};
   bool _redeliver = false;
   Timer? _retryTimer;
 
@@ -146,6 +149,7 @@ class NativeQueueDrain {
         final drain = await _service.drainPendingEvents(
           force: round == maxRounds - 1,
         );
+        _marked.addAll(drain.marked);
         if (resent && round == 0) _forgetGone(drain.seqs.toSet());
         final upTo = drain.upToSeq;
         if (upTo != null) {
@@ -177,6 +181,7 @@ class NativeQueueDrain {
     _failures.removeWhere((seq, _) => !present.contains(seq));
     _handled.removeWhere((seq) => !present.contains(seq));
     _givenUp.removeWhere((seq) => !present.contains(seq));
+    _marked.removeWhere((seq, _) => !present.contains(seq));
     if (_failures.isEmpty) dispose();
   }
 
@@ -195,6 +200,17 @@ class NativeQueueDrain {
         );
         _failures.remove(seq);
         _givenUp.add(seq);
+        final package = _marked[seq];
+        if (package != null) {
+          // The notification is already gone from the shade, so its text is lost
+          // with this event. Acks are by sequence number, so keeping just this
+          // line would block every later ack; it is only logged (no text).
+          debugPrint(
+            'NotificationProvider: LOST the text of queued event $seq from '
+            '$package: it was removed from the shade before the app stored it '
+            'and could not be stored after $maxAttempts attempts.',
+          );
+        }
         continue;
       }
       if (blocking == null || seq < blocking) blocking = seq;
@@ -207,6 +223,7 @@ class NativeQueueDrain {
     if (ackTo > 0) await _service.ackPendingEvents(ackTo);
     _handled.removeWhere((seq) => seq <= ackTo);
     _givenUp.removeWhere((seq) => seq <= ackTo);
+    _marked.removeWhere((seq, _) => seq <= ackTo);
   }
 
   /// A failed event is tried again after a pause, not at once, and not only

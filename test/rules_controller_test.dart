@@ -249,6 +249,32 @@ void main() {
       },
     );
 
+    test(
+      'a retry that fires while a change is being saved waits for it',
+      () async {
+        failMirror = true;
+        await c.add(ignore('a'));
+        expect(c.mirrorDirty, isTrue);
+        failMirror = false;
+        mirrored.clear();
+        store.gate = Completer<void>();
+        final add = c.add(ignore('b'));
+        await pumpEventQueue();
+        // Stale mark sent, save not finished: the old rules must not go over now.
+        c.retryMirror();
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(mirrored, isEmpty);
+        store.gate!.complete();
+        await add;
+        await pumpEventQueue();
+        expect(mirrored, [
+          ['b:true', 'a:true'],
+        ]);
+        expect(c.mirrorDirty, isFalse);
+        c.dispose();
+      },
+    );
+
     test('a backup import hands over the merged list', () async {
       await c.add(ignore('a'));
       mirrored.clear();

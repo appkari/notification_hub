@@ -216,6 +216,7 @@ class NotificationService {
       var count = 0;
       int? upToSeq;
       final seqs = <int>[];
+      final marked = <int, String>{};
       for (final event in events) {
         if (event is! Map) continue;
         final data = Map<dynamic, dynamic>.from(event);
@@ -228,6 +229,7 @@ class NotificationService {
         final seq = data['seq'];
         if (seq is int) {
           seqs.add(seq);
+          if (removedNatively) marked[seq] = '${data['packageName']}';
           if (upToSeq == null || seq > upToSeq) upToSeq = seq;
         }
         // Queued while this app was running: a live event, not a replay.
@@ -260,6 +262,7 @@ class NotificationService {
         upToSeq: upToSeq,
         ready: ready,
         seqs: seqs,
+        marked: marked,
       );
     } on PlatformException catch (e) {
       debugPrint(
@@ -1031,7 +1034,12 @@ class PendingDrain {
     this.upToSeq,
     this.ready = true,
     this.seqs = const [],
+    this.marked = const {},
   });
+
+  /// Events whose notification the listener already removed from the shade,
+  /// as sequence number to package name. Their text exists only in the queue.
+  final Map<int, String> marked;
 
   /// Sequence numbers of every event the native side sent, including ones not
   /// replayed because they were too old.
