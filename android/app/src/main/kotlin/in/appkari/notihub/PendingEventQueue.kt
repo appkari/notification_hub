@@ -66,6 +66,27 @@ class PendingEventQueue(
     }
 
     /**
+     * Queues an event and waits until it is written. True only when the line is
+     * in the file. For a caller that removes the notification next, which is only
+     * safe once the text is stored. Call it from a worker thread, never the main
+     * thread.
+     */
+    fun appendAndWait(
+        event: Map<String, Any?>,
+        method: String,
+        queuedAtMs: Long = System.currentTimeMillis(),
+        timeoutMs: Long = 3000,
+    ): Boolean {
+        submitted.incrementAndGet()
+        return try {
+            executor.submit(Callable { appendNow(event, method, queuedAtMs) })
+                .get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * Reads the events not handed out yet, oldest first, after every earlier
      * append has finished, and passes them to [onDone] on the queue thread.
      * The events stay on disk until [acknowledge]. [onDone] gets null on failure.
@@ -140,8 +161,9 @@ class PendingEventQueue(
         executor.submit(Callable { }).get(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun appendNow(event: Map<String, Any?>, method: String, queuedAtMs: Long) {
-        try {
+    /** Writes one event. Returns whether it is in the file. */
+    private fun appendNow(event: Map<String, Any?>, method: String, queuedAtMs: Long): Boolean {
+        return try {
             ensureState()
             val json = JSONObject()
             for (key in FIELDS) {
@@ -172,8 +194,10 @@ class PendingEventQueue(
                 if (key != null) lastByKey[key] = Last(nextSeq, isPost)
             }
             nextSeq += 1
+            true
         } catch (e: Exception) {
             // A full disk or a bad value must never crash the listener.
+            false
         }
     }
 
@@ -276,7 +300,7 @@ class PendingEventQueue(
 
     private fun sanitize(value: Any?): Any? = when (value) {
         null -> JSONObject.NULL
-        is String -> if (value.length > MAX_STRING) value.substring(0, MAX_STRING) else value
+        is String -> clip(value)
         is Int, is Long, is Boolean -> value
         else -> value.toString().take(MAX_STRING)
     }
@@ -313,6 +337,9 @@ class PendingEventQueue(
         const val MAX_STRING = 2000
         const val METHOD_KEY = "method"
         const val FILE_NAME = "notihub_pending_events.jsonl"
+
+        /** What the queue keeps of a string; the app judges its rules on this text. */
+        fun clip(value: String): String = if (value.length > MAX_STRING) value.substring(0, MAX_STRING) else value
 
         /** The only fields Dart reads. Notification extras are never stored. */
         val FIELDS = listOf(

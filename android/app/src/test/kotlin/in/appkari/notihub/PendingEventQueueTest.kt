@@ -310,4 +310,33 @@ class PendingEventQueueTest {
         q.append(keyed("y", ""), post)
         assertEquals(listOf("x", "y"), titles(q))
     }
+
+    @Test fun appendAndWaitReturnsOnlyOnceTheEventIsInTheFile() {
+        val f = file()
+        val q = PendingEventQueue(f)
+        assertTrue(q.appendAndWait(event(1), "onNotificationReceived"))
+        // No flush: the line is on disk when the call returns.
+        assertTrue(f.readText().contains("\"t1\""))
+        assertEquals(listOf("t1"), titles(q))
+    }
+
+    @Test fun appendAndWaitKeepsTheOrderOfEarlierAppends() {
+        val q = PendingEventQueue(file())
+        q.append(event(1), "onNotificationReceived")
+        assertTrue(q.appendAndWait(event(2), "onNotificationReceived"))
+        assertEquals(listOf("t1", "t2"), titles(q))
+    }
+
+    @Test fun appendAndWaitReportsAFailedWrite() {
+        // The queue file's parent is a regular file, so the write cannot succeed.
+        val blocker = tmp.newFile("blocker")
+        val q = PendingEventQueue(File(blocker, "q.jsonl"))
+        assertFalse(q.appendAndWait(event(1), "onNotificationReceived"))
+    }
+
+    @Test fun clipKeepsWhatTheQueueKeeps() {
+        val long = "x".repeat(PendingEventQueue.MAX_STRING + 50)
+        assertEquals(PendingEventQueue.MAX_STRING, PendingEventQueue.clip(long).length)
+        assertEquals("short", PendingEventQueue.clip("short"))
+    }
 }

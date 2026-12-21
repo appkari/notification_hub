@@ -96,6 +96,12 @@ class MainActivity : FlutterFragmentActivity() {
                     NotiHubNotificationService.setExclusions(this, apps.toSet(), channels.toSet())
                     result.success(null)
                 }
+                "updateIgnoreRules" -> {
+                    // The enabled hide rules (JSON), so the listener can tell what the app
+                    // would keep while the app is closed. Unreadable rules are forgotten.
+                    val rules = call.argument<String>("rules")
+                    result.success(NotiHubNotificationService.setIgnoreRules(this, rules))
+                }
                 "updateRemoveSystemTraySetting" -> {
                     // Allows Flutter to control whether notifications are removed from the system tray
                     val remove = call.argument<Boolean>("remove")

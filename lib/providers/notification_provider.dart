@@ -112,6 +112,7 @@ class NotificationProvider with ChangeNotifier {
     clock: _clock,
     onChanged: notifyListeners,
     track: _tracked,
+    mirror: (rules) => _notificationService.syncIgnoreRulesToNative(rules),
   );
 
   /// The live rule list (owned by [_rulesController]).
