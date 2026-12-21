@@ -22,13 +22,41 @@ AppInfo _app(
 });
 
 class _Provider extends NotificationProvider {
-  _Provider({List<AppNotification>? notifications, Set<String>? excluded})
-    : _notifs = notifications ?? [],
-      _excluded = excluded ?? {},
-      super(autoInitialize: false, store: _Store());
+  _Provider({
+    List<AppNotification>? notifications,
+    Set<String>? excluded,
+    Set<String>? excludedChannels,
+    this.channels = const [],
+    this.failChannelSave = false,
+  }) : _notifs = notifications ?? [],
+       _excluded = excluded ?? {},
+       _excludedChannels = excludedChannels ?? {},
+       super(autoInitialize: false, store: _Store());
 
   final List<AppNotification> _notifs;
   final Set<String> _excluded;
+  final Set<String> _excludedChannels;
+  final List<NotificationChannelInfo> channels;
+  final bool failChannelSave;
+  final List<String> channelCalls = [];
+
+  @override
+  Future<Set<String>> getExcludedChannelKeys() async => {..._excludedChannels};
+
+  @override
+  List<NotificationChannelInfo> getKnownNotificationChannels() => channels;
+
+  @override
+  Future<void> setChannelEnabled({
+    required String packageName,
+    required String channelId,
+    required bool enabled,
+  }) async {
+    if (failChannelSave) throw StateError('disk full');
+    channelCalls.add('$packageName|$channelId=$enabled');
+    final key = '$packageName|$channelId';
+    enabled ? _excludedChannels.remove(key) : _excludedChannels.add(key);
+  }
 
   @override
   Future<Set<String>> getExcludedApps() async => {..._excluded};
@@ -101,6 +129,7 @@ void main() {
           AppManagementScreen(
             appsLoader: loader,
             iconLoader: (_) async => null,
+            installedCheck: (_) async => true,
           ),
         ),
       );
@@ -124,11 +153,46 @@ void main() {
           AppManagementScreen(
             appsLoader: loader,
             iconLoader: (_) async => null,
+            installedCheck: (_) async => true,
           ),
         ),
       );
       await tester.pumpAndSettle();
       expect(find.text('SyncService'), findsOneWidget);
+    });
+
+    testWidgets('an excluded app that is no longer installed is dropped', (
+      tester,
+    ) async {
+      final provider = _Provider(excluded: {'com.gone', 'com.zed'});
+      await tester.pumpWidget(
+        _host(
+          provider,
+          AppManagementScreen(
+            appsLoader: loader,
+            iconLoader: (_) async => null,
+            installedCheck: (p) async => p != 'com.gone',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await provider.getExcludedApps(), {'com.zed'});
+    });
+
+    testWidgets('a failed install check keeps the exclusion', (tester) async {
+      final provider = _Provider(excluded: {'com.zed'});
+      await tester.pumpWidget(
+        _host(
+          provider,
+          AppManagementScreen(
+            appsLoader: loader,
+            iconLoader: (_) async => null,
+            installedCheck: (_) async => null,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await provider.getExcludedApps(), {'com.zed'});
     });
 
     testWidgets('icon loaded once per package and toggle keeps list', (
@@ -156,6 +220,132 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Alpha'), findsOneWidget);
       expect(iconCalls.length, before);
+    });
+  });
+
+  group('AppManagementScreen channels', () {
+    final apps = [_app('Alpha', 'com.alpha'), _app('Zed', 'com.zed')];
+
+    Future<List<AppInfo>> loader({
+      required bool excludeNonLaunchableApps,
+      List<String>? packageNames,
+    }) async => apps;
+
+    const downloads = NotificationChannelInfo(
+      packageName: 'com.alpha',
+      appName: 'Alpha',
+      channelId: 'dl',
+      channelName: 'Downloads',
+      notificationCount: 3,
+    );
+    const news = NotificationChannelInfo(
+      packageName: 'com.alpha',
+      appName: 'Alpha',
+      channelId: 'news',
+      channelName: 'News',
+      notificationCount: 1,
+    );
+
+    Future<_Provider> pump(
+      WidgetTester tester, {
+      Set<String>? excluded,
+      Set<String>? excludedChannels,
+      bool failChannelSave = false,
+    }) async {
+      final provider = _Provider(
+        excluded: excluded,
+        excludedChannels: excludedChannels,
+        channels: [downloads, news],
+        failChannelSave: failChannelSave,
+      );
+      await tester.pumpWidget(
+        _host(
+          provider,
+          AppManagementScreen(
+            appsLoader: loader,
+            iconLoader: (_) async => null,
+            installedCheck: (_) async => true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return provider;
+    }
+
+    testWidgets('no tag when no channel is off', (tester) async {
+      await pump(tester);
+      expect(find.byKey(const Key('channels_off_com.alpha')), findsNothing);
+    });
+
+    testWidgets('a tag counts the channels that are off', (tester) async {
+      await pump(tester, excludedChannels: {'com.alpha|dl', 'com.alpha|news'});
+      expect(find.text('2 channels off'), findsOneWidget);
+      expect(find.byKey(const Key('channels_off_com.zed')), findsNothing);
+    });
+
+    testWidgets('an excluded app shows no channel tag', (tester) async {
+      await pump(
+        tester,
+        excluded: {'com.alpha'},
+        excludedChannels: {'com.alpha|dl'},
+      );
+      expect(find.byKey(const Key('channels_off_com.alpha')), findsNothing);
+    });
+
+    testWidgets('only apps with channels get the channels button', (
+      tester,
+    ) async {
+      await pump(tester);
+      expect(find.byKey(const Key('channels_com.alpha')), findsOneWidget);
+      expect(find.byKey(const Key('channels_com.zed')), findsNothing);
+    });
+
+    testWidgets('a channel never seen but excluded is still listed', (
+      tester,
+    ) async {
+      await pump(tester, excludedChannels: {'com.zed|ghost'});
+      expect(find.text('1 channel off'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('channels_com.zed')));
+      await tester.pumpAndSettle();
+      expect(find.text('ghost'), findsOneWidget);
+      expect(find.text('No saved notifications'), findsOneWidget);
+    });
+
+    testWidgets('switching a channel off adds the tag, on removes it', (
+      tester,
+    ) async {
+      final p = await pump(tester);
+      await tester.tap(find.byKey(const Key('channels_com.alpha')));
+      await tester.pumpAndSettle();
+      expect(find.text('3 notifications'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('channel_com.alpha|dl')));
+      await tester.pumpAndSettle();
+      expect(p.channelCalls, ['com.alpha|dl=false']);
+      expect(find.text('1 channel off'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('channel_com.alpha|dl')));
+      await tester.pumpAndSettle();
+      expect(p.channelCalls.last, 'com.alpha|dl=true');
+      expect(find.text('1 channel off'), findsNothing);
+    });
+
+    testWidgets('a failed save puts the switch back', (tester) async {
+      await pump(tester, failChannelSave: true);
+      await tester.tap(find.byKey(const Key('channels_com.alpha')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('channel_com.alpha|dl')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('channels_off_com.alpha')), findsNothing);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.byKey(const Key('channel_com.alpha|dl')),
+            )
+            .value,
+        isTrue,
+      );
     });
   });
 

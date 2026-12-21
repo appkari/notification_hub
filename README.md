@@ -47,7 +47,7 @@ For what the app does as built at 1.4.9 (requirements, data model, backend, priv
 1. **Permission Setup**: Grant notification access permission when first launching the app
 2. **Viewing Notifications**: All notifications are grouped by app in the main screen
 3. **Excluding Apps**: Long press on an app name to exclude it from notification capture
-4. **Managing Excluded Apps**: Go to settings to view and restore excluded apps
+4. **Managing apps and channels**: Open Manage Apps from settings to include or exclude an app, or switch single notification channels off (the app shows a "channels off" tag)
 5. **Dashboard**: Open Settings > Dashboard to see notifications per app, per day and by hour
 
 ### How to Exclude an App

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Provider;
 
+import '../models/notification_model.dart' show NotificationChannelInfo;
 import '../providers/notification_provider.dart' show NotificationProvider;
 
 import 'package:installed_apps/installed_apps.dart'
@@ -12,6 +13,7 @@ import 'dart:typed_data' show Uint8List;
 
 import '../services/icon_cache_service.dart' show IconCacheService;
 import '../theme/app_theme.dart';
+import '../utils/excluded_apps.dart' show pruneUninstalledApps;
 import '../utils/history_retention.dart'
     show appRetentionChoices, isShorterRetention, retentionLabel;
 
@@ -27,6 +29,9 @@ typedef InstalledAppsLoader =
       required bool excludeNonLaunchableApps,
       List<String>? packageNames,
     });
+
+/// Whether an app is installed; null when the check itself fails.
+typedef AppInstalledCheck = Future<bool?> Function(String packageName);
 
 /// Loads the icon of one app, or null when it has none.
 typedef AppIconLoader = Future<Uint8List?> Function(String packageName);
@@ -50,11 +55,13 @@ class AppManagementScreen extends StatefulWidget {
     super.key,
     this.appsLoader = loadInstalledApps,
     this.iconLoader = loadAppIcon,
+    this.installedCheck = InstalledApps.isAppInstalled,
   });
 
   /// Replaceable so tests do not need the platform plugin.
   final InstalledAppsLoader appsLoader;
   final AppIconLoader iconLoader;
+  final AppInstalledCheck installedCheck;
 
   @override
   State<AppManagementScreen> createState() => _AppManagementScreenState();
@@ -70,6 +77,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
   bool _showBackground = false;
   int _loadToken = 0;
   Set<String> _excludedApps = {};
+  Set<String> _excludedChannels = {};
   Set<String> _lowPriority = {};
   Map<String, int> _retention = {};
   bool _retentionUnreadable = false;
@@ -101,7 +109,19 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
         context,
         listen: false,
       );
-      final excludedApps = await provider.getExcludedApps();
+      var excludedApps = await provider.getExcludedApps();
+      if (!mounted || token != _loadToken) return;
+      // An excluded app that is no longer installed has no row to undo it
+      // from, so its exclusion is dropped. A failed check keeps it.
+      try {
+        excludedApps = await pruneUninstalledApps(
+          excludedApps,
+          widget.installedCheck,
+          provider.includeApp,
+        );
+      } catch (_) {}
+      if (!mounted || token != _loadToken) return;
+      final excludedChannels = await provider.getExcludedChannelKeys();
       if (!mounted || token != _loadToken) return;
       // Keep apps the user excluded visible even when they are system apps
       // hidden by the switch, so they can be included again.
@@ -116,6 +136,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
               );
       if (!mounted || token != _loadToken) return;
       _excludedApps = excludedApps;
+      _excludedChannels = excludedChannels;
       _lowPriority = {...provider.lowPriorityApps};
       final retention = await provider.getHistoryRetentionOverrides();
       if (!mounted || token != _loadToken) return;
@@ -274,6 +295,139 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
     });
   }
 
+  /// Channels of [packageName]: the ones seen in captured notifications, plus
+  /// excluded ones that were never seen (listed by id).
+  List<NotificationChannelInfo> _channelsOf(
+    String packageName,
+    List<NotificationChannelInfo> known,
+  ) {
+    final result = [
+      for (final c in known)
+        if (c.packageName == packageName) c,
+    ];
+    final seen = result.map((c) => c.storageKey).toSet();
+    final prefix = '$packageName|';
+    for (final key in _excludedChannels) {
+      if (!key.startsWith(prefix) || key.length == prefix.length) continue;
+      if (seen.contains(key)) continue;
+      final id = key.substring(prefix.length);
+      result.add(
+        NotificationChannelInfo(
+          packageName: packageName,
+          appName: '',
+          channelId: id,
+          channelName: id,
+          notificationCount: 0,
+        ),
+      );
+    }
+    result.sort(
+      (a, b) =>
+          a.channelName.toLowerCase().compareTo(b.channelName.toLowerCase()),
+    );
+    return result;
+  }
+
+  int _excludedChannelCount(String packageName) {
+    final prefix = '$packageName|';
+    return _excludedChannels
+        .where((k) => k.startsWith(prefix) && k.length > prefix.length)
+        .length;
+  }
+
+  /// Switches one channel at once and puts it back if saving fails.
+  Future<void> _setChannelEnabled(
+    NotificationChannelInfo channel,
+    bool enabled,
+    VoidCallback refreshSheet,
+  ) async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final key = channel.storageKey;
+    void apply(bool on) {
+      _excludedChannels = {..._excludedChannels};
+      on ? _excludedChannels.remove(key) : _excludedChannels.add(key);
+    }
+
+    setState(() => apply(enabled));
+    refreshSheet();
+    try {
+      await provider.setChannelEnabled(
+        packageName: channel.packageName,
+        channelId: channel.channelId,
+        enabled: enabled,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => apply(!enabled));
+      refreshSheet();
+    }
+  }
+
+  Future<void> _showChannels(AppInfo app) async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final known = provider.getKnownNotificationChannels();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheet) {
+            final channels = _channelsOf(app.packageName, known);
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.7,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ListTile(
+                      title: Text(
+                        '${app.name} channels',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      subtitle: const Text(
+                        'Turn a channel off to stop saving only that channel.',
+                      ),
+                    ),
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final channel in channels)
+                            SwitchListTile(
+                              key: Key('channel_${channel.storageKey}'),
+                              title: Text(channel.channelName),
+                              subtitle: Text(
+                                channel.notificationCount == 0
+                                    ? 'No saved notifications'
+                                    : '${channel.notificationCount} notification${channel.notificationCount == 1 ? '' : 's'}',
+                              ),
+                              value:
+                                  !_excludedChannels.contains(
+                                    channel.storageKey,
+                                  ),
+                              onChanged:
+                                  (on) => _setChannelEnabled(
+                                    channel,
+                                    on,
+                                    () => setSheet(() {}),
+                                  ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -297,6 +451,11 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final knownChannels =
+        Provider.of<NotificationProvider>(
+          context,
+          listen: false,
+        ).getKnownNotificationChannels();
     return Scaffold(
       appBar: AppBar(title: const Text('Manage Apps')),
       body: Column(
@@ -421,9 +580,25 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                               }
                             },
                           ),
-                          title: Text(
-                            app.name,
-                            style: Theme.of(context).textTheme.titleSmall,
+                          title: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  app.name,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.titleSmall,
+                                ),
+                              ),
+                              if (isSelected &&
+                                  _excludedChannelCount(app.packageName) >
+                                      0) ...[
+                                const SizedBox(width: AppSpace.s),
+                                _ChannelsOffTag(
+                                  key: Key('channels_off_${app.packageName}'),
+                                  count: _excludedChannelCount(app.packageName),
+                                ),
+                              ],
+                            ],
                           ),
                           onTap: () => _chooseRetention(app),
                           subtitle: Column(
@@ -441,6 +616,16 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              if (_channelsOf(
+                                app.packageName,
+                                knownChannels,
+                              ).isNotEmpty)
+                                IconButton(
+                                  key: Key('channels_${app.packageName}'),
+                                  tooltip: 'Notification channels',
+                                  icon: const Icon(Icons.tune),
+                                  onPressed: () => _showChannels(app),
+                                ),
                               IconButton(
                                 key: Key('low_priority_${app.packageName}'),
                                 tooltip:
@@ -545,6 +730,33 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
                     ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Marks an app where only some channels are off.
+class _ChannelsOffTag extends StatelessWidget {
+  const _ChannelsOffTag({super.key, required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        child: Text(
+          count == 1 ? '1 channel off' : '$count channels off',
+          style: Theme.of(
+            context,
+          ).textTheme.labelSmall?.copyWith(color: scheme.onSecondaryContainer),
+        ),
       ),
     );
   }
