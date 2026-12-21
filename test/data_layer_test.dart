@@ -74,6 +74,12 @@ class FakeService implements NotificationService {
   final signals = StreamController<Map<String, String>>.broadcast();
   Completer<void>? drainGate;
 
+  // The native queue: seq -> event. [queued] is what the test adds; a drain
+  // moves it here and hands out what was not handed out yet.
+  final native = <int, AppNotification>{};
+  int _seq = 0;
+  int _delivered = 0;
+
   @override
   Stream<AppNotification> get notificationsStream => controller.stream;
   @override
@@ -109,17 +115,29 @@ class FakeService implements NotificationService {
     calls.add('drainPendingEvents');
     await drainGate?.future;
     listenerAtDrain = controller.hasListener;
-    final count = queued.length;
     for (final n in queued) {
-      controller.add(n);
+      native[++_seq] = n;
     }
     queued.clear();
-    return PendingDrain(count: count, upToSeq: count == 0 ? null : 7);
+    final fresh = [
+      for (final e in native.entries)
+        if (e.key > _delivered) e,
+    ];
+    for (final e in fresh) {
+      controller.add(e.value.copyWith(pendingSeq: e.key));
+    }
+    if (fresh.isNotEmpty) _delivered = fresh.last.key;
+    return PendingDrain(
+      count: fresh.length,
+      upToSeq: fresh.isEmpty ? null : fresh.last.key,
+    );
   }
 
   @override
-  Future<void> ackPendingEvents(int upToSeq) async {
-    calls.add('ack $upToSeq');
+  Future<void> ackPendingEvents(int upToSeq, {bool redeliver = false}) async {
+    calls.add(redeliver ? 'ack $upToSeq redeliver' : 'ack $upToSeq');
+    native.removeWhere((seq, _) => seq <= upToSeq);
+    if (redeliver) _delivered = 0;
     onAck?.call();
   }
 
@@ -184,6 +202,9 @@ class MemStore implements NotificationStore, MessageStore {
   int clearNotificationsCalls = 0;
   int readFailures = 0;
   Duration historyInsertDelay = Duration.zero;
+
+  /// Makes [insertNotification] throw for the entries it returns true for.
+  bool Function(db.NotificationsCompanion entry)? failInsertWhere;
 
   static String k(String pkg, String id) => '$pkg|$id';
 
@@ -267,6 +288,9 @@ class MemStore implements NotificationStore, MessageStore {
 
   @override
   Future<void> insertNotification(db.NotificationsCompanion entry) async {
+    if (failInsertWhere?.call(entry) ?? false) {
+      throw StateError('database or disk is full');
+    }
     final stored =
         entry.rowId.present
             ? entry
@@ -853,7 +877,7 @@ void main() {
       expect(h.service.queued, isEmpty);
       expect(
         h.service.calls,
-        containsAllInOrder(['drainPendingEvents', 'ack 7']),
+        containsAllInOrder(['drainPendingEvents', 'ack 3']),
       );
       expect(storedAtAck, {'com.a|2'});
       expect(historyAtAck, {'com.a|1'});
@@ -876,8 +900,8 @@ void main() {
       h.service.onAck = () => storedAtAck = h.store.active.keys.toSet();
       h.service.queued.add(note('9', title: 'live'));
       h.service.signals.add({});
-      await until(() => h.service.calls.contains('ack 7'));
-      expect(h.service.calls, ['drainPendingEvents', 'ack 7']);
+      await until(() => h.service.calls.contains('ack 1'));
+      expect(h.service.calls, ['drainPendingEvents', 'ack 1']);
       expect(storedAtAck, {'com.a|9'});
       expect(h.provider.notifications.map((n) => n.title), ['live']);
     });
@@ -904,7 +928,7 @@ void main() {
       await settle(h.provider);
       expect(h.service.calls, [
         'drainPendingEvents',
-        'ack 7',
+        'ack 2',
         'drainPendingEvents',
       ]);
       expect(h.provider.notifications.map((n) => n.title).toSet(), {'a', 'b'});
@@ -944,6 +968,183 @@ void main() {
         expect(h.icons.cached, isEmpty);
       },
     );
+  });
+
+  group('queued events are acknowledged only after they were handled', () {
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 400 && !done(); i++) {
+        await pumpEventQueue();
+      }
+    }
+
+    List<String> acks(Harness h) =>
+        h.service.calls.where((c) => c.startsWith('ack')).toList();
+
+    Harness harness() {
+      // Retries by signal in these tests, not by timer.
+      NotificationProvider.replayRetryDelay = const Duration(hours: 1);
+      addTearDown(
+        () =>
+            NotificationProvider.replayRetryDelay = const Duration(seconds: 30),
+      );
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      return h;
+    }
+
+    Future<void> signal(Harness h) async {
+      final before = h.service.calls.length;
+      h.service.signals.add({});
+      await until(() => h.service.calls.length > before);
+      await settle(h.provider);
+    }
+
+    test(
+      'a failed save is not acknowledged and the event stays queued',
+      () async {
+        final h = harness();
+        h.store.failInsertWhere = (_) => true;
+        h.service.queued.add(note('1', title: 'lost?'));
+        await h.provider.testInitialize();
+        await settle(h.provider);
+        expect(acks(h), isEmpty);
+        expect(h.service.native.keys, [1]);
+        expect(h.store.active, isEmpty);
+      },
+    );
+
+    test('a later drain retries the event and then acknowledges it', () async {
+      final h = harness();
+      h.store.failInsertWhere = (_) => true;
+      h.service.queued.add(note('1', title: 'retry me'));
+      await h.provider.testInitialize();
+      await settle(h.provider);
+      expect(acks(h), isEmpty);
+
+      h.store.failInsertWhere = null;
+      await signal(h);
+      await until(() => h.service.native.isEmpty);
+      expect(h.service.native, isEmpty);
+      expect(acks(h).last, 'ack 1');
+      expect(h.provider.notifications.map((n) => n.title), ['retry me']);
+    });
+
+    test('a failed event holds back the ack of later events, which are '
+        'saved once and not handled again', () async {
+      final h = harness();
+      h.store.failInsertWhere = (e) => e.title.value == 'poison';
+      h.service.queued.addAll([
+        note('1', title: 'first'),
+        note('2', title: 'poison'),
+        note('3', title: 'third'),
+      ]);
+      await h.provider.testInitialize();
+      await settle(h.provider);
+      // Only the event before the failed one is acknowledged.
+      expect(acks(h), ['ack 1']);
+      expect(h.service.native.keys, [2, 3]);
+      expect(h.store.active.values.map((e) => e.title.value).toSet(), {
+        'first',
+        'third',
+      });
+
+      h.store.failInsertWhere = null;
+      await signal(h);
+      await until(() => h.service.native.isEmpty);
+      expect(h.service.native, isEmpty);
+      expect(h.provider.notifications.map((n) => n.title).toSet(), {
+        'first',
+        'poison',
+        'third',
+      });
+      expect(h.store.active, hasLength(3));
+    });
+
+    test('a poison event is given up after three attempts and does not '
+        'block the events behind it', () async {
+      final h = harness();
+      h.store.failInsertWhere = (e) => e.title.value == 'poison';
+      h.service.queued.addAll([
+        note('1', title: 'poison'),
+        note('2', title: 'after'),
+      ]);
+      await h.provider.testInitialize();
+      await settle(h.provider);
+      expect(acks(h), isEmpty);
+      await signal(h);
+      expect(h.service.native.keys, [1, 2]);
+      await signal(h);
+      await until(() => h.service.native.isEmpty);
+      // The third failure gives the event up: both are acknowledged.
+      expect(h.service.native, isEmpty);
+      expect(acks(h).last, 'ack 2');
+      expect(h.store.active.values.map((e) => e.title.value), ['after']);
+
+      // Nothing is tried again.
+      final drains = h.service.calls.where((c) => c == 'drainPendingEvents');
+      await settle(h.provider);
+      expect(
+        h.service.calls.where((c) => c == 'drainPendingEvents'),
+        hasLength(drains.length),
+      );
+    });
+
+    test('an event that failed after its row was saved does not make a '
+        'second row when it is retried', () async {
+      final h = harness();
+      var failures = 1;
+      h.service.onSavedRemoval = () {
+        if (failures-- > 0) throw StateError('tray failed');
+      };
+      h.service.queued.add(note('1', title: 'half').copyWith(key: 'k1'));
+      await h.provider.testInitialize();
+      await settle(h.provider);
+      expect(acks(h), isEmpty);
+      expect(h.store.active, hasLength(1));
+
+      await signal(h);
+      await until(() => h.service.native.isEmpty);
+      expect(h.service.native, isEmpty);
+      expect(h.store.active, hasLength(1));
+      expect(h.provider.notifications, hasLength(1));
+    });
+
+    test(
+      'an event a rule dropped counts as handled and is acknowledged',
+      () async {
+        final h = harness();
+        await h.provider.addRule(
+          rule({
+            'action': 'ignore',
+            'anyWords': ['spam'],
+          }),
+        );
+        h.service.queued.add(note('1', title: 'spam spam'));
+        await h.provider.testInitialize();
+        await settle(h.provider);
+        expect(acks(h), ['ack 1']);
+        expect(h.service.native, isEmpty);
+        expect(h.store.active, isEmpty);
+      },
+    );
+
+    test('a failed event is tried again after the retry delay', () async {
+      NotificationProvider.replayRetryDelay = const Duration(milliseconds: 10);
+      addTearDown(
+        () =>
+            NotificationProvider.replayRetryDelay = const Duration(seconds: 30),
+      );
+      final h = Harness();
+      addTearDown(h.provider.dispose);
+      h.store.failInsertWhere = (_) => true;
+      h.service.queued.add(note('1', title: 'later'));
+      await h.provider.testInitialize();
+      await settle(h.provider);
+      h.store.failInsertWhere = null;
+      await until(() => h.service.native.isEmpty);
+      expect(h.service.native, isEmpty);
+      expect(h.provider.notifications.map((n) => n.title), ['later']);
+    });
   });
 
   group('shade removal follows the keep decision', () {
