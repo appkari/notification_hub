@@ -55,14 +55,14 @@ void main() {
       calls.lastWhere((c) => c.method == 'updateKeepaliveSetting').arguments
           as Map;
 
-  test('on start the keepalive is off when nothing is stored', () async {
+  test('on start the keepalive is on when nothing is stored', () async {
     final service = NotificationService();
-    await service.updateKeepaliveSetting(true);
+    await service.updateKeepaliveSetting(false);
     calls.clear();
     SharedPreferences.setMockInitialValues({});
     await startUp();
-    expect(service.keepaliveEnabled, isFalse);
-    expect(lastKeepalivePush()['enabled'], isFalse);
+    expect(service.keepaliveEnabled, isTrue);
+    expect(lastKeepalivePush()['enabled'], isTrue);
   });
 
   test('on start the stored keepalive choice is pushed to native', () async {

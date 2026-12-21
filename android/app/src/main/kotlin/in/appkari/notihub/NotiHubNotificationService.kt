@@ -111,7 +111,17 @@ class NotiHubNotificationService : NotificationListenerService() {
             prefs.edit().putBoolean(TRAY_KEY, remove).apply()
             val service = instance
             val sweep = TraySweepPolicy.shouldSweep(previous, remove, isListening, service != null)
-            if (sweep) service?.sweepTrayIntoApp()
+            // Off the main thread: the sweep waits on the capture worker for every
+            // notification in the shade, and a full shade could reach the ANR limit.
+            if (sweep && service != null) {
+                sweepExecutor.execute {
+                    try {
+                        service.sweepTrayIntoApp()
+                    } catch (e: Exception) {
+                        Log.e("NotiHubService", "Tray sweep failed: ${e.message}")
+                    }
+                }
+            }
             return sweep
         }
         // The "stopped" notice waits for the listener to stay away for a while. The policy
@@ -195,6 +205,8 @@ class NotiHubNotificationService : NotificationListenerService() {
         private const val DEBOUNCE_MS = 300L
         private const val MAX_PENDING_INTENTS = 300
         private const val WORKER_WAIT_MS = 5000L
+        // One sweep at a time, never on the main thread.
+        private val sweepExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
         private const val ICON_PX = 96
 
         // Apps and channels the user excluded. Their notifications are never saved,

@@ -178,10 +178,10 @@ class NotiHubKeepaliveService : Service() {
                 .apply()
         }
 
-        /** The optional "keep the app alive" setting. Off until the user turns it on. */
+        /** The optional "keep the app alive" setting. On until the user turns it off. */
         fun isKeepaliveEnabled(context: Context): Boolean {
             return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(PREF_KEEPALIVE_ENABLED, false)
+                .getBoolean(PREF_KEEPALIVE_ENABLED, true)
         }
 
         /** Stores the setting and starts or stops the service to match. */
