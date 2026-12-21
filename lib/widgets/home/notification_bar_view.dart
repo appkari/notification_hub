@@ -11,9 +11,9 @@ import '../motion.dart' show FadeSlideIn;
 import '../app_icon.dart' show AppIcon;
 import '../section_header.dart' show SectionHeader;
 
-/// The silent and ongoing notifications in the notification bar, shown below
-/// the saved notifications. Tapping a silent one saves it in Notification Hub
-/// and removes it from the notification bar. Ongoing ones can be snoozed.
+/// The ongoing notifications in the notification bar, shown below the saved
+/// notifications. Android does not let apps remove them, so they can be
+/// snoozed here.
 class NotificationBarView extends StatefulWidget {
   const NotificationBarView({super.key});
 
@@ -24,8 +24,6 @@ class NotificationBarView extends StatefulWidget {
 class NotificationBarViewState extends State<NotificationBarView> {
   List<TrayNotification>? _active;
   TraySnapshot? _snapshot;
-  Set<String> _excludedApps = {};
-  Set<String> _excludedChannels = {};
   List<SnoozedNotification> _snoozed = [];
   int _lastSavedCount = -1;
 
@@ -41,16 +39,12 @@ class NotificationBarViewState extends State<NotificationBarView> {
   Future<void> _load() async {
     final provider = Provider.of<NotificationProvider>(context, listen: false);
     final snapshot = await provider.notificationService.getTraySnapshot();
-    final excludedApps = await provider.getExcludedApps();
-    final excludedChannels = await provider.getExcludedChannelKeys();
     final snoozed = await _currentSnoozed(provider, snapshot);
     if (!mounted) return;
     setState(() {
       _snoozed = snoozed;
       _snapshot = snapshot;
       _active = snapshot.items.where((n) => !_isOwn(n)).toList();
-      _excludedApps = excludedApps;
-      _excludedChannels = excludedChannels;
     });
   }
 
@@ -71,50 +65,6 @@ class NotificationBarViewState extends State<NotificationBarView> {
             .toList();
     if (kept.length != stored.length) await service.saveSnoozed(kept);
     return kept;
-  }
-
-  bool _isExcluded(NotificationProvider provider, TrayNotification n) {
-    if (_excludedApps.contains(n.packageName)) return true;
-    final channelId = n.channelId;
-    return channelId != null &&
-        _excludedChannels.contains(
-          provider.notificationService.excludedChannelKey(
-            n.packageName,
-            channelId,
-          ),
-        );
-  }
-
-  bool _canMove(NotificationProvider provider, TrayNotification n) =>
-      n.canRemove && !_isExcluded(provider, n);
-
-  Future<void> _move(
-    NotificationProvider provider,
-    List<TrayNotification> items,
-  ) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final movable = items.where((n) => _canMove(provider, n)).toList();
-    if (movable.isEmpty) return;
-    final moved = await provider.notificationService.moveActiveToApp(
-      movable.map((n) => n.key),
-    );
-    if (!mounted) return;
-    setState(
-      () => _active = _active?.where((n) => !moved.contains(n.key)).toList(),
-    );
-    final skipped = movable.length - moved.length;
-    messenger
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            moved.isEmpty
-                ? 'Could not remove them from the notification bar'
-                : '${moved.length} removed from the notification bar and saved in Notification Hub'
-                    '${skipped > 0 ? ' ($skipped could not be moved)' : ''}',
-          ),
-        ),
-      );
   }
 
   Future<Duration?> _pickDuration() => showModalBottomSheet<Duration>(
@@ -235,32 +185,12 @@ class NotificationBarViewState extends State<NotificationBarView> {
             ),
           );
         }
-        final silent = active.where((n) => n.canRemove && n.isSilent).toList();
         final ongoing =
             active.where((n) => !n.canRemove && n.isOngoing).toList();
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (silent.isNotEmpty) ...[
-              SectionHeader(
-                title: 'Silent',
-                count: silent.length,
-                subtitle:
-                    'No sound. Tap one to save it here and remove it from the notification bar.',
-                trailing: Tooltip(
-                  message: 'Remove all silent from the notification bar',
-                  child: TextButton(
-                    onPressed:
-                        silent.any((n) => _canMove(provider, n))
-                            ? () => _move(provider, silent)
-                            : null,
-                    child: const Text('Save all'),
-                  ),
-                ),
-              ),
-              for (final n in silent) _tile(provider, n),
-            ],
             if (ongoing.isNotEmpty || _snoozed.isNotEmpty) ...[
               SectionHeader(
                 title: 'Ongoing',
@@ -388,21 +318,13 @@ class NotificationBarViewState extends State<NotificationBarView> {
   }
 
   Widget _tile(NotificationProvider provider, TrayNotification n) {
-    final excluded = _isExcluded(provider, n);
-    final blocked = !n.canRemove;
-    final note =
-        blocked
-            ? 'Ongoing - tap to snooze it for 7 days'
-            : excluded
-            ? 'This app is excluded in Manage Apps, so it would not be saved.'
-            : null;
     final meta = [
       [
         n.appName,
         if (n.channelName != null) n.channelName!,
         'Importance: ${n.importanceLabel}',
       ].join(' - '),
-      if (note != null) note,
+      'Ongoing - tap to snooze it',
     ].join('\n');
 
     return _row(
@@ -412,30 +334,12 @@ class NotificationBarViewState extends State<NotificationBarView> {
       title: n.title,
       body: n.body,
       meta: meta,
-      trailing:
-          blocked
-              ? IconButton(
-                icon: const Icon(Icons.settings_outlined),
-                tooltip: 'Open notification settings',
-                onPressed:
-                    () => _openSettings(provider, n.packageName, n.channelId),
-              )
-              : Padding(
-                padding: const EdgeInsets.all(12),
-                child: Icon(
-                  Icons.archive_outlined,
-                  color:
-                      excluded
-                          ? Theme.of(context).disabledColor
-                          : Theme.of(context).colorScheme.onSurface,
-                ),
-              ),
-      onTap:
-          blocked
-              ? () => _snooze(provider, [n])
-              : excluded
-              ? null
-              : () => _move(provider, [n]),
+      trailing: IconButton(
+        icon: const Icon(Icons.settings_outlined),
+        tooltip: 'Open notification settings',
+        onPressed: () => _openSettings(provider, n.packageName, n.channelId),
+      ),
+      onTap: () => _snooze(provider, [n]),
     );
   }
 }

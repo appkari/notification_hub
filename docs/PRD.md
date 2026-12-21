@@ -177,7 +177,7 @@ Behavior
 - A draggable round "Clear All" button (remembers its position, `clearButtonPosition`) clears everything after a confirmation. Snoozed and quiet-hours-held items are not cleared.
 - Search field filters by title, text or app name (every word must match; the body is ignored while hidden by privacy, 6.14).
 - Digest card at the top when quiet hours hold items (6.7).
-- Below the saved notifications, a "Silent" and an "Ongoing" section list what is currently in the shade (6.3).
+- Below the saved notifications, an "Ongoing" section lists the notifications in the shade that the user cannot dismiss (6.3).
 - Bulk select: long press starts selection; app bar offers select all, save or unsave, share, dismiss and details. Search is locked while selecting.
 - Error state with Retry when the database read fails (one automatic retry first).
 - First launch shows a permission request widget and an access sheet ("Allow access", "Not now").
@@ -189,13 +189,12 @@ Acceptance criteria
 - Bulk save marks every selected message; bulk dismiss moves them all to history.
 - A failed database read shows Retry and does not show an empty inbox as if nothing existed.
 
-### 6.3 Silent and ongoing sections
+### 6.3 Ongoing section
 
-Status: shipped in 1.4.0 (PR #32).
+Status: shipped in 1.4.0 (PR #32). The "Silent" section that shipped with it was removed: silent notifications are treated like any other and are no longer listed separately.
 
-- "Silent" lists silent (importance LOW or below) removable notifications currently in the shade. Tapping one saves it in Notification Hub and removes it from the shade. A "Save all" action moves every silent one.
-- "Ongoing" lists notifications Android does not let apps remove (ongoing or foreground-service flags). Tapping one asks to snooze it (default 7 days) using Android's snooze API; Android may refuse. Snoozed ones stay listed with their return time. A button opens the app's Android notification settings.
-- Acceptance: a silent notification moved this way no longer appears in the shade and appears as a saved item; an ongoing notification is never removed by the app.
+- "Ongoing" lists notifications the user cannot dismiss: those with the ongoing, no-clear or foreground-service flag. On Android 14 and later a foreground-service notification is listed only when it is a call or media notification, because users can dismiss the others (for example a browser download). Tapping one asks to snooze it (default 7 days) using Android's snooze API; Android may refuse. Snoozed ones stay listed with their return time. A button opens the app's Android notification settings.
+- Acceptance: a dismissable notification is not listed; an ongoing notification is never removed by the app.
 
 ### 6.4 Snooze
 
@@ -725,7 +724,7 @@ PR numbers are merged PRs in `appkari/notification_hub`. Issues #6, #7, #8 and #
 | Instant toggle for remove-if-source-removes | #7 | #9 |
 | Debounce ongoing and frequent updates | #8 | #10, #22 |
 | Early hardening: memory leak, LRU icon cache, ordering and indexes, pending intents, excluded filters, collisions | | #12 to #31 |
-| Silent and ongoing sections | | #32 |
+| Ongoing section (the Silent section was removed) | | #32 |
 | Release 1.4.0 to 1.4.3, Play Billing 9.1.0, Flutter 3.50.3 | | #33 to #37 |
 | Alpha promotion workflow, docs | | #38 to #42 |
 | History search, OTP copy, channel controls, excluded app remove, broader code detection | | #44, #45, #46 |
