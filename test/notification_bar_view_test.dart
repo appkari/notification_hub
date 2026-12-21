@@ -312,8 +312,9 @@ void main() {
     Future<void> pumpWithStored(
       WidgetTester tester,
       List<Map<String, Object?>> stored,
-      List<Object?>? Function()? android,
-    ) async {
+      List<Object?>? Function()? android, {
+      DateTime Function()? clock,
+    }) async {
       mockNative(tester);
       SharedPreferences.setMockInitialValues({
         'snoozedOngoing': storedSnoozed(stored),
@@ -327,7 +328,9 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<NotificationProvider>.value(
           value: provider,
-          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
+          child: MaterialApp(
+            home: Scaffold(body: NotificationBarView(clock: clock)),
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -365,17 +368,54 @@ void main() {
       // The one the app snoozed has its return time, the other does not.
       expect(find.textContaining('Snoozed till'), findsOneWidget);
       expect(find.textContaining('Snoozed', findRichText: true), findsWidgets);
-      // Not snoozed any more: gone from the saved record too.
-      expect(await savedKeys(), ['kept']);
+      // Not listed by Android: hidden, but its record stays until it expires.
+      expect(await savedKeys(), ['kept', 'gone']);
     });
 
-    testWidgets('nothing snoozed on Android clears the whole record', (
+    testWidgets(
+      'an empty list from Android hides entries but keeps the record',
+      (tester) async {
+        await pumpWithStored(tester, [record('a', 'A title', soon)], () => []);
+
+        expect(find.text('A title'), findsNothing);
+        expect(await savedKeys(), ['a']);
+      },
+    );
+
+    testWidgets('an entry Android lists again later is shown again', (
       tester,
     ) async {
       await pumpWithStored(tester, [record('a', 'A title', soon)], () => []);
-
       expect(find.text('A title'), findsNothing);
-      expect(await savedKeys(), isEmpty);
+
+      androidSnoozed = () => [_tray('a', 'com.a', 'A title', silent: true)];
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: _ListeningProvider(),
+          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('A title'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
+      expect(await savedKeys(), ['a']);
+    });
+
+    testWidgets('an expired entry is pruned, a live one is kept', (
+      tester,
+    ) async {
+      await pumpWithStored(tester, [
+        record(
+          'old',
+          'Old title',
+          DateTime.now().subtract(const Duration(hours: 1)),
+        ),
+        record('live', 'Live title', soon),
+      ], () => []);
+
+      expect(await savedKeys(), ['live']);
     });
 
     testWidgets('an older native side keeps the app record', (tester) async {
@@ -386,20 +426,122 @@ void main() {
       expect(await savedKeys(), ['a']);
     });
 
-    testWidgets('one Android has not listed yet stays right after snoozing', (
-      tester,
-    ) async {
-      await pumpWithStored(tester, [], () => []);
-
+    Future<void> snoozeOngoing(WidgetTester tester) async {
       await tester.tap(find.text('Ongoing title'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('1 hour'));
       await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
+      await tester.pump();
+    }
 
-      // Android reports an empty snoozed list, as if it had not caught up.
+    Future<Map<String, Object?>> savedRecord() async {
+      final prefs = await SharedPreferences.getInstance();
+      return ((jsonDecode(prefs.getString('snoozedOngoing')!) as List).single
+              as Map)
+          .cast<String, Object?>();
+    }
+
+    int loads() =>
+        calls
+            .where((c) => c.method == NotificationService.getActiveMethod)
+            .length;
+
+    testWidgets('a snooze Android has not listed stays visible, then hides', (
+      tester,
+    ) async {
+      var fakeNow = DateTime.now();
+      await pumpWithStored(tester, [], () => [], clock: () => fakeNow);
+
+      await snoozeOngoing(tester);
+      // Android lists nothing yet: the fresh snooze is still shown.
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Snoozed till'), findsOneWidget);
+      expect((await savedRecord())['snoozedAt'], isNotNull);
+
+      // A delayed reload looks again, without any user action.
+      final before = loads();
+      await tester.pump(const Duration(seconds: 6));
+      expect(loads(), greaterThan(before));
+      expect(find.text('Ongoing title'), findsOneWidget);
+
+      // After the grace period Android still lists nothing: hidden, but the
+      // record is kept, and a second reload does this by itself.
+      fakeNow = fakeNow.add(const Duration(minutes: 3));
+      await tester.pump(const Duration(minutes: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('Ongoing title'), findsNothing);
+      expect((await savedRecord())['key'], 'ongoing-key');
+    });
+
+    testWidgets('a late listing by Android is picked up by the reload', (
+      tester,
+    ) async {
+      var fakeNow = DateTime.now();
+      var listed = false;
+      await pumpWithStored(
+        tester,
+        [],
+        () =>
+            listed
+                ? [
+                  _tray(
+                    'ongoing-key',
+                    'com.ongoing',
+                    'Ongoing title',
+                    silent: true,
+                  ),
+                ]
+                : [],
+        clock: () => fakeNow,
+      );
+      await snoozeOngoing(tester);
+      listed = true;
+      fakeNow = fakeNow.add(const Duration(minutes: 3));
+      await tester.pump(const Duration(minutes: 3));
+      await tester.pumpAndSettle();
+      // Listed by Android, so it stays after the grace period.
+      expect(find.text('Ongoing title'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
+    });
+
+    testWidgets('a snooze survives a restart within the grace period', (
+      tester,
+    ) async {
+      await pumpWithStored(tester, [], () => []);
+      await snoozeOngoing(tester);
+      expect((await savedRecord())['key'], 'ongoing-key');
+
+      // The app restarts (a fresh view) right away; Android lists nothing yet.
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: _ListeningProvider(),
+          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect((await savedRecord())['key'], 'ongoing-key');
+      expect(find.text('Ongoing title'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
+    });
+
+    testWidgets('an entry back in the bar wins over a stale record', (
+      tester,
+    ) async {
+      // 'ongoing-key' is active in the mocked bar and also in the record.
+      await pumpWithStored(tester, [
+        record('ongoing-key', 'Ongoing title', soon),
+      ], () => []);
+      expect(find.textContaining('Snoozed till'), findsNothing);
+      expect(await savedKeys(), isEmpty);
+
+      // Same with an older native side (no list from Android).
+      await tester.pumpWidget(const SizedBox());
+      await pumpWithStored(tester, [
+        record('ongoing-key', 'Ongoing title', soon),
+      ], null);
+      expect(find.textContaining('Snoozed till'), findsNothing);
+      expect(await savedKeys(), isEmpty);
     });
 
     testWidgets('ongoing is snoozed and stays listed', (tester) async {
@@ -418,6 +560,8 @@ void main() {
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Snoozed till'), findsOneWidget);
       expect(find.text('Ongoing'), findsOneWidget);
+      // Let the delayed reloads run.
+      await tester.pump(const Duration(minutes: 3));
     });
   });
 }

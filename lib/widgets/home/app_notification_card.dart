@@ -161,11 +161,20 @@ class AppNotificationCardState extends State<AppNotificationCard> {
                 subtitle: Text(channelLabel),
                 onTap: () async {
                   Navigator.pop(context);
-                  await provider.setChannelEnabled(
-                    packageName: widget.packageName,
-                    channelId: channelId,
-                    enabled: false,
-                  );
+                  try {
+                    await provider.setChannelEnabled(
+                      packageName: widget.packageName,
+                      channelId: channelId,
+                      enabled: false,
+                    );
+                  } catch (_) {
+                    messenger.showSnackBar(
+                      const SnackBar(
+                        content: Text('Could not save the channel setting'),
+                      ),
+                    );
+                    return;
+                  }
                   if (!mounted) return;
                   messenger.showSnackBar(
                     SnackBar(
