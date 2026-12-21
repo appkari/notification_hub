@@ -211,7 +211,10 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "ackPendingEvents" -> {
                     val upTo = call.argument<Number>("upToSeq")?.toLong() ?: 0L
-                    NotiHubNotificationService.pendingQueue(this).acknowledge(upTo)
+                    val ackQueue = NotiHubNotificationService.pendingQueue(this)
+                    ackQueue.acknowledge(upTo)
+                    // Events Dart failed to save stay queued; send them again on the next drain.
+                    if (call.argument<Boolean>("redeliver") == true) ackQueue.resetDelivered()
                     result.success(null)
                 }
                 "stopListening" -> {

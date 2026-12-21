@@ -142,7 +142,7 @@ Behavior
 
 6.1.1 Pending event queue
 - `PendingEventQueue.kt`: JSON lines in `notihub_pending_events.jsonl`, each with an increasing `seq`. Max 500 events (trimmed to 400), max age 24 hours, strings capped at 2000 characters, corrupt lines skipped, one background thread for all file work.
-- Dart drains the queue at start, processes events through the serial queue, and acknowledges only after processing (`drainPendingEvents`, `ackPendingEvents`). Events older than one day are not replayed (`pendingEventMaxAge`).
+- Dart drains the queue at start and on each native signal, processes events through the serial queue, and acknowledges an event only when handling it succeeded: saved, or dropped on purpose by a rule or an exclusion (`drainPendingEvents`, `ackPendingEvents`). Live events use the same path. Acks are by sequence number, so an event whose handling threw (a failed database write) is not acknowledged and neither is any later event; they stay in the file, the native side sends them again (`redeliver`) at the next drain, and a retry runs after 30 seconds. Events already handled are not run again. After 3 failed attempts (`NativeQueueDrain.maxAttempts`, counted per app start) the event is logged and dropped, so one event that can never be saved does not hold back the others. Events older than one day are not replayed (`pendingEventMaxAge`).
 - A replayed event is judged by the time it was posted (rules hours, quiet hours), and an older replayed post never overwrites a newer stored row.
 
 Edge cases

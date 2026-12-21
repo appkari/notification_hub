@@ -69,8 +69,10 @@ class RecordingService implements NotificationService {
   }
 
   @override
-  Future<void> ackPendingEvents(int upToSeq) async {
-    log.add('service.ack $upToSeq');
+  Future<void> ackPendingEvents(int upToSeq, {bool redeliver = false}) async {
+    log.add(
+      redeliver ? 'service.ack $upToSeq redeliver' : 'service.ack $upToSeq',
+    );
   }
 
   @override

@@ -24,6 +24,11 @@ class AppNotification {
   /// True for an event replayed from the Android queue. Not stored.
   final bool fromQueue;
 
+  /// Sequence number the Android queue gave this event, so the replay can
+  /// acknowledge it once handled. Null for an event that did not come from the
+  /// queue. Not stored and not part of [toMap].
+  final int? pendingSeq;
+
   AppNotification({
     required this.id,
     required this.packageName,
@@ -40,6 +45,7 @@ class AppNotification {
     this.fromQueue = false,
     this.saved = false,
     this.rowId,
+    this.pendingSeq,
   });
 
   /// Names this row in lists and selections. Two rows can share a package and
@@ -73,6 +79,7 @@ class AppNotification {
       channelName: map['channelName']?.toString(),
       fromQueue: map['fromQueue'] == true,
       saved: map['saved'] == true,
+      pendingSeq: map['seq'] is int ? map['seq'] as int : null,
     );
   }
 
@@ -109,6 +116,7 @@ class AppNotification {
     String? channelName,
     bool? saved,
     int? rowId,
+    int? pendingSeq,
     bool clearKey = false,
   }) {
     return AppNotification(
@@ -127,6 +135,7 @@ class AppNotification {
       fromQueue: fromQueue,
       saved: saved ?? this.saved,
       rowId: rowId ?? this.rowId,
+      pendingSeq: pendingSeq ?? this.pendingSeq,
     );
   }
 }

@@ -189,7 +189,8 @@ class NotificationService {
   /// running, oldest first, through the same path as live events. The caller
   /// must already be subscribed to [notificationsStream], because that stream
   /// drops events with no listener. This does not delete anything natively:
-  /// call [ackPendingEvents] once the replayed events have been processed.
+  /// call [ackPendingEvents] once the replayed events have been handled
+  /// successfully (saved, or dropped on purpose by a rule or exclusion).
   /// When [PendingDrain.ready] is false, more events were queued meanwhile and
   /// the caller should drain again.
   Future<PendingDrain> drainPendingEvents({
@@ -215,7 +216,9 @@ class NotificationService {
         if (event is! Map) continue;
         final data = Map<dynamic, dynamic>.from(event);
         final method = data.remove('method');
-        final seq = data.remove('seq');
+        // The seq stays in the data: the event carries it to the provider, which
+        // reports back whether handling it worked.
+        final seq = data['seq'];
         if (seq is int && (upToSeq == null || seq > upToSeq)) upToSeq = seq;
         // Queued while this app was running: a live event, not a replay.
         final live = data.remove('live') == true;
@@ -252,12 +255,15 @@ class NotificationService {
     return const PendingDrain(ready: true);
   }
 
-  /// Tells the native side the events up to [upToSeq] were processed, so it can
-  /// delete them.
-  Future<void> ackPendingEvents(int upToSeq) async {
+  /// Tells the native side the events up to [upToSeq] were handled, so it can
+  /// delete them. With [redeliver] it also sends the events that stay (they
+  /// failed) again with the next [drainPendingEvents]; it normally hands out
+  /// each event once per app start.
+  Future<void> ackPendingEvents(int upToSeq, {bool redeliver = false}) async {
     try {
       await _notificationChannel.invokeMethod<void>('ackPendingEvents', {
         'upToSeq': upToSeq,
+        'redeliver': redeliver,
       });
     } on PlatformException catch (e) {
       debugPrint(
