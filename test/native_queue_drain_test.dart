@@ -7,7 +7,10 @@ import 'package:notihub/services/notification_service.dart' show PendingDrain;
 import 'support/recording_service.dart';
 
 class _Rig {
-  _Rig({Duration flushTimeout = const Duration(seconds: 5)}) {
+  _Rig({
+    Duration flushTimeout = const Duration(seconds: 5),
+    Duration retryDelay = const Duration(hours: 1),
+  }) {
     service = RecordingService(log);
     drain = NativeQueueDrain(
       service: service,
@@ -19,6 +22,7 @@ class _Rig {
       },
       isDisposed: () => disposed,
       flushTimeout: () => flushTimeout,
+      retryDelay: retryDelay,
     );
   }
 
@@ -133,8 +137,8 @@ void main() {
     test('the next drain asks for the failed events again', () async {
       final r = _Rig();
       r.service.drains.addAll([
-        const PendingDrain(upToSeq: 9),
-        const PendingDrain(upToSeq: 9),
+        const PendingDrain(upToSeq: 9, seqs: [4, 9]),
+        const PendingDrain(upToSeq: 9, seqs: [4, 9]),
       ]);
       r.beforeSerial = () => r.drain.eventFailed(4);
       await r.drain.drainNativeQueue();
@@ -152,6 +156,61 @@ void main() {
       ]);
     });
 
+    test('a failed event the native side replaced stops blocking the ack and '
+        'no retry stays armed', () async {
+      final r = _Rig(retryDelay: const Duration(milliseconds: 5));
+      r.service.drains.addAll([
+        const PendingDrain(upToSeq: 5, seqs: [5]),
+        // Seq 5 was replaced by a newer post of the same tray key.
+        const PendingDrain(upToSeq: 9, seqs: [9]),
+      ]);
+      r.beforeSerial = () => r.drain.eventFailed(5);
+      await r.drain.drainNativeQueue();
+      expect(r.drain.retryArmed, isTrue);
+      r.beforeSerial = () => r.drain.eventHandled(9);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(r.log, [
+        'service.drain force=false',
+        'serial',
+        'service.ack 4',
+        'service.ack 0 redeliver',
+        'service.drain force=false',
+        'serial',
+        'service.ack 9',
+      ]);
+      expect(r.drain.retryArmed, isFalse);
+      // Nothing is drained again by a timer.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(r.service.forceArgs, hasLength(2));
+    });
+
+    test(
+      'a failed event that is gone and not replaced clears the retry',
+      () async {
+        final r = _Rig(retryDelay: const Duration(milliseconds: 5));
+        r.service.drains.addAll([
+          const PendingDrain(upToSeq: 5, seqs: [5]),
+          const PendingDrain(),
+        ]);
+        r.beforeSerial = () => r.drain.eventFailed(5);
+        await r.drain.drainNativeQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(r.drain.retryArmed, isFalse);
+        expect(r.drain.isRetry(5), isFalse);
+        expect(r.service.forceArgs, hasLength(2));
+      },
+    );
+
+    test('dispose stops the retry timer', () async {
+      final r = _Rig(retryDelay: const Duration(milliseconds: 5));
+      r.service.drains.add(const PendingDrain(upToSeq: 5, seqs: [5]));
+      r.beforeSerial = () => r.drain.eventFailed(5);
+      await r.drain.drainNativeQueue();
+      r.drain.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(r.service.forceArgs, hasLength(1));
+    });
+
     test('handled events are skipped when sent again', () async {
       final r = _Rig();
       expect(r.drain.shouldSkip(5), isFalse);
@@ -163,7 +222,7 @@ void main() {
     test('an event is given up after maxAttempts failures', () async {
       final r = _Rig();
       r.service.drains.addAll(
-        List.generate(5, (_) => const PendingDrain(upToSeq: 8)),
+        List.generate(5, (_) => const PendingDrain(upToSeq: 8, seqs: [8])),
       );
       r.beforeSerial = () => r.drain.eventFailed(8);
       await r.drain.drainNativeQueue();
