@@ -295,6 +295,7 @@ class SnoozedNotification {
     required this.until,
     this.channelId,
     this.channelName,
+    this.snoozedAt,
   });
 
   final String key;
@@ -306,17 +307,24 @@ class SnoozedNotification {
   final String? channelId;
   final String? channelName;
 
-  factory SnoozedNotification.from(TrayNotification n, DateTime? until) =>
-      SnoozedNotification(
-        key: n.key,
-        packageName: n.packageName,
-        appName: n.appName,
-        title: n.title,
-        body: n.body,
-        until: until,
-        channelId: n.channelId,
-        channelName: n.channelName,
-      );
+  /// When the app snoozed it. Null in records saved by older versions.
+  final DateTime? snoozedAt;
+
+  factory SnoozedNotification.from(
+    TrayNotification n,
+    DateTime? until, {
+    DateTime? snoozedAt,
+  }) => SnoozedNotification(
+    snoozedAt: snoozedAt,
+    key: n.key,
+    packageName: n.packageName,
+    appName: n.appName,
+    title: n.title,
+    body: n.body,
+    until: until,
+    channelId: n.channelId,
+    channelName: n.channelName,
+  );
 
   /// The same notification with no known return time.
   SnoozedNotification withoutUntil() => SnoozedNotification(
@@ -328,6 +336,7 @@ class SnoozedNotification {
     until: null,
     channelId: channelId,
     channelName: channelName,
+    snoozedAt: snoozedAt,
   );
 
   Map<String, Object?> toJson() => {
@@ -339,6 +348,7 @@ class SnoozedNotification {
     'until': until?.millisecondsSinceEpoch,
     'channelId': channelId,
     'channelName': channelName,
+    'snoozedAt': snoozedAt?.millisecondsSinceEpoch,
   };
 
   static SnoozedNotification? fromJson(Object? raw) {
@@ -355,6 +365,10 @@ class SnoozedNotification {
       until: DateTime.fromMillisecondsSinceEpoch(until),
       channelId: raw['channelId'] as String?,
       channelName: raw['channelName'] as String?,
+      snoozedAt:
+          raw['snoozedAt'] is int
+              ? DateTime.fromMillisecondsSinceEpoch(raw['snoozedAt'] as int)
+              : null,
     );
   }
 }

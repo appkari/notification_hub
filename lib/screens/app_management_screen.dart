@@ -444,11 +444,8 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
           : '${channel.notificationCount} notification${channel.notificationCount == 1 ? '' : 's'}';
 
   Future<void> _showChannels(AppInfo app) async {
-    final provider = Provider.of<NotificationProvider>(context, listen: false);
-    setState(() {
-      _knownChannels = provider.getKnownNotificationChannels();
-      _rebuildChannelIndex();
-    });
+    await _refreshChannelIndex();
+    if (!mounted) return;
     await _showSheet((context, refresh) {
       return _sheetFrame(
         context,
@@ -468,14 +465,41 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
     });
   }
 
+  /// Reads the known channels and the excluded keys again.
+  Future<void> _refreshChannelIndex() async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final known = provider.getKnownNotificationChannels();
+    Set<String>? keys;
+    try {
+      keys = await provider.getExcludedChannelKeys();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _knownChannels = known;
+      if (keys != null) _excludedChannels = keys;
+      _rebuildChannelIndex();
+    });
+  }
+
   /// Channels switched off for apps that are no longer installed. They have no
   /// row in the list, so this is the only place to switch them back on.
-  Future<void> _showRemovedApps() => _showSheet((context, refresh) {
+  Future<void> _showRemovedApps() async {
+    await _refreshChannelIndex();
+    if (!mounted) return;
+    await _showSheet(_removedAppsSheet);
+  }
+
+  Widget _removedAppsSheet(BuildContext context, VoidCallback refresh) {
     return _sheetFrame(
       context,
       title: 'Removed apps',
       subtitle: 'Channels switched off for apps that are not installed.',
       children: [
+        if (_removedAppPackages.isEmpty)
+          const ListTile(
+            key: Key('removed_apps_empty'),
+            title: Text('No removed apps have channels switched off.'),
+          ),
         for (final package in _removedAppPackages) ...[
           ListTile(dense: true, title: Text(package)),
           for (final channel in _channelsOf(
@@ -494,7 +518,7 @@ class _AppManagementScreenState extends State<AppManagementScreen> {
         ],
       ],
     );
-  });
+  }
 
   @override
   void dispose() {

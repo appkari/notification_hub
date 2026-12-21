@@ -436,6 +436,8 @@ void main() {
       await tester.tap(find.byKey(const Key('remove_com.gone|b')));
       await tester.pumpAndSettle();
       expect(p.channelCalls.last, 'com.gone|b=true');
+      // Nothing left: the sheet says so.
+      expect(find.byKey(const Key('removed_apps_empty')), findsOneWidget);
       Navigator.of(tester.element(find.byType(Scaffold).first)).pop();
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('removed_apps_entry')), findsNothing);
