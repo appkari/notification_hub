@@ -26,7 +26,7 @@ Promo spam, group chat pings, "your order is arriving" at 6am. Notification Hub 
 ⏰ Snooze anything and it comes back when you're ready
 
 🌙 QUIET HOURS, FOR REAL
-Pick a window and your low priority apps go silent. Their notifications wait in one tidy digest, then come back when the window ends. Nothing is deleted.
+Pick a window and notifications from your low priority apps are held back from your inbox. They wait in one tidy digest, then come back when the window ends. Nothing is deleted.
 
 🧼 A SHADE THAT STAYS CLEAN
 📥 Everything is grouped by app in one calm inbox
