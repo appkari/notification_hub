@@ -111,7 +111,17 @@ class NotiHubNotificationService : NotificationListenerService() {
             prefs.edit().putBoolean(TRAY_KEY, remove).apply()
             val service = instance
             val sweep = TraySweepPolicy.shouldSweep(previous, remove, isListening, service != null)
-            if (sweep) service?.sweepTrayIntoApp()
+            // Off the main thread: the sweep waits on the capture worker for every
+            // notification in the shade, and a full shade could reach the ANR limit.
+            if (sweep && service != null) {
+                sweepExecutor.execute {
+                    try {
+                        service.sweepTrayIntoApp()
+                    } catch (e: Exception) {
+                        Log.e("NotiHubService", "Tray sweep failed: ${e.message}")
+                    }
+                }
+            }
             return sweep
         }
         // The "stopped" notice waits for the listener to stay away for a while. The policy
@@ -195,6 +205,8 @@ class NotiHubNotificationService : NotificationListenerService() {
         private const val DEBOUNCE_MS = 300L
         private const val MAX_PENDING_INTENTS = 300
         private const val WORKER_WAIT_MS = 5000L
+        // One sweep at a time, never on the main thread.
+        private val sweepExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
         private const val ICON_PX = 96
 
         // Apps and channels the user excluded. Their notifications are never saved,
@@ -616,6 +628,29 @@ class NotiHubNotificationService : NotificationListenerService() {
         }
     }
 
+    // The debounce state belongs to the main thread. The tray sweep runs on its own
+    // thread, so it hops to the main thread for this and waits for it.
+    private fun dropPendingPost(key: String) {
+        val drop = {
+            pendingRunnables.remove(key)?.let { debounceHandler.removeCallbacks(it) }
+            debouncer.take(key)
+            Unit
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            drop()
+            return
+        }
+        val done = java.util.concurrent.CountDownLatch(1)
+        debounceHandler.post {
+            try {
+                drop()
+            } finally {
+                done.countDown()
+            }
+        }
+        done.await(1, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
     // Queues the notifications with the given keys for the app. With [cancel] it
     // also removes each from the bar once it is queued (durably, see deliver).
     private fun forwardActive(keys: List<String>, cancel: Boolean): List<String> {
@@ -636,8 +671,7 @@ class NotiHubNotificationService : NotificationListenerService() {
             if (isExcluded(sbn)) continue
             // An update still waiting for its debounce would be forwarded a second
             // time later. This call saves the notification now.
-            pendingRunnables.remove(sbn.key)?.let { debounceHandler.removeCallbacks(it) }
-            debouncer.take(sbn.key)
+            dropPendingPost(sbn.key)
             // On the worker, behind the posts already waiting there, so the order of
             // a key holds; this call waits because it removes the notification next.
             val left = deadline - android.os.SystemClock.uptimeMillis()

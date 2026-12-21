@@ -76,9 +76,9 @@ class NotificationService {
 
   /// SharedPreferences key of the optional keepalive (persistent notification) setting.
   static const String keepaliveKey = 'keepaliveService';
-  bool _keepaliveEnabled = false;
+  bool _keepaliveEnabled = true;
 
-  /// Whether the persistent "keep the app alive" notification is wanted. Off by default.
+  /// Whether the persistent "keep the app alive" notification is wanted. On by default.
   bool get keepaliveEnabled => _keepaliveEnabled;
 
   // New setting: remove notification from app if source app removes it
@@ -139,7 +139,7 @@ class NotificationService {
         prefs.getBool(_removeIfSourceAppRemovesKey) ?? false;
     // Sync the setting to the Android service on app start
     await updateRemoveSystemTraySetting(_removeSystemTrayNotification);
-    _keepaliveEnabled = prefs.getBool(keepaliveKey) ?? false;
+    _keepaliveEnabled = prefs.getBool(keepaliveKey) ?? true;
     await updateKeepaliveSetting(_keepaliveEnabled);
     debugPrint(
       'NotificationService: Initialized. Excluded apps loaded: $_excludedApps',
