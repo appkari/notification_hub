@@ -36,7 +36,7 @@ class SettingsScreenState extends State<SettingsScreen>
   bool? _hasAccess;
   bool _removeSystemTrayNotification = true; // Default to no removal
   static const _removeSystemTrayKey = 'removeSystemTrayNotification';
-  bool _keepaliveEnabled = false;
+  bool _keepaliveEnabled = true;
 
   // Cached so a provider rebuild does not restart the reads; refreshed
   // explicitly after the user changes the underlying data.
@@ -85,7 +85,7 @@ class SettingsScreenState extends State<SettingsScreen>
       _removeSystemTrayNotification =
           prefs.getBool(_removeSystemTrayKey) ?? true; // Default to false
       _keepaliveEnabled =
-          prefs.getBool(NotificationService.keepaliveKey) ?? false;
+          prefs.getBool(NotificationService.keepaliveKey) ?? true;
     });
   }
 
