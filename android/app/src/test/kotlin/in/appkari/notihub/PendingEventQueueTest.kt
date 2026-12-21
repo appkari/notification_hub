@@ -339,4 +339,129 @@ class PendingEventQueueTest {
         assertEquals(PendingEventQueue.MAX_STRING, PendingEventQueue.clip(long).length)
         assertEquals("short", PendingEventQueue.clip("short"))
     }
+
+    // --- events whose notification the listener already removed from the shade ---
+
+    private val postM = "onNotificationReceived"
+
+    private fun removedEvent(title: String, key: String) = keyed(title, key)
+
+    @Test fun anOldEventMarkedRemovedNativelyIsStillHandedOut() {
+        val f = file()
+        val old = System.currentTimeMillis() - 5L * 24 * 3600_000
+        val q = PendingEventQueue(f)
+        assertTrue(q.appendAndWait(removedEvent("gone", "k1"), postM, queuedAtMs = old, removedNatively = true))
+        q.append(keyed("plain", "k2"), postM, queuedAtMs = old)
+        q.flush()
+        val events = PendingEventQueue(f).drainBlocking()!!
+        assertEquals(listOf("gone"), events.map { it["title"] })
+        assertEquals(true, events[0]["removedNatively"])
+    }
+
+    @Test fun aTrimKeepsMarkedEventsAndDropsUnmarkedOnesFirst() {
+        val dropped = mutableListOf<Int>()
+        val q = PendingEventQueue(file(), maxEvents = 6, trimTo = 4, onDropped = { dropped.add(it) })
+        q.appendAndWait(removedEvent("m1", "a"), postM, removedNatively = true)
+        q.appendAndWait(removedEvent("m2", "b"), postM, removedNatively = true)
+        for (i in 1..4) q.append(keyed("p$i", "p$i"), postM)
+        q.append(keyed("p5", "p5"), postM) // over the cap: trims
+        val kept = titles(q)
+        assertTrue(kept.containsAll(listOf("m1", "m2", "p5")))
+        assertTrue(dropped.sum() > 0)
+        assertTrue(kept.size <= 4)
+    }
+
+    @Test fun markedEventsAreKeptEvenWhenTheyAloneFillTheQueue() {
+        val q = PendingEventQueue(file(), maxEvents = 4, trimTo = 2)
+        for (i in 1..4) q.appendAndWait(removedEvent("m$i", "m$i"), postM, removedNatively = true)
+        q.append(keyed("p", "p"), postM)
+        assertEquals(listOf("m1", "m2", "m3", "m4", "p"), titles(q))
+    }
+
+    @Test fun onlyPastTheHardCapAreTheOldestMarkedEventsDropped() {
+        val dropped = mutableListOf<Int>()
+        val q = PendingEventQueue(
+            file(), maxEvents = 4, trimTo = 2, onDropped = { dropped.add(it) }, flaggedHardCap = 3,
+        )
+        for (i in 1..4) q.appendAndWait(removedEvent("m$i", "m$i"), postM, removedNatively = true)
+        q.append(keyed("p", "p"), postM)
+        assertEquals(listOf("m2", "m3", "m4", "p"), titles(q))
+        assertTrue(dropped.sum() >= 1)
+    }
+
+    @Test fun clearKeepsMarkedEvents() {
+        val f = file()
+        val q = PendingEventQueue(f)
+        q.appendAndWait(removedEvent("gone", "k1"), postM, removedNatively = true)
+        q.append(keyed("plain", "k2"), postM)
+        q.clear()
+        q.flush()
+        assertEquals(listOf("gone"), PendingEventQueue(f).drainBlocking()!!.map { it["title"] })
+    }
+
+    @Test fun clearDeletesTheFileWhenNothingIsMarked() {
+        val f = file()
+        val q = PendingEventQueue(f)
+        q.append(keyed("plain", "k2"), postM)
+        q.clear()
+        q.flush()
+        assertFalse(f.exists())
+    }
+
+    @Test fun aNewerPostNeverReplacesAMarkedOne() {
+        val q = PendingEventQueue(file())
+        q.appendAndWait(removedEvent("v1", "k"), postM, removedNatively = true)
+        q.append(keyed("v2", "k"), postM)
+        assertEquals(listOf("v1", "v2"), titles(q))
+    }
+
+    @Test fun anUnmarkedPostIsStillReplacedByANewerOne() {
+        val q = PendingEventQueue(file())
+        q.append(keyed("v1", "k"), postM)
+        q.append(keyed("v2", "k"), postM)
+        assertEquals(listOf("v2"), titles(q))
+    }
+
+    @Test fun aMarkedPostReplacesAnOlderUnmarkedOne() {
+        val q = PendingEventQueue(file())
+        q.append(keyed("v1", "k"), postM)
+        q.appendAndWait(removedEvent("v2", "k"), postM, removedNatively = true)
+        assertEquals(listOf("v2"), titles(q))
+    }
+
+    @Test fun theMarkSurvivesARestartAndStillBlocksReplacement() {
+        val f = file()
+        PendingEventQueue(f).appendAndWait(removedEvent("v1", "k"), postM, removedNatively = true)
+        val q = PendingEventQueue(f)
+        q.append(keyed("v2", "k"), postM)
+        assertEquals(listOf("v1", "v2"), titles(q))
+    }
+
+    @Test fun anAcknowledgedMarkedEventLeavesTheFile() {
+        val f = file()
+        val q = PendingEventQueue(f)
+        q.appendAndWait(removedEvent("gone", "k"), postM, removedNatively = true)
+        val seq = (q.drainBlocking()!![0]["seq"] as Number).toLong()
+        q.acknowledge(seq)
+        q.flush()
+        assertEquals(0, PendingEventQueue(f).drainBlocking()!!.size)
+    }
+
+    @Test fun sizeCountsTheLinesInTheFile() {
+        val q = PendingEventQueue(file())
+        assertEquals(0, q.size())
+        q.append(keyed("a", "a"), postM)
+        q.append(keyed("b", "b"), postM)
+        assertEquals(2, q.size())
+    }
+
+    @Test fun aTrimDoesNotDropAnOldMarkedEventAsStale() {
+        val old = System.currentTimeMillis() - 5L * 24 * 3600_000
+        val q = PendingEventQueue(file(), maxEvents = 3, trimTo = 2)
+        q.appendAndWait(removedEvent("gone", "g"), postM, queuedAtMs = old, removedNatively = true)
+        q.append(keyed("p1", "p1"), postM)
+        q.append(keyed("p2", "p2"), postM)
+        q.append(keyed("p3", "p3"), postM) // trims
+        assertTrue(titles(q).contains("gone"))
+    }
 }

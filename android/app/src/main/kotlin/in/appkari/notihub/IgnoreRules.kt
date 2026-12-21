@@ -91,15 +91,48 @@ class IgnoreRules private constructor(private val rules: List<IgnoreRule>) {
 
         /**
          * Lower-cases like Dart's toLowerCase, or returns null when the two could
-         * differ. Dart and the JVM agree on a character by character mapping; they
-         * can differ where the mapping depends on context or changes the length
-         * (a final sigma, a dotted capital I). Such text is not judged.
+         * differ. Only text made of characters whose lower-casing is the same in
+         * Dart's (newer) Unicode tables and in the JVM's is judged: ASCII, Latin,
+         * Greek and Cyrillic letters, and characters that have no case at all
+         * (digits, punctuation, most symbols, uncased scripts such as CJK, Arabic
+         * or Devanagari). Cased letters of other scripts, and anything the JVM may
+         * not know, are not judged; neither is a character whose mapping depends
+         * on context or changes the length (a final sigma, a dotted capital I).
          */
         fun lower(s: String): String? {
+            var i = 0
+            while (i < s.length) {
+                val cp = s.codePointAt(i)
+                if (!isSafeForLowercase(cp)) return null
+                i += Character.charCount(cp)
+            }
             val whole = s.lowercase()
             val perChar = StringBuilder(s.length)
             for (c in s) perChar.append(c.lowercaseChar())
             return if (whole == perChar.toString()) whole else null
+        }
+
+        /** True when Dart and the JVM lower-case [cp] the same way (see [lower]). */
+        fun isSafeForLowercase(cp: Int): Boolean {
+            if (cp < 0x80) return true
+            // A character the JVM does not know may be a letter in Dart's newer tables.
+            if (Character.getType(cp) == Character.UNASSIGNED.toInt()) return false
+            // Latin-1, Latin Extended-A and -B, Greek and Coptic, Cyrillic and its supplement.
+            if (cp in 0x00C0..0x024F || cp in 0x0370..0x03FF || cp in 0x0400..0x052F) return true
+            // Latin Extended Additional (Vietnamese and others), without the capital sharp s.
+            if (cp in 0x1E00..0x1EFF && cp != 0x1E9E) return true
+            return when (Character.getType(cp).toByte()) {
+                Character.DECIMAL_DIGIT_NUMBER, Character.SPACE_SEPARATOR, Character.LINE_SEPARATOR,
+                Character.PARAGRAPH_SEPARATOR, Character.CONTROL, Character.FORMAT,
+                Character.CONNECTOR_PUNCTUATION, Character.DASH_PUNCTUATION, Character.START_PUNCTUATION,
+                Character.END_PUNCTUATION, Character.INITIAL_QUOTE_PUNCTUATION,
+                Character.FINAL_QUOTE_PUNCTUATION, Character.OTHER_PUNCTUATION, Character.MATH_SYMBOL,
+                Character.CURRENCY_SYMBOL, Character.MODIFIER_SYMBOL, Character.OTHER_SYMBOL,
+                Character.OTHER_LETTER, Character.NON_SPACING_MARK, Character.ENCLOSING_MARK,
+                Character.COMBINING_SPACING_MARK,
+                -> Character.toLowerCase(cp) == cp && Character.toUpperCase(cp) == cp
+                else -> false
+            }
         }
 
         /**

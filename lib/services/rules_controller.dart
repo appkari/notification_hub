@@ -44,13 +44,28 @@ class RulesController {
     required DateTime Function() clock,
     required void Function() onChanged,
     required Future<void> Function(Future<void> Function() task) track,
-    Future<void> Function(List<StoredRule> rules)? mirror,
+    Future<bool> Function(List<StoredRule> rules)? mirror,
+    void Function()? markStale,
+    List<Duration> mirrorRetryDelays = defaultMirrorRetryDelays,
   }) : _ruleStore = ruleStore,
        _blockedLog = blockedLog,
        _clock = clock,
        _onChanged = onChanged,
        _track = track,
-       _mirror = mirror;
+       _mirror = mirror,
+       _markStale = markStale,
+       _retryDelays = mirrorRetryDelays;
+
+  /// Waits between the automatic retries of a failed hand-over. After the last
+  /// one the controller stays dirty and the next [retryMirror] (the app
+  /// resuming) tries again.
+  static const List<Duration> defaultMirrorRetryDelays = [
+    Duration(seconds: 2),
+    Duration(seconds: 10),
+    Duration(seconds: 30),
+    Duration(minutes: 2),
+    Duration(minutes: 5),
+  ];
 
   final RuleStore _ruleStore;
   final BlockedLogStore _blockedLog;
@@ -63,10 +78,38 @@ class RulesController {
 
   /// Hands the rules to the Android side every time they are read or changed,
   /// so the listener can tell what the app would keep while the app is closed.
-  /// It never throws here: a failed hand-over must not undo a rule change, and
-  /// it is not waited for, so a slow channel cannot hold up the rule queue (calls
-  /// on one channel reach the native side in the order they were made).
-  final Future<void> Function(List<StoredRule> rules)? _mirror;
+  /// It answers whether the native side read them. It never throws here: a
+  /// failed hand-over must not undo a rule change, and it is not waited for, so
+  /// a slow channel cannot hold up the rule queue (calls on one channel reach
+  /// the native side in the order they were made).
+  final Future<bool> Function(List<StoredRule> rules)? _mirror;
+
+  /// Called before a rule change is saved: the native copy is out of date from
+  /// here until a hand-over succeeds, and the listener must not trust it.
+  final void Function()? _markStale;
+  final List<Duration> _retryDelays;
+
+  int _mirrorGen = 0;
+  bool _mirrorDirty = false;
+  int _retryAttempt = 0;
+  Timer? _retryTimer;
+  bool _disposed = false;
+
+  /// True while the native copy of the rules is not known to be current: a
+  /// hand-over is in flight or failed.
+  bool get mirrorDirty => _mirrorDirty;
+
+  /// Tries again when the last hand-over did not succeed. Called when the app
+  /// resumes.
+  void retryMirror() {
+    if (_mirrorDirty && !_disposed) _pushMirror(_rules);
+  }
+
+  void dispose() {
+    _disposed = true;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+  }
 
   List<StoredRule> _rules = [];
 
@@ -81,18 +124,36 @@ class RulesController {
   Future<void> load() async {
     await enqueue(() async {
       _rules = await _ruleStore.load();
-      unawaited(_mirrorRules(_rules));
+      _pushMirror(_rules);
     });
   }
 
-  Future<void> _mirrorRules(List<StoredRule> rules) async {
+  void _pushMirror(List<StoredRule> rules) {
     final mirror = _mirror;
-    if (mirror == null) return;
-    try {
-      await mirror(rules);
-    } catch (e) {
-      debugPrint('RulesController: could not mirror the rules: $e');
-    }
+    if (mirror == null || _disposed) return;
+    final gen = ++_mirrorGen;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _mirrorDirty = true;
+    unawaited(() async {
+      var ok = false;
+      try {
+        ok = await mirror(rules);
+      } catch (e) {
+        debugPrint('RulesController: could not mirror the rules: $e');
+      }
+      // A newer hand-over has taken over; its result counts.
+      if (gen != _mirrorGen || _disposed) return;
+      if (ok) {
+        _mirrorDirty = false;
+        _retryAttempt = 0;
+      } else if (_retryAttempt < _retryDelays.length) {
+        _retryTimer = Timer(_retryDelays[_retryAttempt++], () {
+          _retryTimer = null;
+          retryMirror();
+        });
+      }
+    }());
   }
 
   /// Runs rule changes one at a time. Each task reads the current rules when
@@ -108,10 +169,22 @@ class RulesController {
   /// Saves [next], then makes it the current list. Memory is untouched when
   /// the save throws.
   Future<void> commit(List<StoredRule> next) async {
-    await _ruleStore.save(next);
+    try {
+      _markStale?.call();
+    } catch (e) {
+      debugPrint('RulesController: could not mark the mirror stale: $e');
+    }
+    try {
+      await _ruleStore.save(next);
+    } catch (_) {
+      // Nothing changed: make the native copy current again, so the mark set
+      // above does not stay.
+      _pushMirror(_rules);
+      rethrow;
+    }
     _rules = next;
     _onChanged();
-    unawaited(_mirrorRules(next));
+    _pushMirror(next);
   }
 
   /// Adds a rule. Returns false when the limit is reached (extra rules would be

@@ -220,6 +220,9 @@ class NotificationService {
         if (event is! Map) continue;
         final data = Map<dynamic, dynamic>.from(event);
         final method = data.remove('method');
+        // The listener already took this notification out of the shade: the
+        // queue line is the only copy of its text, so no age limit applies.
+        final removedNatively = data.remove('removedNatively') == true;
         // The seq stays in the data: the event carries it to the provider, which
         // reports back whether handling it worked.
         final seq = data['seq'];
@@ -231,7 +234,8 @@ class NotificationService {
         final live = data.remove('live') == true;
         final timestamp = data['timestamp'];
         if (method is! String) continue;
-        if (timestamp is int &&
+        if (!removedNatively &&
+            timestamp is int &&
             DateTime.fromMillisecondsSinceEpoch(timestamp).isBefore(cutoff)) {
           continue;
         }
@@ -535,13 +539,30 @@ class NotificationService {
   /// notification out of the shade while the app is closed, but only when the
   /// app would keep it. Sent at every start and every rule change. The native
   /// side removes nothing on its own until it has rules it can read.
-  Future<void> syncIgnoreRulesToNative(Iterable<StoredRule> rules) async {
+  /// Returns whether the native side read the rules. False (or an error, which
+  /// is swallowed) means its copy is not up to date: the caller must try again.
+  Future<bool> syncIgnoreRulesToNative(Iterable<StoredRule> rules) async {
     try {
-      await _notificationChannel.invokeMethod('updateIgnoreRules', {
-        'rules': mirroredIgnoreRulesJson(rules),
-      });
+      final ok = await _notificationChannel.invokeMethod<bool>(
+        'updateIgnoreRules',
+        {'rules': mirroredIgnoreRulesJson(rules)},
+      );
+      return ok == true;
     } catch (e) {
       debugPrint('NotificationService: Failed to sync rules: $e');
+      return false;
+    }
+  }
+
+  /// Tells the native side the rules are about to change. Until the next
+  /// successful [syncIgnoreRulesToNative] it removes nothing on its own. Sent
+  /// before the change is saved, on the same channel, so it is never later than
+  /// the rules that follow.
+  Future<void> markIgnoreRulesPending() async {
+    try {
+      await _notificationChannel.invokeMethod('markIgnoreRulesPending');
+    } catch (e) {
+      debugPrint('NotificationService: Failed to mark rules pending: $e');
     }
   }
 
