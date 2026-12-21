@@ -43,14 +43,39 @@ void main() {
       expect(r.persist.single.key, 'k');
     });
 
-    test('drops a stored entry Android does not hold', () {
+    test('hides a stored entry Android does not list but keeps the record', () {
       final r = reconcileSnoozed(
         stored: [_stored('k', later)],
         snapshot: snap(snoozed: const []),
         now: now,
       );
       expect(r.shown, isEmpty);
-      expect(r.persist, isEmpty);
+      expect(r.persist.single.key, 'k');
+    });
+
+    test('an entry unlisted once shows again when Android lists it', () {
+      final stored = [_stored('k', later)];
+      final first = reconcileSnoozed(
+        stored: stored,
+        snapshot: snap(snoozed: const []),
+        now: now,
+      );
+      final second = reconcileSnoozed(
+        stored: first.persist,
+        snapshot: snap(snoozed: [_tray('k')]),
+        now: now,
+      );
+      expect(second.shown.single.until, later);
+    });
+
+    test('an expired entry Android does not list is pruned', () {
+      final r = reconcileSnoozed(
+        stored: [_stored('old', earlier), _stored('live', later)],
+        snapshot: snap(snoozed: const []),
+        now: now,
+      );
+      expect(r.shown, isEmpty);
+      expect(r.persist.map((s) => s.key), ['live']);
     });
 
     test('shows one Android holds without a time and does not save it', () {
@@ -84,17 +109,6 @@ void main() {
       expect(r.persist, isEmpty);
     });
 
-    test('a just-snoozed key stays although Android has not listed it', () {
-      final r = reconcileSnoozed(
-        stored: [_stored('k', later)],
-        snapshot: snap(snoozed: const []),
-        now: now,
-        justSnoozed: {'k'},
-      );
-      expect(r.shown.single.key, 'k');
-      expect(r.persist.single.key, 'k');
-    });
-
     test('ignores the app\'s own notifications', () {
       final r = reconcileSnoozed(
         stored: const [],
@@ -103,6 +117,16 @@ void main() {
         ignorePackage: (p) => p.startsWith('in.appkari.notihub'),
       );
       expect(r.shown, isEmpty);
+    });
+
+    test('a null list from Android hides nothing', () {
+      final r = reconcileSnoozed(
+        stored: [_stored('k', later)],
+        snapshot: snap(),
+        now: now,
+      );
+      expect(r.shown.single.key, 'k');
+      expect(r.persist.single.key, 'k');
     });
 
     test('without Android\'s list, the old rule applies', () {

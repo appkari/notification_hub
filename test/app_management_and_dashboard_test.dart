@@ -28,6 +28,7 @@ class _Provider extends NotificationProvider {
     Set<String>? excludedChannels,
     this.channels = const [],
     this.failChannelSave = false,
+    this.saveDelay = Duration.zero,
   }) : _notifs = notifications ?? [],
        _excluded = excluded ?? {},
        _excludedChannels = excludedChannels ?? {},
@@ -38,6 +39,7 @@ class _Provider extends NotificationProvider {
   final Set<String> _excludedChannels;
   final List<NotificationChannelInfo> channels;
   final bool failChannelSave;
+  final Duration saveDelay;
   final List<String> channelCalls = [];
 
   @override
@@ -52,6 +54,7 @@ class _Provider extends NotificationProvider {
     required String channelId,
     required bool enabled,
   }) async {
+    if (saveDelay > Duration.zero) await Future<void>.delayed(saveDelay);
     if (failChannelSave) throw StateError('disk full');
     channelCalls.add('$packageName|$channelId=$enabled');
     final key = '$packageName|$channelId';
@@ -345,6 +348,132 @@ void main() {
             )
             .value,
         isTrue,
+      );
+    });
+  });
+
+  group('AppManagementScreen channel reachability', () {
+    final all = [
+      _app('Alpha', 'com.alpha'),
+      _app('Camera', 'com.sys.camera', system: true, launchable: false),
+    ];
+
+    Future<List<AppInfo>> loader({
+      required bool excludeNonLaunchableApps,
+      List<String>? packageNames,
+    }) async =>
+        all
+            .where((a) => !excludeNonLaunchableApps || a.isLaunchableApp)
+            .where(
+              (a) =>
+                  packageNames == null || packageNames.contains(a.packageName),
+            )
+            .toList();
+
+    Future<_Provider> pump(
+      WidgetTester tester,
+      Set<String> excludedChannels,
+    ) async {
+      final provider = _Provider(excludedChannels: excludedChannels);
+      await tester.pumpWidget(
+        _host(
+          provider,
+          AppManagementScreen(
+            appsLoader: loader,
+            iconLoader: (_) async => null,
+            installedCheck: (_) async => true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return provider;
+    }
+
+    testWidgets('a hidden system app with a channel off stays visible', (
+      tester,
+    ) async {
+      await pump(tester, {'com.sys.camera|flash'});
+      expect(find.text('Camera'), findsOneWidget);
+      expect(find.text('1 channel off'), findsOneWidget);
+    });
+
+    testWidgets('a hidden system app without exclusions stays hidden', (
+      tester,
+    ) async {
+      await pump(tester, {});
+      expect(find.text('Camera'), findsNothing);
+    });
+
+    testWidgets('no Removed apps entry when every app is installed', (
+      tester,
+    ) async {
+      await pump(tester, {'com.alpha|x'});
+      expect(find.byKey(const Key('removed_apps_entry')), findsNothing);
+    });
+
+    testWidgets('channels of an uninstalled app can be listed and removed', (
+      tester,
+    ) async {
+      final p = await pump(tester, {'com.gone|a', 'com.gone|b', 'com.alpha|x'});
+      expect(find.byKey(const Key('removed_apps_entry')), findsOneWidget);
+      expect(
+        find.text('1 app not installed with channels off'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('removed_apps_entry')));
+      await tester.pumpAndSettle();
+      expect(find.text('com.gone'), findsOneWidget);
+      expect(find.byKey(const Key('removed_com.gone|a')), findsOneWidget);
+      expect(find.byKey(const Key('removed_com.alpha|x')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('remove_com.gone|a')));
+      await tester.pumpAndSettle();
+      expect(p.channelCalls, ['com.gone|a=true']);
+      expect(find.byKey(const Key('removed_com.gone|a')), findsNothing);
+      expect(find.byKey(const Key('removed_com.gone|b')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('remove_com.gone|b')));
+      await tester.pumpAndSettle();
+      expect(p.channelCalls.last, 'com.gone|b=true');
+      Navigator.of(tester.element(find.byType(Scaffold).first)).pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('removed_apps_entry')), findsNothing);
+    });
+
+    testWidgets('closing the sheet before a failed save does not throw', (
+      tester,
+    ) async {
+      final provider = _Provider(
+        excludedChannels: {'com.gone|a'},
+        failChannelSave: true,
+        saveDelay: const Duration(milliseconds: 500),
+      );
+      await tester.pumpWidget(
+        _host(
+          provider,
+          AppManagementScreen(
+            appsLoader: loader,
+            iconLoader: (_) async => null,
+            installedCheck: (_) async => true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('removed_apps_entry')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('remove_com.gone|a')));
+      await tester.pump();
+      // Close the sheet while the save is still pending.
+      Navigator.of(tester.element(find.text('Removed apps').last)).pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('remove_com.gone|a')), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.text('1 app not installed with channels off'),
+        findsOneWidget,
       );
     });
   });
