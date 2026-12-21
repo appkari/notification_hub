@@ -55,7 +55,11 @@ class IgnoreRulesTest {
             val parsed = IgnoreRules.parse(c.getJSONArray("rules").toString())
             assertNotNull("rules of '${c.getString("name")}' must be readable", parsed)
             val got = parsed!!.isIgnored(candidate(c.getJSONObject("notification")), c.getInt("hour"))
-            assertEquals(c.getString("name"), c.getBoolean("ignored"), got)
+            if (c.optBoolean("nativeJudgeable", true)) {
+                assertEquals(c.getString("name"), c.getBoolean("ignored"), got)
+            } else {
+                assertNull(c.getString("name"), got)
+            }
         }
     }
 
@@ -132,5 +136,24 @@ class IgnoreRulesTest {
         assertEquals("abc \u00e9", IgnoreRules.lower("ABC \u00c9"))
         assertNull(IgnoreRules.lower("\u0130"))
         assertFalse(IgnoreRules.lower("")!!.isNotEmpty())
+    }
+
+    @Test fun onlyCharactersWithTheSameLowerCaseOnBothSidesAreSafe() {
+        for (cp in listOf('a'.code, 'Z'.code, '5'.code, ' '.code, '\n'.code, 0xE9, 0x3A9, 0x416, 0x1EA0)) {
+            assertTrue("U+${cp.toString(16)}", IgnoreRules.isSafeForLowercase(cp))
+        }
+        // Uncased scripts, symbols and emoji have no lower case to disagree about.
+        for (cp in listOf(0x0938, 0x4E2D, 0x0627, 0x05D0, 0x1F389, 0x2605, 0x20AC, 0x0947)) {
+            assertTrue("U+${cp.toString(16)}", IgnoreRules.isSafeForLowercase(cp))
+        }
+        // Cased letters of other scripts, and anything unassigned or odd, are not.
+        for (cp in listOf(0x0531, 0x13A0, 0x10400, 0x24B6, 0x212A, 0x1E9E, 0x1D400, 0x10A0, 0x2C00, 0x378)) {
+            assertFalse("U+${cp.toString(16)}", IgnoreRules.isSafeForLowercase(cp))
+        }
+    }
+
+    @Test fun aRuleTermThatCannotBeJudgedMakesTheListUnreadable() {
+        val rule = "{\"id\":\"1\",\"rule\":{\"name\":\"a\",\"action\":\"ignore\",\"anyWords\":[\"\u0531\"]}}"
+        assertNull(IgnoreRules.parse("[$rule]"))
     }
 }

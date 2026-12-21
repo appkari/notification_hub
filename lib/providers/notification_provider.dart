@@ -113,6 +113,7 @@ class NotificationProvider with ChangeNotifier {
     onChanged: notifyListeners,
     track: _tracked,
     mirror: (rules) => _notificationService.syncIgnoreRulesToNative(rules),
+    markStale: () => unawaited(_notificationService.markIgnoreRulesPending()),
   );
 
   /// The live rule list (owned by [_rulesController]).
@@ -339,6 +340,8 @@ class NotificationProvider with ChangeNotifier {
     onResumed: () {
       // A timer may not have run while the app was in the background.
       _ledger.expireHeld();
+      // A hand-over of the rules to the Android side that failed is tried again.
+      _rulesController.retryMirror();
       unawaited(_tracked(_capture.recheckPermissionOnResume));
     },
   );
@@ -1008,6 +1011,7 @@ class NotificationProvider with ChangeNotifier {
     _disposed = true;
     if (!_startupGate.isCompleted) _startupGate.complete();
     _lifecycle.dispose();
+    _rulesController.dispose();
     _notifyThrottle?.cancel();
     _ledger.dispose();
     _summarySync.dispose();

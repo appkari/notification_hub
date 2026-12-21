@@ -69,11 +69,32 @@ void main() {
     expect(sent, contains('"packages":["com.a"]'));
   });
 
+  test('the result says whether the native side read the rules', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async => false);
+    expect(
+      await NotificationService().syncIgnoreRulesToNative([hide]),
+      isFalse,
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async => true);
+    expect(await NotificationService().syncIgnoreRulesToNative([hide]), isTrue);
+  });
+
+  test('the rules are marked pending through the channel', () async {
+    await NotificationService().markIgnoreRulesPending();
+    expect(calls.single.method, 'markIgnoreRulesPending');
+  });
+
   test('a failing native call is swallowed', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
           throw PlatformException(code: 'x');
         });
-    await NotificationService().syncIgnoreRulesToNative([hide]);
+    expect(
+      await NotificationService().syncIgnoreRulesToNative([hide]),
+      isFalse,
+    );
+    await NotificationService().markIgnoreRulesPending();
   });
 }

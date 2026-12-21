@@ -96,6 +96,12 @@ class MainActivity : FlutterFragmentActivity() {
                     NotiHubNotificationService.setExclusions(this, apps.toSet(), channels.toSet())
                     result.success(null)
                 }
+                "markIgnoreRulesPending" -> {
+                    // The app is about to change its rules: until the next good push of
+                    // them, the listener removes nothing on its own.
+                    NotiHubNotificationService.markIgnoreRulesPending(this)
+                    result.success(null)
+                }
                 "updateIgnoreRules" -> {
                     // The enabled hide rules (JSON), so the listener can tell what the app
                     // would keep while the app is closed. Unreadable rules are forgotten.

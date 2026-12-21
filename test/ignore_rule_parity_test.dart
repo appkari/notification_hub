@@ -44,14 +44,20 @@ void main() {
         final at = DateTime(2026, 1, 1, hour, 30);
         final post = _post(c['notification'] as Map<String, dynamic>);
 
-        expect(evaluateRules(rules, post, at).ignore, c['ignored']);
+        final got = evaluateRules(rules, post, at).ignore;
+        // Text the Android side refuses to judge has no expected answer.
+        if (c['nativeJudgeable'] == false) {
+          expect(c.containsKey('ignored'), isFalse);
+        } else {
+          expect(got, c['ignored']);
+        }
 
         // What is mirrored to Android must decide the same: the enabled hide
         // rules, written as stored rules and read back.
         final mirrored = _rules(
           jsonDecode(NotificationService.mirroredIgnoreRulesJson(rules)),
         );
-        expect(evaluateRules(mirrored, post, at).ignore, c['ignored']);
+        expect(evaluateRules(mirrored, post, at).ignore, got);
       });
     }
   });

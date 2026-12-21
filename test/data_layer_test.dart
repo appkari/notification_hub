@@ -102,9 +102,18 @@ class FakeService implements NotificationService {
     }
   }
 
+  int pendingMarks = 0;
+  bool mirrorResult = true;
+
   @override
-  Future<void> syncIgnoreRulesToNative(Iterable<StoredRule> rules) async {
+  Future<bool> syncIgnoreRulesToNative(Iterable<StoredRule> rules) async {
     mirroredRules.add(rules.toList());
+    return mirrorResult;
+  }
+
+  @override
+  Future<void> markIgnoreRulesPending() async {
+    pendingMarks++;
   }
 
   @override

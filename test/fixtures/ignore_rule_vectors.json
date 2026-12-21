@@ -1,5 +1,5 @@
 {
-  "about": "Parity vectors for the hide-rule matcher. Run by test/ignore_rule_parity_test.dart (Dart: StoredRule.tryParse and evaluateRules) and by IgnoreRulesTest (Kotlin: IgnoreRules.parse and isIgnored). A case says whether any enabled hide rule matches the notification at the given local hour. Each invalid entry must be refused by both parsers. Change one side and this file together, or a test fails.",
+  "about": "Parity vectors for the hide-rule matcher. Run by test/ignore_rule_parity_test.dart (Dart: StoredRule.tryParse and evaluateRules) and by IgnoreRulesTest (Kotlin: IgnoreRules.parse and isIgnored). A case says whether any enabled hide rule matches the notification at the given local hour. Each invalid entry must be refused by both parsers. Change one side and this file together, or a test fails. A case with nativeJudgeable false is text whose lower-casing may differ between Dart and the JVM: the Kotlin side must answer 'cannot judge' (null) for it, and Dart only checks that it evaluates. It has no 'ignored' value.",
   "cases": [
     {
       "name": "no rules keeps the notification",
@@ -1201,6 +1201,306 @@
       },
       "hour": 12,
       "ignored": false
+    },
+    {
+      "name": "Devanagari text is judged",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "\u0938\u0947\u0932"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\u0906\u091c \u0938\u0947\u0932 \u0939\u0948"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "CJK text is judged",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "\u4fc3\u92b7"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\u4eca\u65e5\u306e\u4fc3\u92b7"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "emoji and symbols are judged",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\ud83c\udf89 SALE \u2605 50%"
+      },
+      "hour": 12,
+      "ignored": true
+    },
+    {
+      "name": "emoji without a match",
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\ud83c\udf89 hello"
+      },
+      "hour": 12,
+      "ignored": false
+    },
+    {
+      "name": "Armenian capitals are not judged natively",
+      "nativeJudgeable": false,
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\u0531\u0532\u0533 sale"
+      },
+      "hour": 12
+    },
+    {
+      "name": "Cherokee capitals are not judged natively",
+      "nativeJudgeable": false,
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\u13a0\u13a1 sale"
+      },
+      "hour": 12
+    },
+    {
+      "name": "a capital outside the BMP is not judged natively",
+      "nativeJudgeable": false,
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\ud801\udc00 sale"
+      },
+      "hour": 12
+    },
+    {
+      "name": "a circled capital is not judged natively",
+      "nativeJudgeable": false,
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\u24b6 sale"
+      },
+      "hour": 12
+    },
+    {
+      "name": "the Kelvin sign is not judged natively",
+      "nativeJudgeable": false,
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\u212a sale"
+      },
+      "hour": 12
+    },
+    {
+      "name": "a dotted capital I is not judged natively",
+      "nativeJudgeable": false,
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\u0130stanbul sale"
+      },
+      "hour": 12
+    },
+    {
+      "name": "a final capital sigma is not judged natively",
+      "nativeJudgeable": false,
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "\u03a3\u0391\u03a3 sale"
+      },
+      "hour": 12
+    },
+    {
+      "name": "a capital sharp s is not judged natively",
+      "nativeJudgeable": false,
+      "rules": [
+        {
+          "id": "1",
+          "rule": {
+            "name": "r",
+            "action": "ignore",
+            "anyWords": [
+              "sale"
+            ]
+          }
+        }
+      ],
+      "notification": {
+        "packageName": "com.shop",
+        "appName": "Shop",
+        "channelId": null,
+        "channelName": null,
+        "title": "t",
+        "body": "STRA\u1e9eE sale"
+      },
+      "hour": 12
     }
   ],
   "invalidRules": [

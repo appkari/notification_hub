@@ -77,6 +77,9 @@ void main() {
   group('mirror to the Android side', () {
     late List<List<String>> mirrored;
     late bool failMirror;
+    late bool throwMirror;
+    late int stale;
+    late List<Duration> delays;
 
     RulesController withMirror() => RulesController(
       ruleStore: store,
@@ -86,13 +89,19 @@ void main() {
       track: (task) => task(),
       mirror: (rules) async {
         mirrored.add([for (final r in rules) '${r.rule.name}:${r.enabled}']);
-        if (failMirror) throw StateError('channel gone');
+        if (throwMirror) throw StateError('channel gone');
+        return !failMirror;
       },
+      markStale: () => stale++,
+      mirrorRetryDelays: delays,
     );
 
     setUp(() {
       mirrored = [];
       failMirror = false;
+      throwMirror = false;
+      stale = 0;
+      delays = const [Duration(milliseconds: 20), Duration(milliseconds: 20)];
       c = withMirror();
     });
 
@@ -136,20 +145,109 @@ void main() {
       expect(mirrored, isEmpty);
     });
 
-    test('a failed save hands nothing over', () async {
-      store.failSave = true;
-      await expectLater(c.add(ignore('a')), throwsStateError);
-      expect(mirrored, isEmpty);
-      expect(c.rules, isEmpty);
-    });
+    test(
+      'a failed save changes nothing, and only the old rules go over',
+      () async {
+        store.failSave = true;
+        await expectLater(c.add(ignore('a')), throwsStateError);
+        expect(mirrored, [<String>[]]);
+        expect(c.rules, isEmpty);
+      },
+    );
 
     test('a failing hand-over neither throws nor undoes the change', () async {
-      failMirror = true;
+      throwMirror = true;
       expect(await c.add(ignore('a')), isTrue);
       expect(c.rules.map((r) => r.rule.name), ['a']);
       expect((await RuleStore().load()).map((r) => r.rule.name), ['a']);
       expect(mirrored, hasLength(1));
     });
+
+    test(
+      'every change marks the native copy stale before it is saved',
+      () async {
+        store.gate = Completer<void>();
+        final add = c.add(ignore('a'));
+        await pumpEventQueue();
+        expect(stale, 1);
+        expect(mirrored, isEmpty);
+        store.gate!.complete();
+        await add;
+        expect(mirrored, hasLength(1));
+      },
+    );
+
+    test('a failed save hands the unchanged rules over again', () async {
+      await c.add(ignore('a'));
+      mirrored.clear();
+      store.failSave = true;
+      await expectLater(c.add(ignore('b')), throwsStateError);
+      expect(stale, 2);
+      expect(mirrored, [
+        ['a:true'],
+      ]);
+    });
+
+    test('a failed hand-over is retried until it succeeds', () async {
+      failMirror = true;
+      await c.add(ignore('a'));
+      expect(c.mirrorDirty, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(mirrored.length, greaterThanOrEqualTo(2));
+      failMirror = false;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(c.mirrorDirty, isFalse);
+      final n = mirrored.length;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(mirrored.length, n, reason: 'no more retries once it worked');
+      expect(mirrored.last, ['a:true']);
+      c.dispose();
+    });
+
+    test('the automatic retries are bounded; a resume tries again', () async {
+      failMirror = true;
+      await c.add(ignore('a'));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      // The first hand-over plus one retry for each delay.
+      expect(mirrored, hasLength(3));
+      expect(c.mirrorDirty, isTrue);
+      failMirror = false;
+      c.retryMirror();
+      await pumpEventQueue();
+      expect(mirrored, hasLength(4));
+      expect(c.mirrorDirty, isFalse);
+      c.retryMirror();
+      expect(mirrored, hasLength(4), reason: 'nothing to retry when clean');
+      c.dispose();
+    });
+
+    test(
+      'a late failure of an older hand-over does not undo a newer one',
+      () async {
+        final gates = <Completer<bool>>[];
+        final c2 = RulesController(
+          ruleStore: store,
+          blockedLog: log,
+          clock: DateTime.now,
+          onChanged: () {},
+          track: (task) => task(),
+          mirror: (rules) {
+            final g = Completer<bool>();
+            gates.add(g);
+            return g.future;
+          },
+          mirrorRetryDelays: const [],
+        );
+        await c2.add(ignore('a'));
+        await c2.add(ignore('b'));
+        expect(gates, hasLength(2));
+        gates[1].complete(true);
+        gates[0].complete(false);
+        await pumpEventQueue();
+        expect(c2.mirrorDirty, isFalse);
+        c2.dispose();
+      },
+    );
 
     test('a backup import hands over the merged list', () async {
       await c.add(ignore('a'));
