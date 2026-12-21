@@ -1,3 +1,5 @@
+import 'dart:convert' show jsonEncode;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart' show Consumer, Provider;
 
@@ -27,8 +29,6 @@ class NotificationBarViewState extends State<NotificationBarView> {
   TraySnapshot? _snapshot;
   List<SnoozedNotification> _snoozed = [];
   int _lastSavedCount = -1;
-  // Keys snoozed a moment ago: Android may not list them as snoozed yet.
-  final Map<String, DateTime> _recentlySnoozed = {};
 
   static bool _isOwn(TrayNotification n) =>
       n.packageName.startsWith('in.appkari.notihub');
@@ -42,6 +42,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
   Future<void> _load() async {
     final provider = Provider.of<NotificationProvider>(context, listen: false);
     final snapshot = await provider.notificationService.getTraySnapshot();
+    if (!mounted) return;
     final snoozed = await _currentSnoozed(provider, snapshot);
     if (!mounted) return;
     setState(() {
@@ -52,8 +53,8 @@ class NotificationBarViewState extends State<NotificationBarView> {
   }
 
   /// Snoozed notifications to show, judged against what Android really has
-  /// snoozed. One Android no longer holds is dropped from the list and from the
-  /// app's record too. See [reconcileSnoozed].
+  /// snoozed. One Android does not list is hidden but stays in the app's
+  /// record until its time passes. See [reconcileSnoozed].
   Future<List<SnoozedNotification>> _currentSnoozed(
     NotificationProvider provider,
     TraySnapshot snapshot,
@@ -61,23 +62,27 @@ class NotificationBarViewState extends State<NotificationBarView> {
     final service = provider.notificationService;
     final stored = await service.loadSnoozed();
     if (!snapshot.connected) return stored;
-    final now = DateTime.now();
-    _recentlySnoozed.removeWhere(
-      (_, at) => now.difference(at) > const Duration(seconds: 30),
-    );
     final result = reconcileSnoozed(
       stored: stored,
       snapshot: snapshot,
-      now: now,
-      justSnoozed: _recentlySnoozed.keys.toSet(),
+      now: DateTime.now(),
       ignorePackage: (p) => p.startsWith('in.appkari.notihub'),
     );
-    final changed =
-        result.persist.length != stored.length ||
-        !result.persist.every((p) => stored.any((s) => s.key == p.key));
-    if (changed) await service.saveSnoozed(result.persist);
+    if (!_sameEntries(result.persist, stored)) {
+      await service.saveSnoozed(result.persist);
+    }
     return result.shown;
   }
+
+  /// Whether both lists hold the same entries in full, return times included.
+  static bool _sameEntries(
+    List<SnoozedNotification> a,
+    List<SnoozedNotification> b,
+  ) =>
+      a.length == b.length &&
+      Iterable<int>.generate(
+        a.length,
+      ).every((i) => jsonEncode(a[i].toJson()) == jsonEncode(b[i].toJson()));
 
   Future<Duration?> _pickDuration() => showModalBottomSheet<Duration>(
     context: context,
@@ -128,10 +133,6 @@ class NotificationBarViewState extends State<NotificationBarView> {
       final until = DateTime.now().add(duration);
       final stored = await provider.notificationService.loadSnoozed();
       final goneKeys = gone.map((n) => n.key).toSet();
-      final stamp = DateTime.now();
-      for (final k in goneKeys) {
-        _recentlySnoozed[k] = stamp;
-      }
       await provider.notificationService.saveSnoozed([
         ...stored.where((s) => !goneKeys.contains(s.key)),
         ...gone.map((n) => SnoozedNotification.from(n, until)),

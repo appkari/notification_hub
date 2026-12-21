@@ -365,17 +365,54 @@ void main() {
       // The one the app snoozed has its return time, the other does not.
       expect(find.textContaining('Snoozed till'), findsOneWidget);
       expect(find.textContaining('Snoozed', findRichText: true), findsWidgets);
-      // Not snoozed any more: gone from the saved record too.
-      expect(await savedKeys(), ['kept']);
+      // Not listed by Android: hidden, but its record stays until it expires.
+      expect(await savedKeys(), ['kept', 'gone']);
     });
 
-    testWidgets('nothing snoozed on Android clears the whole record', (
+    testWidgets(
+      'an empty list from Android hides entries but keeps the record',
+      (tester) async {
+        await pumpWithStored(tester, [record('a', 'A title', soon)], () => []);
+
+        expect(find.text('A title'), findsNothing);
+        expect(await savedKeys(), ['a']);
+      },
+    );
+
+    testWidgets('an entry Android lists again later is shown again', (
       tester,
     ) async {
       await pumpWithStored(tester, [record('a', 'A title', soon)], () => []);
-
       expect(find.text('A title'), findsNothing);
-      expect(await savedKeys(), isEmpty);
+
+      androidSnoozed = () => [_tray('a', 'com.a', 'A title', silent: true)];
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: _ListeningProvider(),
+          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('A title'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
+      expect(await savedKeys(), ['a']);
+    });
+
+    testWidgets('an expired entry is pruned, a live one is kept', (
+      tester,
+    ) async {
+      await pumpWithStored(tester, [
+        record(
+          'old',
+          'Old title',
+          DateTime.now().subtract(const Duration(hours: 1)),
+        ),
+        record('live', 'Live title', soon),
+      ], () => []);
+
+      expect(await savedKeys(), ['live']);
     });
 
     testWidgets('an older native side keeps the app record', (tester) async {
@@ -386,7 +423,7 @@ void main() {
       expect(await savedKeys(), ['a']);
     });
 
-    testWidgets('one Android has not listed yet stays right after snoozing', (
+    testWidgets('a snooze Android has not listed yet survives a restart', (
       tester,
     ) async {
       await pumpWithStored(tester, [], () => []);
@@ -397,7 +434,25 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
-      // Android reports an empty snoozed list, as if it had not caught up.
+      // Android reports an empty snoozed list, as if it had not caught up:
+      // the entry is hidden but stays in the record.
+      expect(await savedKeys(), ['ongoing-key']);
+
+      // The app restarts (a fresh view) while Android now lists it.
+      androidSnoozed =
+          () => [
+            _tray('ongoing-key', 'com.ongoing', 'Ongoing title', silent: true),
+          ];
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        ChangeNotifierProvider<NotificationProvider>.value(
+          value: _ListeningProvider(),
+          child: const MaterialApp(home: Scaffold(body: NotificationBarView())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(await savedKeys(), ['ongoing-key']);
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Snoozed till'), findsOneWidget);
     });
