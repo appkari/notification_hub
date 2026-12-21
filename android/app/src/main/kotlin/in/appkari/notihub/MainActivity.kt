@@ -232,11 +232,6 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("NOTIFICATION_ERROR", e.message, null)
                     }
                 }
-                "moveActiveNotificationsToApp" -> {
-                    val keys = call.argument<List<String>>("keys") ?: emptyList()
-                    val service = NotiHubNotificationService.instance
-                    result.success(service?.moveToApp(keys) ?: emptyList<String>())
-                }
                 "snoozeActiveNotifications" -> {
                     val keys = call.argument<List<String>>("keys") ?: emptyList()
                     val durationMs = call.argument<Number>("durationMs")?.toLong() ?: 0L
