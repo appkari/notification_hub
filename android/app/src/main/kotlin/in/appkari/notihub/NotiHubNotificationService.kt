@@ -887,7 +887,9 @@ class NotiHubNotificationService : NotificationListenerService() {
         val setting = if (allowClosedAppRemoval) removeFromTraySetting(applicationContext) else null
         var ignored: Boolean? = null
         var plan = false
-        if (setting == true) {
+        // With Dart not running this also decides whether the status notification
+        // counts the post.
+        if (setting == true || !isLive()) {
             ignored = try {
                 ClosedAppRemoval.isIgnored(
                     ignoreRulesMirror(applicationContext).usable(),
@@ -897,6 +899,8 @@ class NotiHubNotificationService : NotificationListenerService() {
             } catch (e: Exception) {
                 null
             }
+        }
+        if (setting == true) {
             val removable = sbn.isClearable && canRemove(sbn)
             plan = ClosedAppRemoval.shouldQueueForRemoval(
                 setting, ignored, removable, pendingQueue(applicationContext).size(),
@@ -910,6 +914,14 @@ class NotiHubNotificationService : NotificationListenerService() {
         )
         if (plan && ClosedAppRemoval.shouldRemove(setting, delivery, ignored)) {
             removeSavedFromTray(sbn.key, queuedPostTime = sbn.postTime)
+        }
+        // The app counts what it saves, but it is not running: count the queued post
+        // here, unless a rule hides it or it is this app's own.
+        if ((delivery == Delivery.QUEUED_DURABLY || delivery == Delivery.QUEUED_UNCONFIRMED) &&
+            ignored != true &&
+            (sbn.packageName != packageName || isTestNotification(sbn))
+        ) {
+            NotiHubKeepaliveService.addPendingPost(applicationContext, sbn.packageName, sbn.key)
         }
     }
 
