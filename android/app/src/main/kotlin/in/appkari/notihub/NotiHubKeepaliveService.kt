@@ -42,6 +42,7 @@ class NotiHubKeepaliveService : Service() {
         private const val PREF_KEEPALIVE_ENABLED = "pref_keepalive_enabled"
         private const val PREF_SAVED_COUNT = "pref_saved_count"
         private const val PREF_SAVED_PACKAGES = "pref_saved_packages"
+        private const val PREF_PENDING_POSTS = "pref_pending_posts"
 
         private const val MAX_ICONS = 8
         private const val ICON_PX = 72
@@ -50,13 +51,16 @@ class NotiHubKeepaliveService : Service() {
         @Volatile private var savedPackages: List<String> = emptyList()
         @Volatile private var running = false
         @Volatile private var summaryLoaded = false
+        // Posts queued while the app was closed (see SummaryContent).
+        @Volatile private var pendingPosts: List<String> = emptyList()
+        private val summaryLock = Any()
 
         /**
          * The count and icons are kept in memory and in preferences. After the app
          * process is killed or the device reboots this service can start before
          * Flutter runs, so it reads the last values instead of showing 0 and no icons.
          */
-        private fun loadSummaryIfNeeded(context: Context) {
+        private fun loadSummaryIfNeeded(context: Context) = synchronized(summaryLock) {
             if (summaryLoaded) return
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             savedCount = prefs.getInt(PREF_SAVED_COUNT, 0)
@@ -64,19 +68,50 @@ class NotiHubKeepaliveService : Service() {
                 .orEmpty()
                 .split(",")
                 .filter { it.isNotBlank() }
+            pendingPosts = prefs.getString(PREF_PENDING_POSTS, "")
+                .orEmpty()
+                .split(",")
+                .filter { it.isNotBlank() }
             summaryLoaded = true
         }
 
-        /** Updates the saved-count summary shown in the persistent notification. */
+        /**
+         * The app's own count and icons of what it has saved. It replaces anything
+         * the listener added while the app was closed.
+         */
         fun updateSummary(context: Context, count: Int, packages: List<String>) {
-            savedCount = count
-            savedPackages = packages
-            summaryLoaded = true
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putInt(PREF_SAVED_COUNT, count)
-                .putString(PREF_SAVED_PACKAGES, packages.take(MAX_ICONS).joinToString(","))
-                .apply()
+            synchronized(summaryLock) {
+                savedCount = count
+                savedPackages = packages
+                pendingPosts = emptyList()
+                summaryLoaded = true
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(PREF_SAVED_COUNT, count)
+                    .putString(PREF_SAVED_PACKAGES, packages.take(MAX_ICONS).joinToString(","))
+                    .remove(PREF_PENDING_POSTS)
+                    .apply()
+                repost(context)
+            }
+        }
+
+        /** A post queued for the app while it was not running. */
+        fun addPendingPost(context: Context, packageName: String, key: String) {
+            synchronized(summaryLock) {
+                loadSummaryIfNeeded(context)
+                val next = SummaryContent.withPost(pendingPosts, packageName, key)
+                // Progress updates of the same notification change nothing shown.
+                if (next == pendingPosts) return
+                pendingPosts = next
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_PENDING_POSTS, pendingPosts.joinToString(","))
+                    .apply()
+                repost(context)
+            }
+        }
+
+        private fun repost(context: Context) {
             if (!running) return
             try {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -111,17 +146,13 @@ class NotiHubKeepaliveService : Service() {
             val pendingIntent = PendingIntent.getActivity(context, 0, tapIntent, pendingFlags)
 
             loadSummaryIfNeeded(context)
-            val count = savedCount
-            val text = when (count) {
-                0 -> "Listening for notifications"
-                1 -> "1 notification saved."
-                else -> "$count notifications saved."
-            }
+            val pending = pendingPosts
+            val text = SummaryContent.text(SummaryContent.count(savedCount, pending))
 
             val view = RemoteViews(context.packageName, R.layout.notification_summary)
             view.setTextViewText(R.id.summary_text, text)
             view.removeAllViews(R.id.summary_icons)
-            for (pkg in savedPackages.take(MAX_ICONS)) {
+            for (pkg in SummaryContent.packages(savedPackages, pending, MAX_ICONS)) {
                 val bitmap = iconBitmap(context, pkg) ?: continue
                 val iconView = RemoteViews(context.packageName, R.layout.notification_summary_icon)
                 iconView.setImageViewBitmap(R.id.summary_icon, bitmap)
