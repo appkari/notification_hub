@@ -60,7 +60,7 @@ class NotiHubKeepaliveService : Service() {
          * process is killed or the device reboots this service can start before
          * Flutter runs, so it reads the last values instead of showing 0 and no icons.
          */
-        private fun loadSummaryIfNeeded(context: Context) {
+        private fun loadSummaryIfNeeded(context: Context) = synchronized(summaryLock) {
             if (summaryLoaded) return
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             savedCount = prefs.getInt(PREF_SAVED_COUNT, 0)
@@ -99,7 +99,10 @@ class NotiHubKeepaliveService : Service() {
         fun addPendingPost(context: Context, packageName: String, key: String) {
             synchronized(summaryLock) {
                 loadSummaryIfNeeded(context)
-                pendingPosts = SummaryContent.withPost(pendingPosts, packageName, key)
+                val next = SummaryContent.withPost(pendingPosts, packageName, key)
+                // Progress updates of the same notification change nothing shown.
+                if (next == pendingPosts) return
+                pendingPosts = next
                 context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
                     .putString(PREF_PENDING_POSTS, pendingPosts.joinToString(","))
