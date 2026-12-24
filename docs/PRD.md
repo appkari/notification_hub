@@ -193,7 +193,7 @@ Acceptance criteria
 
 Status: shipped in 1.4.0 (PR #32). The "Silent" section that shipped with it was removed: silent notifications are treated like any other and are no longer listed separately.
 
-- "Ongoing" lists notifications the user cannot dismiss: those with the ongoing, no-clear or foreground-service flag. On Android 14 and later a foreground-service notification is listed only when it is a call or media notification, because users can dismiss the others (for example a browser download). Tapping one asks to snooze it (default 7 days) using Android's snooze API; Android may refuse. Snoozed ones stay listed with their return time. A button opens the app's Android notification settings.
+- "Ongoing" lists notifications the user cannot dismiss: those with the ongoing, no-clear or foreground-service flag. On Android 14 and later a foreground-service notification is listed only when it is a call or media notification, because users can dismiss the others (for example a browser download). Tapping one asks to snooze it (default 7 days) using Android's snooze API; Android may refuse. Snoozed ones stay listed with their return time. A button opens the app's Android notification settings. Each snoozed row has an "Unsnooze" button (experimental): Android gives a listener no unsnooze call, so the app snoozes the same key again for 1 ms and then looks in the notification bar; if Android ignored it, the app says so and the row stays.
 - Acceptance: a dismissable notification is not listed; an ongoing notification is never removed by the app.
 
 ### 6.4 Snooze

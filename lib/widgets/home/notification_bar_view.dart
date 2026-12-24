@@ -117,9 +117,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
             children: [
               const ListTile(
                 title: Text('Snooze for'),
-                subtitle: Text(
-                  'Android cannot bring a snoozed notification back early.',
-                ),
+                subtitle: Text('Android may not let it be brought back early.'),
               ),
               for (final option in const [
                 ('1 hour', Duration(hours: 1)),
@@ -188,6 +186,37 @@ class NotificationBarViewState extends State<NotificationBarView> {
                 ? 'Android did not remove it. Use the settings button to turn it off there.'
                 : '$goneCount snoozed'
                     '${items.length > goneCount ? ' (${items.length - goneCount} stayed)' : ''}',
+          ),
+        ),
+      );
+  }
+
+  /// Android may ignore the request, so look for the notification afterwards.
+  /// One that is back leaves the snoozed record on the reload.
+  Future<void> _unsnooze(
+    NotificationProvider provider,
+    SnoozedNotification n,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final asked = await provider.notificationService.unsnooze(n.key);
+    var back = false;
+    if (asked) {
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      final snapshot = await provider.notificationService.getTraySnapshot();
+      back = snapshot.items.any((item) => item.key == n.key);
+      // It may arrive a little later.
+      if (!back && mounted) _reloadLater(const Duration(seconds: 5));
+    }
+    await _load();
+    if (!mounted) return;
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            back
+                ? 'Unsnoozed'
+                : 'Android did not bring it back. It returns when its time is up.',
           ),
         ),
       );
@@ -369,10 +398,21 @@ class NotificationBarViewState extends State<NotificationBarView> {
           '${n.appName}${n.channelName != null ? ' - ${n.channelName}' : ''}'
           '\n${when == null ? 'Snoozed' : 'Snoozed till $when'}',
       dimmed: true,
-      trailing: IconButton(
-        icon: const Icon(Icons.settings_outlined),
-        tooltip: 'Open notification settings',
-        onPressed: () => _openSettings(provider, n.packageName, n.channelId),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            icon: const Icon(Icons.alarm_off_outlined),
+            tooltip: 'Unsnooze',
+            onPressed: () => _unsnooze(provider, n),
+          ),
+          IconButton(
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Open notification settings',
+            onPressed:
+                () => _openSettings(provider, n.packageName, n.channelId),
+          ),
+        ],
       ),
     );
   }

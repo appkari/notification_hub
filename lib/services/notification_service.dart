@@ -818,6 +818,7 @@ class NotificationService {
   /// a test checks this.
   static const String getActiveMethod = 'getActiveNotifications';
   static const String snoozeActiveMethod = 'snoozeActiveNotifications';
+  static const String unsnoozeMethod = 'unsnoozeNotification';
 
   /// What is in the notification bar right now. Read-only: nothing is dismissed.
   Future<TraySnapshot> getTraySnapshot() async {
@@ -852,6 +853,21 @@ class NotificationService {
     } catch (e) {
       debugPrint('NotificationService: Failed to snooze notifications: $e');
       return {};
+    }
+  }
+
+  /// Asks Android to bring a snoozed notification back now. Android has no
+  /// call for this and may ignore the request, so true only means it was asked:
+  /// read the notification bar to see whether it came back.
+  Future<bool> unsnooze(String key) async {
+    try {
+      return await _notificationChannel.invokeMethod<bool>(unsnoozeMethod, {
+            'key': key,
+          }) ??
+          false;
+    } catch (e) {
+      debugPrint('NotificationService: Failed to unsnooze: $e');
+      return false;
     }
   }
 
