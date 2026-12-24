@@ -191,32 +191,42 @@ class NotificationBarViewState extends State<NotificationBarView> {
       );
   }
 
-  /// Android may ignore the request, so look for the notification afterwards.
-  /// One that is back leaves the snoozed record on the reload.
+  /// Android may ignore the request, so look for the notifications afterwards.
+  /// Those that are back leave the snoozed record on the reload.
   Future<void> _unsnooze(
     NotificationProvider provider,
-    SnoozedNotification n,
+    List<SnoozedNotification> items,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
-    final asked = await provider.notificationService.unsnooze(n.key);
-    var back = false;
-    if (asked) {
+    if (items.isEmpty) return;
+    final asked = <String>{};
+    for (final n in items) {
+      if (await provider.notificationService.unsnooze(n.key)) asked.add(n.key);
+    }
+    var back = 0;
+    if (asked.isNotEmpty) {
       await Future<void>.delayed(const Duration(milliseconds: 800));
       final snapshot = await provider.notificationService.getTraySnapshot();
-      back = snapshot.items.any((item) => item.key == n.key);
-      // It may arrive a little later.
-      if (!back && mounted) _reloadLater(const Duration(seconds: 5));
+      back = snapshot.items.where((item) => asked.contains(item.key)).length;
+      // The rest may arrive a little later.
+      if (back < asked.length && mounted) {
+        _reloadLater(const Duration(seconds: 5));
+      }
     }
     await _load();
     if (!mounted) return;
+    final left = items.length - back;
     messenger
       ..clearSnackBars()
       ..showSnackBar(
         SnackBar(
           content: Text(
-            back
+            back == 0
+                ? 'Android did not bring ${items.length == 1 ? 'it' : 'them'} back. '
+                    'Snoozed notifications return when their time is up.'
+                : items.length == 1
                 ? 'Unsnoozed'
-                : 'Android did not bring it back. It returns when its time is up.',
+                : '$back unsnoozed${left > 0 ? ' ($left still snoozed)' : ''}',
           ),
         ),
       );
@@ -282,13 +292,23 @@ class NotificationBarViewState extends State<NotificationBarView> {
                 count: ongoing.length + _snoozed.length,
                 subtitle:
                     'Android will not let any app remove these. Tap one to snooze it, or open its settings.',
-                trailing:
-                    ongoing.isEmpty
-                        ? null
-                        : TextButton(
-                          onPressed: () => _snooze(provider, ongoing),
-                          child: const Text('Snooze all'),
-                        ),
+                // Stacked, so two buttons do not squeeze the title.
+                trailing: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (ongoing.isNotEmpty)
+                      TextButton(
+                        onPressed: () => _snooze(provider, ongoing),
+                        child: const Text('Snooze all'),
+                      ),
+                    if (_snoozed.isNotEmpty)
+                      TextButton(
+                        onPressed: () => _unsnooze(provider, List.of(_snoozed)),
+                        child: const Text('Unsnooze all'),
+                      ),
+                  ],
+                ),
               ),
               for (final n in ongoing) _tile(provider, n),
               for (final n in _snoozed) _snoozedTile(provider, n),
@@ -404,7 +424,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
           IconButton(
             icon: const Icon(Icons.alarm_off_outlined),
             tooltip: 'Unsnooze',
-            onPressed: () => _unsnooze(provider, n),
+            onPressed: () => _unsnooze(provider, [n]),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
