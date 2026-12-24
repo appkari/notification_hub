@@ -251,31 +251,6 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('unsnooze all brings every snoozed one back', (tester) async {
-      await pumpScreen(tester);
-      expect(find.text('Unsnooze all'), findsNothing);
-      await tester.tap(find.text('Snooze all'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('1 hour'));
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
-      final count = find.textContaining('Snoozed till').evaluate().length;
-      expect(count, greaterThan(0));
-
-      await tester.tap(find.text('Unsnooze all'));
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
-
-      expect(
-        calls.where((c) => c.method == NotificationService.unsnoozeMethod),
-        hasLength(count),
-      );
-      expect(find.textContaining('Snoozed till'), findsNothing);
-      expect(find.text('Unsnooze all'), findsNothing);
-      await tester.pump(const Duration(minutes: 3));
-      await tester.pumpAndSettle();
-    });
-
     testWidgets('a section heading fits a narrow screen with large text', (
       tester,
     ) async {
@@ -293,12 +268,12 @@ void main() {
               ),
           home: Scaffold(
             body: SectionHeader(
-              title: 'Snoozed',
+              title: 'Persistent',
               count: 12,
               trailing: OutlinedButton.icon(
                 onPressed: () {},
-                icon: const Icon(Icons.alarm_off_outlined),
-                label: const Text('Unsnooze all'),
+                icon: const Icon(Icons.snooze),
+                label: const Text('Snooze all'),
               ),
             ),
           ),
@@ -315,7 +290,7 @@ void main() {
       expect(find.text('Quiet title'), findsNothing);
       expect(find.text('Loud title'), findsNothing);
       expect(find.text('Excluded title'), findsNothing);
-      expect(find.text('Ongoing'), findsOneWidget);
+      expect(find.text('Persistent'), findsOneWidget);
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Importance: Low'), findsWidgets);
     });
@@ -657,9 +632,7 @@ void main() {
       // The snoozed notification stays listed with its return time.
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Snoozed till'), findsOneWidget);
-      // It moved from the Ongoing section to the Snoozed one.
-      expect(find.text('Ongoing'), findsNothing);
-      expect(find.text('Snoozed'), findsOneWidget);
+      expect(find.text('Persistent'), findsOneWidget);
       // Let the delayed reloads run.
       await tester.pump(const Duration(minutes: 3));
     });

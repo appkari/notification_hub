@@ -191,42 +191,32 @@ class NotificationBarViewState extends State<NotificationBarView> {
       );
   }
 
-  /// Android may ignore the request, so look for the notifications afterwards.
-  /// Those that are back leave the snoozed record on the reload.
+  /// Android may ignore the request, so look for the notification afterwards.
+  /// One that is back leaves the snoozed record on the reload.
   Future<void> _unsnooze(
     NotificationProvider provider,
-    List<SnoozedNotification> items,
+    SnoozedNotification n,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
-    if (items.isEmpty) return;
-    final asked = <String>{};
-    for (final n in items) {
-      if (await provider.notificationService.unsnooze(n.key)) asked.add(n.key);
-    }
-    var back = 0;
-    if (asked.isNotEmpty) {
+    final asked = await provider.notificationService.unsnooze(n.key);
+    var back = false;
+    if (asked) {
       await Future<void>.delayed(const Duration(milliseconds: 800));
       final snapshot = await provider.notificationService.getTraySnapshot();
-      back = snapshot.items.where((item) => asked.contains(item.key)).length;
-      // The rest may arrive a little later.
-      if (back < asked.length && mounted) {
-        _reloadLater(const Duration(seconds: 5));
-      }
+      back = snapshot.items.any((item) => item.key == n.key);
+      // It may arrive a little later.
+      if (!back && mounted) _reloadLater(const Duration(seconds: 5));
     }
     await _load();
     if (!mounted) return;
-    final left = items.length - back;
     messenger
       ..clearSnackBars()
       ..showSnackBar(
         SnackBar(
           content: Text(
-            back == 0
-                ? 'Android did not bring ${items.length == 1 ? 'it' : 'them'} back. '
-                    'Snoozed notifications return when their time is up.'
-                : items.length == 1
+            back
                 ? 'Unsnoozed'
-                : '$back unsnoozed${left > 0 ? ' ($left still snoozed)' : ''}',
+                : 'Android did not bring it back. It returns when its time is up.',
           ),
         ),
       );
@@ -286,31 +276,26 @@ class NotificationBarViewState extends State<NotificationBarView> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (ongoing.isNotEmpty) ...[
+            if (ongoing.isNotEmpty || _snoozed.isNotEmpty) ...[
               SectionHeader(
-                title: 'Ongoing',
-                count: ongoing.length,
+                title: 'Persistent',
+                count: ongoing.length + _snoozed.length,
                 subtitle:
                     'Android will not let any app remove these. Tap one to snooze it, or open its settings.',
-                trailing: _sectionButton(
-                  icon: Icons.snooze,
-                  label: 'Snooze all',
-                  onPressed: () => _snooze(provider, ongoing),
-                ),
+                trailing:
+                    ongoing.isEmpty
+                        ? null
+                        : OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 36),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          onPressed: () => _snooze(provider, ongoing),
+                          icon: const Icon(Icons.snooze, size: 18),
+                          label: const Text('Snooze all'),
+                        ),
               ),
               for (final n in ongoing) _tile(provider, n),
-            ],
-            if (_snoozed.isNotEmpty) ...[
-              SectionHeader(
-                title: 'Snoozed',
-                count: _snoozed.length,
-                subtitle: 'Out of the notification bar until their time is up.',
-                trailing: _sectionButton(
-                  icon: Icons.alarm_off_outlined,
-                  label: 'Unsnooze all',
-                  onPressed: () => _unsnooze(provider, List.of(_snoozed)),
-                ),
-              ),
               for (final n in _snoozed) _snoozedTile(provider, n),
             ],
           ],
@@ -318,21 +303,6 @@ class NotificationBarViewState extends State<NotificationBarView> {
       },
     );
   }
-
-  /// The one action of a section, sized to sit on its title line.
-  Widget _sectionButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onPressed,
-  }) => OutlinedButton.icon(
-    style: OutlinedButton.styleFrom(
-      minimumSize: const Size(0, 36),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-    ),
-    onPressed: onPressed,
-    icon: Icon(icon, size: 18),
-    label: Text(label),
-  );
 
   /// A row in the notification bar lists. Shared by live and snoozed ones.
   Widget _row({
@@ -443,7 +413,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
           IconButton(
             icon: const Icon(Icons.alarm_off_outlined),
             tooltip: 'Unsnooze',
-            onPressed: () => _unsnooze(provider, [n]),
+            onPressed: () => _unsnooze(provider, n),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
@@ -463,7 +433,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
         if (n.channelName != null) n.channelName!,
         'Importance: ${n.importanceLabel}',
       ].join(' - '),
-      'Ongoing - tap to snooze it',
+      'Persistent - tap to snooze it',
     ].join('\n');
 
     return _row(
