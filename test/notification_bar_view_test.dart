@@ -89,6 +89,7 @@ void main() {
     const channel = MethodChannel('notification_capture');
     final calls = <MethodCall>[];
     var nativeState = 'ok';
+    var unsnoozeWorks = true;
     final snoozedKeys = <String>{};
     // What the mocked Android reports as snoozed; null is an older native side
     // that does not send the list.
@@ -167,6 +168,11 @@ void main() {
             );
             snoozedKeys.addAll(keys);
             return keys;
+          case NotificationService.unsnoozeMethod:
+            if (unsnoozeWorks) {
+              snoozedKeys.remove((call.arguments as Map)['key']);
+            }
+            return true;
         }
         return null;
       });
@@ -208,6 +214,66 @@ void main() {
         expect(find.text('Download complete'), findsNothing);
       },
     );
+
+    Future<void> snoozeThenUnsnooze(WidgetTester tester) async {
+      await tester.tap(find.text('Ongoing title'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1 hour'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
+      await tester.tap(find.byTooltip('Unsnooze'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('unsnooze brings it back when Android does', (tester) async {
+      await pumpScreen(tester);
+      await snoozeThenUnsnooze(tester);
+
+      expect(find.text('Unsnoozed'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsNothing);
+      expect(find.text('Ongoing title'), findsOneWidget);
+      await tester.pump(const Duration(minutes: 3));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('unsnooze says so when Android ignores it', (tester) async {
+      unsnoozeWorks = false;
+      addTearDown(() => unsnoozeWorks = true);
+      await pumpScreen(tester);
+      await snoozeThenUnsnooze(tester);
+
+      expect(find.textContaining('did not bring it back'), findsOneWidget);
+      expect(find.textContaining('Snoozed till'), findsOneWidget);
+      await tester.pump(const Duration(minutes: 3));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('unsnooze all brings every snoozed one back', (tester) async {
+      await pumpScreen(tester);
+      expect(find.text('Unsnooze all'), findsNothing);
+      await tester.tap(find.text('Snooze all'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1 hour'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final count = find.textContaining('Snoozed till').evaluate().length;
+      expect(count, greaterThan(0));
+
+      await tester.tap(find.text('Unsnooze all'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(
+        calls.where((c) => c.method == NotificationService.unsnoozeMethod),
+        hasLength(count),
+      );
+      expect(find.textContaining('Snoozed till'), findsNothing);
+      expect(find.text('Unsnooze all'), findsNothing);
+      await tester.pump(const Duration(minutes: 3));
+      await tester.pumpAndSettle();
+    });
 
     testWidgets('lists only ongoing ones, with importance', (tester) async {
       await pumpScreen(tester);

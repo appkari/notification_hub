@@ -24,22 +24,54 @@ void main() {
   testWidgets('shows permission request while listener is disabled', (
     tester,
   ) async {
-    final provider = FakeNotificationProvider(isListening: false);
+    final provider = FakeNotificationProvider(
+      isListening: false,
+      hasAccess: false,
+    );
 
     await tester.pumpWidget(
       _buildTestApp(provider: provider, child: const HomeScreen()),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Not now'));
+    await tester.pumpAndSettle();
 
     expect(find.text('Notification Access Required'), findsOneWidget);
     expect(find.text('Grant Permission'), findsOneWidget);
   });
 
-  testWidgets('grant permission updates home state', (tester) async {
+  testWidgets('says capture is off when access is already granted', (
+    tester,
+  ) async {
     final provider = FakeNotificationProvider(isListening: false);
 
     await tester.pumpWidget(
       _buildTestApp(provider: provider, child: const HomeScreen()),
     );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Capture is off'), findsOneWidget);
+    expect(find.text('Grant Permission'), findsNothing);
+
+    await tester.tap(find.text('Turn on'));
+    await tester.pumpAndSettle();
+
+    expect(provider.startListeningCalls, 1);
+    expect(find.text('Capture is off'), findsNothing);
+  });
+
+  testWidgets('grant permission updates home state', (tester) async {
+    final provider = FakeNotificationProvider(
+      isListening: false,
+      hasAccess: false,
+    );
+
+    await tester.pumpWidget(
+      _buildTestApp(provider: provider, child: const HomeScreen()),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Not now'));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Grant Permission'));
     await tester.pumpAndSettle();
@@ -415,6 +447,7 @@ class FakeNotificationProvider extends NotificationProvider {
     this.requestPermissionResult = true,
     this.executeActionResult = false,
     this.launchAppResult = true,
+    this.hasAccess = true,
   }) : _isListeningValue = isListening,
        _notificationsValue = List<AppNotification>.from(
          notifications ?? const [],
@@ -433,6 +466,8 @@ class FakeNotificationProvider extends NotificationProvider {
   final bool requestPermissionResult;
   final bool executeActionResult;
   final bool launchAppResult;
+  final bool hasAccess;
+  int startListeningCalls = 0;
   final List<AppNotification> _notificationsValue;
   final List<AppNotification> _historyValue;
 
@@ -454,7 +489,14 @@ class FakeNotificationProvider extends NotificationProvider {
   bool get isListening => _isListeningValue;
 
   @override
-  Future<bool> hasNotificationAccess() async => true;
+  Future<bool> hasNotificationAccess() async => hasAccess;
+
+  @override
+  Future<void> startListening() async {
+    startListeningCalls += 1;
+    _isListeningValue = true;
+    notifyListeners();
+  }
 
   @override
   Map<String, List<AppNotification>> getNotificationsByApp({
