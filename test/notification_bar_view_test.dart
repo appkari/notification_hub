@@ -14,6 +14,7 @@ import 'package:notihub/services/privacy_lock_service.dart';
 import 'package:notihub/utils/message_masking.dart';
 import 'package:notihub/widgets/home/notification_bar_view.dart';
 import 'package:notihub/widgets/privacy/privacy_lock_gate.dart';
+import 'package:notihub/widgets/section_header.dart';
 import 'package:notihub/services/notification_service.dart';
 import 'package:notihub/services/notification_store.dart';
 
@@ -273,6 +274,37 @@ void main() {
       expect(find.text('Unsnooze all'), findsNothing);
       await tester.pump(const Duration(minutes: 3));
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('a section heading fits a narrow screen with large text', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          builder:
+              (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(1.6)),
+                child: child!,
+              ),
+          home: Scaffold(
+            body: SectionHeader(
+              title: 'Snoozed',
+              count: 12,
+              trailing: OutlinedButton.icon(
+                onPressed: () {},
+                icon: const Icon(Icons.alarm_off_outlined),
+                label: const Text('Unsnooze all'),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('lists only ongoing ones, with importance', (tester) async {
@@ -625,7 +657,9 @@ void main() {
       // The snoozed notification stays listed with its return time.
       expect(find.text('Ongoing title'), findsOneWidget);
       expect(find.textContaining('Snoozed till'), findsOneWidget);
-      expect(find.text('Ongoing'), findsOneWidget);
+      // It moved from the Ongoing section to the Snoozed one.
+      expect(find.text('Ongoing'), findsNothing);
+      expect(find.text('Snoozed'), findsOneWidget);
       // Let the delayed reloads run.
       await tester.pump(const Duration(minutes: 3));
     });
