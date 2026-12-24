@@ -431,13 +431,22 @@ void main() {
         ],
         () => [
           _tray('kept', 'com.kept', 'Kept title', silent: true),
-          _tray('foreign', 'com.foreign', 'Foreign title', silent: true),
+          _tray(
+            'foreign',
+            'com.foreign',
+            'Foreign title',
+            silent: true,
+            canRemove: false,
+          ),
+          _tray('plain', 'com.plain', 'Plain title', silent: true),
         ],
       );
 
       expect(find.text('Kept title'), findsOneWidget);
       expect(find.text('Foreign title'), findsOneWidget);
       expect(find.text('Gone title'), findsNothing);
+      // Snoozed elsewhere and not persistent: it does not belong here.
+      expect(find.text('Plain title'), findsNothing);
       // The one the app snoozed has its return time, the other does not.
       expect(find.textContaining('Snoozed till'), findsOneWidget);
       expect(find.textContaining('Snoozed', findRichText: true), findsWidgets);
