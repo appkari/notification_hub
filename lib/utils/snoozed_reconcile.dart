@@ -83,7 +83,8 @@ reconcileSnoozed({
     shown.add(isLive(s) ? s : s.withoutUntil());
   }
   for (final n in reported.values) {
-    if (storedKeys.contains(n.key)) continue;
+    // Snoozed elsewhere: list it only if it is a persistent one.
+    if (storedKeys.contains(n.key) || !n.isOngoing) continue;
     shown.add(SnoozedNotification.from(n, null));
   }
   return (shown: shown, persist: persist);
