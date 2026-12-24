@@ -250,6 +250,31 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets('unsnooze all brings every snoozed one back', (tester) async {
+      await pumpScreen(tester);
+      expect(find.text('Unsnooze all'), findsNothing);
+      await tester.tap(find.text('Snooze all'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1 hour'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final count = find.textContaining('Snoozed till').evaluate().length;
+      expect(count, greaterThan(0));
+
+      await tester.tap(find.text('Unsnooze all'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(
+        calls.where((c) => c.method == NotificationService.unsnoozeMethod),
+        hasLength(count),
+      );
+      expect(find.textContaining('Snoozed till'), findsNothing);
+      expect(find.text('Unsnooze all'), findsNothing);
+      await tester.pump(const Duration(minutes: 3));
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('lists only ongoing ones, with importance', (tester) async {
       await pumpScreen(tester);
 
