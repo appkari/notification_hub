@@ -253,6 +253,11 @@ class MainActivity : FlutterFragmentActivity() {
                     val service = NotiHubNotificationService.instance
                     result.success(service?.snooze(keys, durationMs) ?: emptyList<String>())
                 }
+                "unsnoozeNotification" -> {
+                    val key = call.argument<String>("key")
+                    val service = NotiHubNotificationService.instance
+                    result.success(key != null && service?.unsnooze(key) == true)
+                }
                 "getActiveNotifications" -> {
                     val service = NotiHubNotificationService.instance
                     if (service == null) {
