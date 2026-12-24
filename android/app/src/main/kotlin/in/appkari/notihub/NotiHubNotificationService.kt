@@ -267,6 +267,7 @@ class NotiHubNotificationService : NotificationListenerService() {
         private val pendingRunnables = mutableMapOf<String, Runnable>()
         private val debouncer = PostDebouncer<StatusBarNotification>()
         private const val DEBOUNCE_MS = 300L
+        private const val UNSNOOZE_MS = 1L
         private const val MAX_PENDING_INTENTS = 300
         private const val WORKER_WAIT_MS = 5000L
         // One sweep at a time, never on the main thread.
@@ -810,6 +811,21 @@ class NotiHubNotificationService : NotificationListenerService() {
             }
         }
         return accepted
+    }
+
+    // Android gives a listener no "unsnooze". Snoozing the same key again for a
+    // moment may replace the pending return time, so it comes back at once.
+    // Android may ignore this: the caller must look at the bar to find out. No
+    // programmatic mark: nothing is being removed.
+    fun unsnooze(key: String): Boolean {
+        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return false
+        return try {
+            snoozeNotification(key, UNSNOOZE_MS)
+            true
+        } catch (e: Exception) {
+            Log.e("NotiHubService", "unsnooze failed for $key: ${e.message}")
+            false
+        }
     }
 
     // With [allowClosedAppRemoval], a notification the app would keep also leaves the
