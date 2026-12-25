@@ -22,7 +22,6 @@ import 'package:notification_listener_service/notification_listener_service.dart
 
 import 'providers/notification_provider.dart' show NotificationProvider;
 import 'providers/subscription_provider.dart' show SubscriptionProvider;
-import 'screens/home_screen.dart' show HomeScreen;
 import 'screens/settings_screen.dart' show SettingsScreen;
 import 'screens/dashboard_screen.dart' show DashboardScreen;
 import 'screens/app_management_screen.dart' show AppManagementScreen;
@@ -32,6 +31,7 @@ import 'screens/rule_editor_screen.dart' show RuleEditorScreen;
 import 'screens/rules_screen.dart' show RulesScreen;
 import 'services/rule_engine.dart' show StoredRule;
 import 'screens/saved_notifications_screen.dart' show SavedNotificationsScreen;
+import 'screens/app_shell.dart' show AppShell;
 import 'providers/theme_provider.dart';
 import 'theme/app_theme.dart' show AppTheme;
 import 'flavors.dart';
@@ -116,7 +116,7 @@ class _MyAppState extends State<MyApp> {
                 ),
             initialRoute: '/',
             routes: {
-              '/': (context) => const HomeScreen(),
+              '/': (context) => const AppShell(),
               '/settings': (context) => const SettingsScreen(),
               '/dashboard': (context) => const DashboardScreen(),
               '/apps': (context) => const AppManagementScreen(),

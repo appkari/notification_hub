@@ -45,7 +45,6 @@ import '../widgets/notification_access_sheet.dart'
     show showNotificationAccessSheet;
 import '../theme/gradients.dart' show AuroraBackground, GradientText;
 import '../widgets/empty_state.dart' show EmptyState;
-import 'notification_history_screen.dart' show NotificationHistoryScreen;
 
 import '../widgets/home/permission_request_widget.dart';
 import '../widgets/home/notification_list_view.dart';
@@ -343,29 +342,6 @@ class _HomeScreenState extends State<HomeScreen>
                                       context,
                                     ).appBarTheme.titleTextStyle,
                               ),
-                              actions: [
-                                IconButton(
-                                  icon: const Icon(Icons.settings_outlined),
-                                  tooltip: 'Settings',
-                                  onPressed: () {
-                                    Navigator.pushNamed(context, '/settings');
-                                  },
-                                ),
-                                IconButton(
-                                  icon: const Icon(Icons.history),
-                                  tooltip: 'Notification History',
-                                  onPressed: () {
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder:
-                                            (context) =>
-                                                const NotificationHistoryScreen(),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ],
                             ),
                     body: () {
                       if (!provider.isInitialized) {

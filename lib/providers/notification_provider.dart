@@ -30,6 +30,7 @@ import '../services/summary_sync.dart' show SummarySync;
 import '../utils/quiet_hours.dart' show DigestSummary, QuietHoursConfig;
 import '../services/retention_controller.dart' show RetentionController;
 import '../services/saved_messages.dart' show SavedMessages;
+import '../services/snooze_reminders.dart' show SnoozeReminder, SnoozeReminders;
 import '../services/notification_mapper.dart'
     show
         fromDbNotification,
@@ -150,7 +151,84 @@ class NotificationProvider with ChangeNotifier {
       _updatePersistentSummaryNotification();
       _scheduleNotifyListeners();
     },
+    onSnoozeRemoved: (key) => _reminders.cancelRunning(key, DateTime.now()),
+    onSnoozeMoved: (oldKey, newKey) => _reminders.move(oldKey, newKey),
   );
+
+  /// The snoozes the user made, for the reminder and the Snoozed tab.
+  late final SnoozeReminders _reminders = SnoozeReminders(
+    schedule:
+        (r) => _notificationService.scheduleSnoozeReminder(
+          r.rowId,
+          r.until,
+          r.appName,
+        ),
+    cancel: _notificationService.cancelSnoozeReminder,
+    track: _tracked,
+  );
+
+  /// Notifications hidden by a snooze (the user's or a rule's), soonest first.
+  List<AppNotification> get snoozedNotifications {
+    final now = DateTime.now();
+    final snoozed = [
+      for (final n in _notifications)
+        if (snoozedUntil(n)?.isAfter(now) ?? false) n,
+    ];
+    return snoozed
+      ..sort((a, b) => snoozedUntil(a)!.compareTo(snoozedUntil(b)!));
+  }
+
+  DateTime? snoozedUntil(AppNotification n) {
+    final ms = _ledger.snoozeDeadline(_rows.snoozeKey(n));
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  /// The user's snoozes that are over, the latest first.
+  List<(AppNotification, SnoozeReminder)> get endedSnoozes {
+    final now = DateTime.now();
+    final byRow = {
+      for (final n in [..._notificationHistory, ..._notifications])
+        if (n.rowId != null) n.rowId!: n,
+    };
+    final ended = [
+      for (final r in _reminders.all)
+        if (r.ended(now) && byRow[r.rowId] != null) (byRow[r.rowId]!, r),
+    ];
+    return ended..sort((a, b) => b.$2.until.compareTo(a.$2.until));
+  }
+
+  int get unreadSnoozeCount => endedSnoozes.where((e) => !e.$2.seen).length;
+
+  /// Hides [n] until [until], then brings it back and reminds the user.
+  Future<void> snooze(AppNotification n, DateTime until) => _serial(() async {
+    final rowId = n.rowId;
+    if (rowId == null) return;
+    final key = _rows.snoozeKey(n);
+    await _reminders.add(
+      SnoozeReminder(key: key, rowId: rowId, appName: n.appName, until: until),
+    );
+    _ledger.setSnooze(key, until.millisecondsSinceEpoch);
+    await _notificationService.removeSavedFromSystemTray(n.key);
+    _updatePersistentSummaryNotification();
+    notifyListeners();
+  });
+
+  Future<void> unsnooze(AppNotification n) => _serial(() async {
+    _removeSnooze(n);
+    _updatePersistentSummaryNotification();
+    notifyListeners();
+  });
+
+  void markSnoozesSeen() {
+    if (unreadSnoozeCount == 0) return;
+    _reminders.markSeen(DateTime.now());
+    notifyListeners();
+  }
+
+  void forgetEndedSnooze(SnoozeReminder r) {
+    _reminders.remove(r.rowId);
+    notifyListeners();
+  }
 
   /// How close in time two posts must be to count as the same message.
   static const repeatWindow = Duration(seconds: 60);
@@ -281,6 +359,7 @@ class NotificationProvider with ChangeNotifier {
     lowPriorityApps: () => _lowPriorityApps,
     keyOf: _rows.snoozeKey,
     sameRow: _rows.sameRow,
+    keepsSnooze: (key) => _reminders.isRunning(key, DateTime.now()),
     toActiveRow: toDbNotification,
     newRowId: _rows.newRowId,
     awaitStartup:
@@ -572,6 +651,7 @@ class NotificationProvider with ChangeNotifier {
       _retention.readHistoryDays(prefs);
       _collapse.read(prefs);
       _widgetItems.read(prefs);
+      _reminders.read(prefs, DateTime.now());
     },
     loadQuietHours: (prefs) => _loadQuietHours(prefs),
     loadRules: () => _loadRules(),

@@ -33,7 +33,11 @@ class DeadlineLedger {
     required bool Function() isDisposed,
     required Future<void> Function(Future<void> Function() task) track,
     required void Function() onExpired,
-  }) : _store = store,
+    void Function(String key)? onSnoozeRemoved,
+    void Function(String oldKey, String newKey)? onSnoozeMoved,
+  }) : _onSnoozeRemoved = onSnoozeRemoved,
+       _onSnoozeMoved = onSnoozeMoved,
+       _store = store,
        _clock = clock,
        _wallClock = wallClock,
        _notifications = notifications,
@@ -42,6 +46,10 @@ class DeadlineLedger {
        _isDisposed = isDisposed,
        _track = track,
        _onExpired = onExpired;
+
+  /// A snooze was taken off before it ended.
+  final void Function(String key)? _onSnoozeRemoved;
+  final void Function(String oldKey, String newKey)? _onSnoozeMoved;
 
   final NotificationStore _store;
 
@@ -136,7 +144,10 @@ class DeadlineLedger {
     var changed = false;
     var heldChanged = false;
     for (final key in keys) {
-      changed = _snoozedUntil.remove(key) != null || changed;
+      if (_snoozedUntil.remove(key) != null) {
+        changed = true;
+        _onSnoozeRemoved?.call(key);
+      }
       // A quiet-hours hold on a removed row would only be left behind.
       heldChanged = _heldUntil.remove(key) != null || heldChanged;
     }
@@ -147,7 +158,10 @@ class DeadlineLedger {
   /// Forgets the snooze of [key]. Returns true when there was one.
   bool removeSnooze(String key) {
     final had = _snoozedUntil.remove(key) != null;
-    if (had) saveSnoozed();
+    if (had) {
+      saveSnoozed();
+      _onSnoozeRemoved?.call(key);
+    }
     return had;
   }
 
@@ -163,6 +177,7 @@ class DeadlineLedger {
     if (snoozed != null) {
       _snoozedUntil[newKey] = snoozed;
       saveSnoozed();
+      _onSnoozeMoved?.call(oldKey, newKey);
     }
     removeHold(oldKey);
   }

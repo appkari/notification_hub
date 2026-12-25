@@ -145,6 +145,15 @@ class NotiHubKeepaliveService : Service() {
             }
             val pendingIntent = PendingIntent.getActivity(context, 0, tapIntent, pendingFlags)
 
+            // Android 14 lets the user swipe away even an ongoing notification.
+            // Starting the service again puts it back (see onStartCommand).
+            val restoreIntent = PendingIntent.getService(
+                context,
+                0,
+                Intent(context, NotiHubKeepaliveService::class.java),
+                pendingFlags,
+            )
+
             loadSummaryIfNeeded(context)
             val pending = pendingPosts
             val text = SummaryContent.text(SummaryContent.count(savedCount, pending))
@@ -171,6 +180,7 @@ class NotiHubKeepaliveService : Service() {
                 .setContentText(text)
                 .setSmallIcon(R.drawable.ic_stat_bell)
                 .setContentIntent(pendingIntent)
+                .setDeleteIntent(restoreIntent)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setShowWhen(true)

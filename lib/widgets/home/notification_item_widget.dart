@@ -27,12 +27,15 @@ import 'package:material_ui/material_ui.dart'
         Positioned,
         Stack,
         ColoredBox,
+        IconButton,
+        MainAxisSize,
+        VisualDensity,
         GestureDetector,
         HitTestBehavior,
         FontStyle,
         debugPrint;
 import 'package:intl/intl.dart' show DateFormat;
-import 'package:provider/provider.dart' show Provider;
+import 'package:provider/provider.dart' show Consumer, Provider;
 
 import '../../models/notification_model.dart' show AppNotification;
 import '../../screens/notification_detail_screen.dart'
@@ -44,6 +47,7 @@ import '../../utils/message_masking.dart' show maskMessageBody;
 import '../privacy/privacy_reveal.dart' show PrivacyReveal;
 import 'otp_copy_chip.dart' show OtpCopyChip;
 import 'smart_chips.dart' show CopyText, OpenUri, SmartChips;
+import '../snooze_sheet.dart' show pickSnoozeTime;
 
 class NotificationItemWidget extends StatelessWidget {
   final AppNotification notification;
@@ -115,6 +119,112 @@ class NotificationItemWidget extends StatelessWidget {
         notification.channelName?.isNotEmpty == true
             ? notification.channelName!
             : notification.channelId;
+
+    final content = Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.m + 36 + 12,
+        AppSpace.s,
+        AppSpace.s,
+        AppSpace.s,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              if (enableInteractions &&
+                  Provider.of<NotificationProvider>(
+                    context,
+                    listen: false,
+                  ).isImportant(notification))
+                Padding(
+                  padding: const EdgeInsets.only(right: AppSpace.xs),
+                  child: Icon(
+                    Icons.star_rounded,
+                    size: 16,
+                    color: scheme.tertiary,
+                    semanticLabel: 'Important',
+                  ),
+                ),
+              Expanded(
+                child: Text(
+                  notification.title.isNotEmpty
+                      ? notification.title
+                      : notification.appName,
+                  style: theme.textTheme.titleSmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: AppSpace.s),
+              Text(
+                timeText,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          PrivacyReveal(
+            packageName: notification.packageName,
+            id: notification.id,
+            text: notification.body,
+            builder:
+                (context, masked, reveal) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (notification.body.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          // Selecting a row must select it, not unmask it.
+                          onTap: masked && !selecting ? reveal : null,
+                          child: Text(
+                            masked
+                                ? maskMessageBody(notification.body)
+                                : notification.body,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontStyle: masked ? FontStyle.italic : null,
+                            ),
+                          ),
+                        ),
+                      ),
+                    // The chips would show the code or link, so they wait.
+                    if (enableInteractions && !masked)
+                      OtpCopyChip(
+                        title: notification.title,
+                        body: notification.body,
+                      ),
+                    if (enableInteractions && !masked)
+                      SmartChips(
+                        title: notification.title,
+                        body: notification.body,
+                        enabled: !selecting,
+                        open: smartChipOpen,
+                        copy: smartChipCopy,
+                      ),
+                  ],
+                ),
+          ),
+          if (!enableInteractions && channel != null && channel.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                channel,
+                style: theme.textTheme.labelSmall,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+      ),
+    );
 
     return InkWell(
       onTap: () async {
@@ -197,111 +307,75 @@ class NotificationItemWidget extends StatelessWidget {
           ),
         );
       },
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppSpace.m + 36 + 12,
-          AppSpace.s,
-          AppSpace.m,
-          AppSpace.s,
+      child:
+          selecting
+              ? content
+              : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: content),
+                  _RowActions(
+                    notification: notification,
+                    canSnooze: enableInteractions,
+                  ),
+                ],
+              ),
+    );
+  }
+}
+
+/// Save and snooze, always visible so neither needs a long press.
+class _RowActions extends StatelessWidget {
+  const _RowActions({required this.notification, required this.canSnooze});
+
+  final AppNotification notification;
+  final bool canSnooze;
+
+  Future<void> _snooze(BuildContext context) async {
+    final provider = Provider.of<NotificationProvider>(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final until = await pickSnoozeTime(context);
+    if (until == null) return;
+    await provider.snooze(notification, until);
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('Snoozed'),
+          action: SnackBarAction(
+            label: 'UNDO',
+            onPressed: () => provider.unsnooze(notification),
+          ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<NotificationProvider>(
+      builder: (context, provider, _) {
+        final saved = provider.isMessageSaved(notification);
+        return Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                if (enableInteractions &&
-                    Provider.of<NotificationProvider>(
-                      context,
-                      listen: false,
-                    ).isImportant(notification))
-                  Padding(
-                    padding: const EdgeInsets.only(right: AppSpace.xs),
-                    child: Icon(
-                      Icons.star_rounded,
-                      size: 16,
-                      color: scheme.tertiary,
-                      semanticLabel: 'Important',
-                    ),
-                  ),
-                Expanded(
-                  child: Text(
-                    notification.title.isNotEmpty
-                        ? notification.title
-                        : notification.appName,
-                    style: theme.textTheme.titleSmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: AppSpace.s),
-                Text(
-                  timeText,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              iconSize: 20,
+              tooltip: saved ? 'Unsave' : 'Save',
+              icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
+              onPressed: () => provider.toggleSavedMessage(notification),
             ),
-            PrivacyReveal(
-              packageName: notification.packageName,
-              id: notification.id,
-              text: notification.body,
-              builder:
-                  (context, masked, reveal) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (notification.body.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            // Selecting a row must select it, not unmask it.
-                            onTap: masked && !selecting ? reveal : null,
-                            child: Text(
-                              masked
-                                  ? maskMessageBody(notification.body)
-                                  : notification.body,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                fontStyle: masked ? FontStyle.italic : null,
-                              ),
-                            ),
-                          ),
-                        ),
-                      // The chips would show the code or link, so they wait.
-                      if (enableInteractions && !masked)
-                        OtpCopyChip(
-                          title: notification.title,
-                          body: notification.body,
-                        ),
-                      if (enableInteractions && !masked)
-                        SmartChips(
-                          title: notification.title,
-                          body: notification.body,
-                          enabled: !selecting,
-                          open: smartChipOpen,
-                          copy: smartChipCopy,
-                        ),
-                    ],
-                  ),
-            ),
-            if (!enableInteractions && channel != null && channel.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  channel,
-                  style: theme.textTheme.labelSmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+            if (canSnooze)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                iconSize: 20,
+                tooltip: 'Snooze',
+                icon: const Icon(Icons.snooze),
+                onPressed: () => _snooze(context),
               ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

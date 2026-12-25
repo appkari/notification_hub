@@ -16,11 +16,25 @@ import '../motion.dart' show FadeSlideIn;
 import '../app_icon.dart' show AppIcon;
 import '../section_header.dart' show SectionHeader;
 
+/// Which rows to show: the inbox shows what is in the bar, the Snoozed tab
+/// what Android is holding.
+enum NotificationBarPart { both, live, snoozed }
+
 /// The ongoing notifications in the notification bar, shown below the saved
 /// notifications. Android does not let apps remove them, so they can be
 /// snoozed here.
 class NotificationBarView extends StatefulWidget {
-  const NotificationBarView({super.key, this.clock});
+  const NotificationBarView({
+    super.key,
+    this.clock,
+    this.part = NotificationBarPart.both,
+    this.onSnoozedCount,
+  });
+
+  final NotificationBarPart part;
+
+  /// Told how many snoozed rows there are.
+  final ValueChanged<int>? onSnoozedCount;
 
   /// The current time; replaceable so tests can move it.
   final DateTime Function()? clock;
@@ -71,6 +85,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
     final (snapshot, snoozed) = loaded;
     setState(() {
       _snoozed = snoozed;
+      widget.onSnoozedCount?.call(snoozed.length);
       _snapshot = snapshot;
       _active = snapshot.items.where((n) => !_isOwn(n)).toList();
     });
@@ -191,42 +206,32 @@ class NotificationBarViewState extends State<NotificationBarView> {
       );
   }
 
-  /// Android may ignore the request, so look for the notifications afterwards.
-  /// Those that are back leave the snoozed record on the reload.
+  /// Android may ignore the request, so look for the notification afterwards.
+  /// One that is back leaves the snoozed record on the reload.
   Future<void> _unsnooze(
     NotificationProvider provider,
-    List<SnoozedNotification> items,
+    SnoozedNotification n,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
-    if (items.isEmpty) return;
-    final asked = <String>{};
-    for (final n in items) {
-      if (await provider.notificationService.unsnooze(n.key)) asked.add(n.key);
-    }
-    var back = 0;
-    if (asked.isNotEmpty) {
+    final asked = await provider.notificationService.unsnooze(n.key);
+    var back = false;
+    if (asked) {
       await Future<void>.delayed(const Duration(milliseconds: 800));
       final snapshot = await provider.notificationService.getTraySnapshot();
-      back = snapshot.items.where((item) => asked.contains(item.key)).length;
-      // The rest may arrive a little later.
-      if (back < asked.length && mounted) {
-        _reloadLater(const Duration(seconds: 5));
-      }
+      back = snapshot.items.any((item) => item.key == n.key);
+      // It may arrive a little later.
+      if (!back && mounted) _reloadLater(const Duration(seconds: 5));
     }
     await _load();
     if (!mounted) return;
-    final left = items.length - back;
     messenger
       ..clearSnackBars()
       ..showSnackBar(
         SnackBar(
           content: Text(
-            back == 0
-                ? 'Android did not bring ${items.length == 1 ? 'it' : 'them'} back. '
-                    'Snoozed notifications return when their time is up.'
-                : items.length == 1
+            back
                 ? 'Unsnoozed'
-                : '$back unsnoozed${left > 0 ? ' ($left still snoozed)' : ''}',
+                : 'Android did not bring it back. It returns when its time is up.',
           ),
         ),
       );
@@ -281,37 +286,38 @@ class NotificationBarViewState extends State<NotificationBarView> {
           );
         }
         final ongoing =
-            active.where((n) => !n.canRemove && n.isOngoing).toList();
+            widget.part == NotificationBarPart.snoozed
+                ? <TrayNotification>[]
+                : active.where((n) => !n.canRemove && n.isOngoing).toList();
+        final snoozed =
+            widget.part == NotificationBarPart.live
+                ? <SnoozedNotification>[]
+                : _snoozed;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (ongoing.isNotEmpty || _snoozed.isNotEmpty) ...[
+            if (ongoing.isNotEmpty || snoozed.isNotEmpty) ...[
               SectionHeader(
-                title: 'Ongoing',
-                count: ongoing.length + _snoozed.length,
+                title: 'Persistent',
+                count: ongoing.length + snoozed.length,
                 subtitle:
                     'Android will not let any app remove these. Tap one to snooze it, or open its settings.',
-                // Stacked, so two buttons do not squeeze the title.
-                trailing: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    if (ongoing.isNotEmpty)
-                      TextButton(
-                        onPressed: () => _snooze(provider, ongoing),
-                        child: const Text('Snooze all'),
-                      ),
-                    if (_snoozed.isNotEmpty)
-                      TextButton(
-                        onPressed: () => _unsnooze(provider, List.of(_snoozed)),
-                        child: const Text('Unsnooze all'),
-                      ),
-                  ],
-                ),
+                trailing:
+                    ongoing.isEmpty
+                        ? null
+                        : OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 36),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          onPressed: () => _snooze(provider, ongoing),
+                          icon: const Icon(Icons.snooze, size: 18),
+                          label: const Text('Snooze all'),
+                        ),
               ),
               for (final n in ongoing) _tile(provider, n),
-              for (final n in _snoozed) _snoozedTile(provider, n),
+              for (final n in snoozed) _snoozedTile(provider, n),
             ],
           ],
         );
@@ -343,51 +349,54 @@ class NotificationBarViewState extends State<NotificationBarView> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            AppIcon(packageName: packageName, label: appName),
+            _faded(dimmed, AppIcon(packageName: packageName, label: appName)),
             const SizedBox(width: 12),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title.isEmpty ? appName : title,
-                    style: theme.textTheme.titleSmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  if (body.isNotEmpty)
-                    PrivacyReveal(
-                      packageName: packageName,
-                      id: revealId,
-                      text: body,
-                      builder:
-                          (context, masked, reveal) => Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: masked ? reveal : null,
-                              child: Text(
-                                masked ? maskMessageBody(body) : body,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  fontStyle: masked ? FontStyle.italic : null,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      meta,
-                      style: theme.textTheme.labelSmall,
-                      maxLines: 2,
+              child: _faded(
+                dimmed,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title.isEmpty ? appName : title,
+                      style: theme.textTheme.titleSmall,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                ],
+                    if (body.isNotEmpty)
+                      PrivacyReveal(
+                        packageName: packageName,
+                        id: revealId,
+                        text: body,
+                        builder:
+                            (context, masked, reveal) => Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: masked ? reveal : null,
+                                child: Text(
+                                  masked ? maskMessageBody(body) : body,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                    fontStyle: masked ? FontStyle.italic : null,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        meta,
+                        style: theme.textTheme.labelSmall,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             trailing,
@@ -395,10 +404,11 @@ class NotificationBarViewState extends State<NotificationBarView> {
         ),
       ),
     );
-    return FadeSlideIn(
-      child: dimmed ? Opacity(opacity: 0.7, child: content) : content,
-    );
+    return FadeSlideIn(child: content);
   }
+
+  static Widget _faded(bool dimmed, Widget child) =>
+      dimmed ? Opacity(opacity: 0.7, child: child) : child;
 
   Widget _snoozedTile(NotificationProvider provider, SnoozedNotification n) {
     final end = n.until;
@@ -424,7 +434,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
           IconButton(
             icon: const Icon(Icons.alarm_off_outlined),
             tooltip: 'Unsnooze',
-            onPressed: () => _unsnooze(provider, [n]),
+            onPressed: () => _unsnooze(provider, n),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
@@ -444,7 +454,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
         if (n.channelName != null) n.channelName!,
         'Importance: ${n.importanceLabel}',
       ].join(' - '),
-      'Ongoing - tap to snooze it',
+      'Persistent - tap to snooze it',
     ].join('\n');
 
     return _row(
