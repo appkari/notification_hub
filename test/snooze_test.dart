@@ -1,0 +1,212 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:notihub/models/notification_model.dart';
+import 'package:notihub/providers/notification_provider.dart';
+import 'package:notihub/providers/subscription_provider.dart';
+import 'package:notihub/screens/app_shell.dart';
+import 'package:notihub/screens/home_screen.dart';
+import 'package:notihub/services/new_apps_service.dart';
+import 'package:notihub/widgets/snooze_sheet.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'data_layer_test.dart' show FakeIcons, FakeService, MemStore, note;
+
+class _Service extends FakeService {
+  final scheduled = <int, DateTime>{};
+  final cancelled = <int>[];
+
+  final _openTabs = ValueNotifier(0);
+
+  @override
+  ValueNotifier<int> get openTabRequests => _openTabs;
+
+  String? launchTab;
+
+  @override
+  Future<TraySnapshot> getTraySnapshot() async =>
+      const TraySnapshot(items: [], connected: true);
+
+  @override
+  Future<List<SnoozedNotification>> loadSnoozed() async => [];
+
+  @override
+  Future<void> saveSnoozed(List<SnoozedNotification> items) async {}
+
+  @override
+  Future<String?> takeLaunchTab() async {
+    final tab = launchTab;
+    launchTab = null;
+    return tab;
+  }
+
+  @override
+  Future<void> scheduleSnoozeReminder(
+    int id,
+    DateTime at,
+    String appName,
+  ) async => scheduled[id] = at;
+
+  @override
+  Future<void> cancelSnoozeReminder(int id) async => cancelled.add(id);
+}
+
+NotificationProvider _provider(_Service service) => NotificationProvider(
+  notificationService: service,
+  iconCacheService: FakeIcons(),
+  store: MemStore(),
+  autoInitialize: false,
+  enableSummaryNotificationUpdates: false,
+);
+
+class _Ready extends NotificationProvider {
+  _Ready(this.service)
+    : super(
+        notificationService: service,
+        iconCacheService: FakeIcons(),
+        store: MemStore(),
+        autoInitialize: false,
+        enableSummaryNotificationUpdates: false,
+      );
+
+  final _Service service;
+
+  @override
+  bool get isInitialized => true;
+
+  @override
+  bool get isListening => true;
+
+  @override
+  Future<bool> hasNotificationAccess() async => true;
+}
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  DateTime later() => DateTime.now().add(const Duration(hours: 1));
+
+  test(
+    'a snooze hides the row, schedules a reminder and can be undone',
+    () async {
+      final service = _Service();
+      final p = _provider(service);
+      addTearDown(p.dispose);
+      await p.debugIngest(note('1'));
+      final n = p.notifications.single;
+
+      final until = later();
+      await p.snooze(n, until);
+      expect(p.notifications, isEmpty);
+      expect(p.snoozedNotifications.single.id, '1');
+      expect(service.scheduled, {n.rowId: until});
+
+      await p.unsnooze(n);
+      await p.debugFlushEvents();
+      expect(p.notifications, hasLength(1));
+      expect(p.snoozedNotifications, isEmpty);
+      expect(service.cancelled, [n.rowId]);
+    },
+  );
+
+  test('an ended snooze is back, unread until the tab is seen', () async {
+    final p = _provider(_Service());
+    addTearDown(p.dispose);
+    await p.debugIngest(note('1'));
+
+    await p.snooze(
+      p.notifications.single,
+      DateTime.now().subtract(const Duration(seconds: 1)),
+    );
+    expect(p.notifications, hasLength(1));
+    expect(p.unreadSnoozeCount, 1);
+
+    p.markSnoozesSeen();
+    expect(p.unreadSnoozeCount, 0);
+    expect(p.endedSnoozes, hasLength(1));
+    p.forgetEndedSnooze(p.endedSnoozes.single.$2);
+    expect(p.endedSnoozes, isEmpty);
+  });
+
+  test('the same post again keeps the snooze, new text ends it', () async {
+    final service = _Service();
+    final p = _provider(service);
+    addTearDown(p.dispose);
+    await p.debugIngest(note('1'));
+    await p.snooze(p.notifications.single, later());
+
+    await p.debugIngest(note('1'));
+    expect(p.notifications, isEmpty);
+
+    await p.debugIngest(note('1', title: 'changed'));
+    await p.debugFlushEvents();
+    expect(p.notifications.single.title, 'changed');
+    expect(service.cancelled, hasLength(1));
+  });
+
+  test('the evening choice is offered only before 5 pm', () {
+    List<String> labels(int hour) => [
+      for (final c in snoozeChoices(DateTime(2026, 6, 1, hour))) c.$1,
+    ];
+    expect(labels(10), contains('This evening'));
+    expect(labels(17), isNot(contains('This evening')));
+  });
+
+  testWidgets('tabs: save from a row, snooze badge and reminder tap', (
+    tester,
+  ) async {
+    final service = _Service();
+    final p = _Ready(service);
+    // Both run in the test's own zone, so the provider's queue keeps moving.
+    final ingest = p.debugIngest(note('1', title: 'Parcel'));
+    await tester.pump(const Duration(seconds: 1));
+    await ingest;
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<NotificationProvider>.value(value: p),
+          ChangeNotifierProvider<SubscriptionProvider>(
+            create: (_) => SubscriptionProvider(),
+          ),
+        ],
+        child: MaterialApp(
+          home: AppShell(
+            inbox: HomeScreen(
+              newAppsService: NewAppsService(loadInstalled: () async => []),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Save'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saved'));
+    await tester.pumpAndSettle();
+    expect(find.text('Parcel'), findsOneWidget);
+
+    await tester.tap(find.text('Inbox'));
+    await tester.pumpAndSettle();
+    final snoozing = p.snooze(
+      p.notifications.single,
+      DateTime.now().subtract(const Duration(seconds: 1)),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await snoozing;
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byType(Badge), matching: find.text('1')),
+      findsOneWidget,
+    );
+
+    service.launchTab = 'snoozed';
+    service.openTabRequests.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('Back now'), findsOneWidget);
+    expect(p.unreadSnoozeCount, 0);
+
+    await tester.pumpWidget(const SizedBox());
+    p.dispose();
+  });
+}

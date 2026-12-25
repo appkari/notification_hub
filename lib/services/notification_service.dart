@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert' show jsonDecode, jsonEncode;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:material_ui/material_ui.dart' show debugPrint;
 import 'package:flutter/services.dart'
     show MethodChannel, PlatformException, MethodCall, MissingPluginException;
@@ -322,6 +322,9 @@ class NotificationService {
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     debugPrint('NotificationService: Received method call: ${call.method}');
     switch (call.method) {
+      case 'openTab':
+        openTabRequests.value++;
+        break;
       case 'onNotificationReceived':
         try {
           final Map<dynamic, dynamic> notificationData =
@@ -901,6 +904,45 @@ class NotificationService {
       ),
     );
   }
+
+  /// Asks Android to post a reminder at [at], also when the app is closed.
+  Future<void> scheduleSnoozeReminder(
+    int id,
+    DateTime at,
+    String appName,
+  ) async {
+    try {
+      await _notificationChannel.invokeMethod('scheduleSnoozeReminder', {
+        'id': id,
+        'at': at.millisecondsSinceEpoch,
+        'appName': appName,
+      });
+    } catch (e) {
+      debugPrint('NotificationService: Failed to schedule a reminder: $e');
+    }
+  }
+
+  Future<void> cancelSnoozeReminder(int id) async {
+    try {
+      await _notificationChannel.invokeMethod('cancelSnoozeReminder', {
+        'id': id,
+      });
+    } catch (e) {
+      debugPrint('NotificationService: Failed to cancel a reminder: $e');
+    }
+  }
+
+  /// The tab a tapped reminder asked for, once; see [openTabRequests].
+  Future<String?> takeLaunchTab() async {
+    try {
+      return await _notificationChannel.invokeMethod<String>('takeLaunchTab');
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// Set when a reminder is tapped while the app is running.
+  final ValueNotifier<int> openTabRequests = ValueNotifier(0);
 
   /// Takes a notification out of the shade after the app stored it. The native
   /// side keeps the stored tap action and ignores one that is gone or that

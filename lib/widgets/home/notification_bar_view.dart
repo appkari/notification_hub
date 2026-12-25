@@ -16,11 +16,25 @@ import '../motion.dart' show FadeSlideIn;
 import '../app_icon.dart' show AppIcon;
 import '../section_header.dart' show SectionHeader;
 
+/// Which rows to show: the inbox shows what is in the bar, the Snoozed tab
+/// what Android is holding.
+enum NotificationBarPart { both, live, snoozed }
+
 /// The ongoing notifications in the notification bar, shown below the saved
 /// notifications. Android does not let apps remove them, so they can be
 /// snoozed here.
 class NotificationBarView extends StatefulWidget {
-  const NotificationBarView({super.key, this.clock});
+  const NotificationBarView({
+    super.key,
+    this.clock,
+    this.part = NotificationBarPart.both,
+    this.onSnoozedCount,
+  });
+
+  final NotificationBarPart part;
+
+  /// Told how many snoozed rows there are.
+  final ValueChanged<int>? onSnoozedCount;
 
   /// The current time; replaceable so tests can move it.
   final DateTime Function()? clock;
@@ -71,6 +85,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
     final (snapshot, snoozed) = loaded;
     setState(() {
       _snoozed = snoozed;
+      widget.onSnoozedCount?.call(snoozed.length);
       _snapshot = snapshot;
       _active = snapshot.items.where((n) => !_isOwn(n)).toList();
     });
@@ -271,15 +286,21 @@ class NotificationBarViewState extends State<NotificationBarView> {
           );
         }
         final ongoing =
-            active.where((n) => !n.canRemove && n.isOngoing).toList();
+            widget.part == NotificationBarPart.snoozed
+                ? <TrayNotification>[]
+                : active.where((n) => !n.canRemove && n.isOngoing).toList();
+        final snoozed =
+            widget.part == NotificationBarPart.live
+                ? <SnoozedNotification>[]
+                : _snoozed;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (ongoing.isNotEmpty || _snoozed.isNotEmpty) ...[
+            if (ongoing.isNotEmpty || snoozed.isNotEmpty) ...[
               SectionHeader(
                 title: 'Persistent',
-                count: ongoing.length + _snoozed.length,
+                count: ongoing.length + snoozed.length,
                 subtitle:
                     'Android will not let any app remove these. Tap one to snooze it, or open its settings.',
                 trailing:
@@ -296,7 +317,7 @@ class NotificationBarViewState extends State<NotificationBarView> {
                         ),
               ),
               for (final n in ongoing) _tile(provider, n),
-              for (final n in _snoozed) _snoozedTile(provider, n),
+              for (final n in snoozed) _snoozedTile(provider, n),
             ],
           ],
         );
