@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:notihub/models/notification_model.dart';
@@ -6,6 +7,7 @@ import 'package:notihub/providers/subscription_provider.dart';
 import 'package:notihub/screens/app_shell.dart';
 import 'package:notihub/screens/home_screen.dart';
 import 'package:notihub/services/new_apps_service.dart';
+import 'package:notihub/services/notification_service.dart';
 import 'package:notihub/widgets/snooze_sheet.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -208,5 +210,25 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     p.dispose();
+  });
+
+  test('a microsecond row id reaches Android as a non-negative int', () async {
+    const channel = MethodChannel('notification_capture');
+    final ids = <int>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      ids.add((call.arguments as Map)['id'] as int);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    // Its low 32 bits read as a negative int.
+    const rowId = (400000 << 32) | 0x80000005;
+    final service = NotificationService();
+    await service.scheduleSnoozeReminder(rowId, DateTime(2030), 'Chat');
+    await service.cancelSnoozeReminder(rowId);
+
+    expect(ids, [5, 5]);
   });
 }

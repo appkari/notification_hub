@@ -905,15 +905,19 @@ class NotificationService {
     );
   }
 
+  /// Android takes a 32-bit id, and row ids are microsecond timestamps. The low
+  /// 31 bits keep it non-negative, which the native receiver requires.
+  static int _reminderId(int rowId) => rowId & 0x7fffffff;
+
   /// Asks Android to post a reminder at [at], also when the app is closed.
   Future<void> scheduleSnoozeReminder(
-    int id,
+    int rowId,
     DateTime at,
     String appName,
   ) async {
     try {
       await _notificationChannel.invokeMethod('scheduleSnoozeReminder', {
-        'id': id,
+        'id': _reminderId(rowId),
         'at': at.millisecondsSinceEpoch,
         'appName': appName,
       });
@@ -922,10 +926,10 @@ class NotificationService {
     }
   }
 
-  Future<void> cancelSnoozeReminder(int id) async {
+  Future<void> cancelSnoozeReminder(int rowId) async {
     try {
       await _notificationChannel.invokeMethod('cancelSnoozeReminder', {
-        'id': id,
+        'id': _reminderId(rowId),
       });
     } catch (e) {
       debugPrint('NotificationService: Failed to cancel a reminder: $e');
