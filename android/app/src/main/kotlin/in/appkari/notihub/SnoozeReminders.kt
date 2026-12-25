@@ -22,7 +22,8 @@ object SnoozeReminders {
     const val TAB_SNOOZED = "snoozed"
     private const val TAG = "NotiHubSnooze"
     private const val CHANNEL_ID = "notihub_snooze_channel"
-    private const val NOTIFICATION_BASE = 40000
+    // Posted under a tag, so the id cannot collide with other notifications.
+    private const val NOTIFICATION_TAG = "snooze"
     private const val PREFS_NAME = "notihub_snooze_reminders"
     private const val EXTRA_ID = "id"
 
@@ -34,7 +35,7 @@ object SnoozeReminders {
     fun cancel(context: Context, id: Int) {
         prefs(context).edit().remove(id.toString()).apply()
         alarms(context).cancel(alarmIntent(context, id))
-        manager(context).cancel(NOTIFICATION_BASE + id)
+        manager(context).cancel(NOTIFICATION_TAG, id)
     }
 
     /** Sets every pending alarm again; one that is overdue fires at once. */
@@ -65,7 +66,7 @@ object SnoozeReminders {
         }
         val pending = PendingIntent.getActivity(
             context,
-            NOTIFICATION_BASE + id,
+            id,
             tap,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -85,7 +86,7 @@ object SnoozeReminders {
             .setContentIntent(pending)
             .setAutoCancel(true)
         try {
-            manager.notify(NOTIFICATION_BASE + id, builder.build())
+            manager.notify(NOTIFICATION_TAG, id, builder.build())
         } catch (e: Exception) {
             Log.e(TAG, "Could not post the snooze reminder: ${e.message}")
         }
