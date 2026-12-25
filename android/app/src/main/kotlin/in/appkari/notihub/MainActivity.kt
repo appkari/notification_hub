@@ -51,6 +51,25 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("INVALID_KEY", "Key is null", null)
                     }
                 }
+                "scheduleSnoozeReminder" -> {
+                    val id = call.argument<Number>("id")?.toInt()
+                    val at = call.argument<Number>("at")?.toLong()
+                    if (id != null && at != null) {
+                        SnoozeReminders.schedule(this, id, at, call.argument<String>("appName") ?: "")
+                        result.success(true)
+                    } else {
+                        result.error("INVALID_ARGUMENT", "Arguments 'id' and 'at' are required", null)
+                    }
+                }
+                "cancelSnoozeReminder" -> {
+                    val id = call.argument<Number>("id")?.toInt()
+                    if (id != null) SnoozeReminders.cancel(this, id)
+                    result.success(true)
+                }
+                "takeLaunchTab" -> {
+                    result.success(intent?.getStringExtra(SnoozeReminders.EXTRA_OPEN_TAB))
+                    intent?.removeExtra(SnoozeReminders.EXTRA_OPEN_TAB)
+                }
                 "removeSavedNotification" -> {
                     // The app stored this notification: take it out of the tray.
                     val key = call.argument<String>("key")
@@ -366,6 +385,16 @@ class MainActivity : FlutterFragmentActivity() {
         }
         ownChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra(SnoozeReminders.EXTRA_OPEN_TAB)) {
+            flutterEngine?.dartExecutor?.binaryMessenger?.let {
+                MethodChannel(it, CHANNEL).invokeMethod("openTab", null)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {

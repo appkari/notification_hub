@@ -29,14 +29,19 @@ class SectionHeader extends StatelessWidget {
         AppSpace.s,
         AppSpace.s,
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          // The action shares the title line, so the subtitle keeps full width.
+          // On a narrow screen or with large text it wraps below the title.
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.baseline,
                   textBaseline: TextBaseline.alphabetic,
                   children: [
@@ -49,7 +54,14 @@ class SectionHeader extends StatelessWidget {
                         gradient: AppGradients.brand(theme.brightness),
                       ),
                     ),
-                    Text(title, style: theme.textTheme.headlineSmall),
+                    Flexible(
+                      child: Text(
+                        title,
+                        style: theme.textTheme.headlineSmall,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                     if (count != null) ...[
                       const SizedBox(width: AppSpace.s),
                       Container(
@@ -89,15 +101,15 @@ class SectionHeader extends StatelessWidget {
                     ],
                   ],
                 ),
-                if (subtitle != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(subtitle!, style: theme.textTheme.bodySmall),
-                  ),
+                if (trailing != null) trailing!,
               ],
             ),
           ),
-          if (trailing != null) trailing!,
+          if (subtitle != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2, right: AppSpace.s),
+              child: Text(subtitle!, style: theme.textTheme.bodySmall),
+            ),
         ],
       ),
     );

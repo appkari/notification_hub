@@ -8,6 +8,12 @@ import android.util.Log
 
 class NotiHubBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Alarms do not survive a reboot or an app update.
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
+            intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+        ) {
+            SnoozeReminders.rescheduleAll(context)
+        }
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             Log.d("NotiHubBootReceiver", "BOOT_COMPLETED received")
             if (!ListenerAccess.isEnabled(context)) {

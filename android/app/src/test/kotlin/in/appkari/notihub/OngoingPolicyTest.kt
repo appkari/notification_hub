@@ -14,11 +14,21 @@ class OngoingPolicyTest {
         assertFalse(OngoingPolicy.isOngoing(0, 34))
     }
 
-    @Test fun ongoingOrNoClearWithoutServiceFlagIsOngoingOnEveryVersion() {
-        for (sdk in listOf(26, 30, 33, 34, 36)) {
+    @Test fun ongoingOrNoClearIsPersistentBeforeAndroid14Only() {
+        for (sdk in listOf(26, 30, 33)) {
             assertTrue(OngoingPolicy.isOngoing(ongoing, sdk))
             assertTrue(OngoingPolicy.isOngoing(noClear, sdk))
         }
+        for (sdk in listOf(34, 36)) {
+            assertFalse(OngoingPolicy.isOngoing(ongoing, sdk))
+            assertFalse(OngoingPolicy.isOngoing(noClear, sdk))
+        }
+    }
+
+    @Test fun whatAndroidMarksNoDismissStaysPersistent() {
+        val noDismiss = OngoingPolicy.FLAG_NO_DISMISS
+        assertTrue(OngoingPolicy.isOngoing(ongoing or noDismiss, 34))
+        assertTrue(OngoingPolicy.isOngoing(fgs or ongoing or noDismiss, 36))
     }
 
     @Test fun foregroundServiceIsOngoingBeforeAndroid14() {
@@ -40,7 +50,7 @@ class OngoingPolicyTest {
         assertTrue(OngoingPolicy.isOngoing(fgs, 36, staysUndismissable = true))
     }
 
-    @Test fun exemptionOnlyMattersForForegroundServiceNotifications() {
+    @Test fun exemptionNeedsAnOngoingFlag() {
         assertFalse(OngoingPolicy.isOngoing(0, 34, staysUndismissable = true))
     }
 
