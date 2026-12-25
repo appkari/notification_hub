@@ -34,6 +34,7 @@ class InboxIngest {
     required Set<String> Function() lowPriorityApps,
     required String Function(AppNotification n) keyOf,
     required bool Function(AppNotification a, AppNotification b) sameRow,
+    bool Function(String key)? keepsSnooze,
     required NotificationsCompanion Function(AppNotification n) toActiveRow,
     required int Function() newRowId,
     required Future<void> Function() awaitStartup,
@@ -53,7 +54,8 @@ class InboxIngest {
     required bool Function() isDisposed,
     required DateTime Function() clock,
     DateTime Function()? wallClock,
-  }) : _store = store,
+  }) : _keepsSnoozeTest = keepsSnooze,
+       _store = store,
        _ledger = ledger,
        _foldedTrayKeys = foldedTrayKeys,
        _liveIcons = liveIcons,
@@ -118,12 +120,16 @@ class InboxIngest {
   final void Function() _scheduleNotify;
   final void Function() _onChanged;
   final bool Function() _isDisposed;
+  final bool Function(String key)? _keepsSnoozeTest;
   final DateTime Function() _clock;
   final DateTime Function() _wallClock;
 
   // Rate limiting for debug logs
   DateTime? _lastLogTime;
   String? _lastLoggedNotificationId;
+
+  /// True while the user's own snooze of this key is running.
+  bool _keepsSnooze(String key) => _keepsSnoozeTest?.call(key) ?? false;
 
   /// Forgets the snooze of [n]. Returns true when there was one.
   bool _removeSnooze(AppNotification n) => _ledger.removeSnooze(_keyOf(n));
@@ -209,6 +215,8 @@ class InboxIngest {
     // earlier one (same row id, new text and id), so its snooze, hold and tray
     // keys stay with it; a new message gets a row id of its own.
     late final AppNotification stored;
+    // What this post replaces, if anything.
+    final earlier = folded ?? (isUpdate ? _active()[decision.index] : null);
     if (folded != null) {
       final oldKey = _keyOf(folded);
       final keys = _foldedTrayKeys.remove(oldKey) ?? <String>{};
@@ -261,8 +269,13 @@ class InboxIngest {
     }
 
     if (decision.snoozeMinutes == null) {
-      // An older snooze on this row must not hide the new post.
-      _removeSnooze(stored);
+      // An older snooze on this row must not hide the new post. The user's own
+      // snooze stays while the same text is only posted again.
+      final sameText =
+          earlier != null &&
+          earlier.title == stored.title &&
+          earlier.body == stored.body;
+      if (!sameText || !_keepsSnooze(_keyOf(stored))) _removeSnooze(stored);
     } else {
       final key = _keyOf(stored);
       final running = _ledger.snoozeDeadline(key);

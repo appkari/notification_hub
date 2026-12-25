@@ -470,13 +470,6 @@ class SettingsScreenState extends State<SettingsScreen>
               ),
 
               ListTile(
-                leading: const Icon(Icons.bookmark_border),
-                title: const Text('Saved Notifications'),
-                subtitle: const Text('Bookmarked items kept through cleanup'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.pushNamed(context, '/saved'),
-              ),
-              ListTile(
                 leading: const Icon(Icons.ios_share),
                 title: const Text('Export history'),
                 subtitle: const Text('Share active and history as JSON or CSV'),

@@ -176,7 +176,7 @@ class NotificationListViewState extends State<NotificationListView> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Nothing saved yet',
+                                'All clear!',
                                 style: theme.textTheme.headlineMedium,
                               ),
                               const SizedBox(height: AppSpace.s),
@@ -194,7 +194,10 @@ class NotificationListViewState extends State<NotificationListView> {
                     if (!_searching &&
                         index ==
                             appEntries.length + (appEntries.isEmpty ? 1 : 0)) {
-                      return NotificationBarView(key: _bar);
+                      return NotificationBarView(
+                        key: _bar,
+                        part: NotificationBarPart.live,
+                      );
                     }
                     final packageName = appEntries[index].key;
                     // Already sorted descending by getNotificationsByApp().

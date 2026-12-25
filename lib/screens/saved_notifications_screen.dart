@@ -24,8 +24,7 @@ class SavedNotificationsScreen extends StatelessWidget {
             return const EmptyState(
               icon: Icons.bookmark_border,
               title: 'Nothing saved yet',
-              message:
-                  'Save a notification from its detail screen to keep it here.',
+              message: 'Tap the bookmark on a notification to keep it here.',
             );
           }
           return ListView.builder(
