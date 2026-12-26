@@ -314,7 +314,6 @@ class NotificationService {
           'NotificationService: Failed to stop listening: ${e.message}',
         );
       }
-      _notificationChannel.setMethodCallHandler(null);
     }
   }
 
@@ -807,16 +806,6 @@ class NotificationService {
     debugPrint('NotificationService: Disposed.');
   }
 
-  Future<void> clearAllNotifications() async {
-    try {
-      await _notificationChannel.invokeMethod('clearAllNotifications');
-    } catch (e) {
-      debugPrint(
-        'NotificationService: Failed to clear all notifications: \\${e.toString()}',
-      );
-    }
-  }
-
   /// Channel method names. They must match the handlers in MainActivity.kt;
   /// a test checks this.
   static const String getActiveMethod = 'getActiveNotifications';
@@ -950,17 +939,20 @@ class NotificationService {
 
   /// Takes a notification out of the shade after the app stored it. The native
   /// side keeps the stored tap action and ignores one that is gone or that
-  /// Android does not let us remove.
-  Future<void> removeSavedFromSystemTray(String? key) async {
-    if (key == null) return;
+  /// Android does not let us remove. Returns whether it was removed.
+  Future<bool> removeSavedFromSystemTray(String? key) async {
+    if (key == null) return false;
     try {
-      await _notificationChannel.invokeMethod('removeSavedNotification', {
-        'key': key,
-      });
+      return await _notificationChannel.invokeMethod<bool>(
+            'removeSavedNotification',
+            {'key': key},
+          ) ??
+          false;
     } catch (e) {
       debugPrint(
         'NotificationService: Failed to remove saved notification: \\$e',
       );
+      return false;
     }
   }
 

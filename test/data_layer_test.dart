@@ -65,6 +65,9 @@ class FakeService implements NotificationService {
   final trayRemovals = <String?>[];
   final savedTrayRemovals = <String?>[];
 
+  /// Keys Android will not let the app remove.
+  final stuckKeys = <String>{};
+
   /// Every list of rules the provider handed to the Android side.
   final mirroredRules = <List<StoredRule>>[];
   bool removeFromShade = true;
@@ -176,7 +179,6 @@ class FakeService implements NotificationService {
   String excludedChannelKey(String packageName, String channelId) =>
       '$packageName|$channelId';
   @override
-  Future<void> clearAllNotifications() async {}
   @override
   bool get removeSystemTrayNotification => removeFromShade;
   @override
@@ -186,9 +188,10 @@ class FakeService implements NotificationService {
 
   void Function()? onSavedRemoval;
   @override
-  Future<void> removeSavedFromSystemTray(String? key) async {
+  Future<bool> removeSavedFromSystemTray(String? key) async {
     onSavedRemoval?.call();
     savedTrayRemovals.add(key);
+    return !stuckKeys.contains(key);
   }
 
   @override
