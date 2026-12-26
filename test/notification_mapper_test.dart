@@ -97,7 +97,7 @@ void main() {
   });
 
   group('fromDbNotificationHistory', () {
-    test('copies every field and leaves the row id null', () {
+    test('copies every field including the row id', () {
       final row = db.NotificationHistoryData(
         rowId: 5,
         id: 'h1',
@@ -116,7 +116,7 @@ void main() {
         saved: true,
       );
       final n = fromDbNotificationHistory(row);
-      expect(n.rowId, isNull);
+      expect(n.rowId, 5);
       expect(n.id, 'h1');
       expect(n.packageName, 'com.h');
       expect(n.appName, 'Hist');

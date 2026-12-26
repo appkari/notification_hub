@@ -60,6 +60,10 @@ class NotificationDetailScreen extends StatelessWidget {
               success = await provider.executeNotificationAction(
                 notification.key,
               );
+              // The tap action is gone: open the app instead.
+              if (!success) {
+                success = await provider.launchApp(notification.packageName);
+              }
             } else {
               success = await provider.launchApp(notification.packageName);
             }

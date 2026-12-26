@@ -360,7 +360,7 @@ class SettingsScreenState extends State<SettingsScreen>
               SwitchListTile(
                 title: const Text('Keep App Running in Background'),
                 subtitle: const Text(
-                  'Shows a persistent notification with your saved count and app icons (it comes back if you swipe it away), and runs a foreground service so Android is less likely to stop the app. It also lets the app tell you when a new app is installed. Uses a little more battery. Off by default; capture works without it, but some phones stop the app more often.',
+                  'Shows a persistent notification with your saved count and app icons (it comes back if you swipe it away), and runs a foreground service so Android is less likely to stop the app. It also lets the app tell you when a new app is installed. Uses a little more battery. On by default; capture works without it, but some phones stop the app more often.',
                 ),
                 value: _keepaliveEnabled,
                 onChanged: (value) async {

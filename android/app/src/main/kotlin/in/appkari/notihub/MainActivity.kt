@@ -29,6 +29,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // A force stop drops alarms, and no broadcast follows it.
+        SnoozeReminders.rescheduleAll(this)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         ownChannel = channel
         NotiHubNotificationService.channel = channel
@@ -299,10 +301,6 @@ class MainActivity : FlutterFragmentActivity() {
                     } else {
                         result.success(service.activeNotificationsResult())
                     }
-                }
-                "clearAllNotifications" -> {
-                    NotiHubNotificationService.clearAllNotifications()
-                    result.success(null)
                 }
                 "acknowledgeAndRemoveNotification" -> {
                     val key = call.argument<String>("key")
