@@ -39,14 +39,18 @@ class ShadeSnoozes {
     await _write(all);
   }
 
-  /// True when this post is one Android has given back after its snooze, with
-  /// nothing new in it.
-  Future<bool> cameBack(String trayKey, String title, String body) async {
-    final entry = (await _read())[trayKey];
-    return entry is Map &&
-        entry['title'] == title &&
-        entry['body'] == body &&
-        (entry['until'] as int? ?? 0) <= DateTime.now().millisecondsSinceEpoch;
+  /// True when this post is the one Android gives back after its snooze, with
+  /// nothing new in it. True once: the same text posted later is a new post.
+  Future<bool> takeReturn(String trayKey, String title, String body) async {
+    final all = await _read();
+    final entry = all[trayKey];
+    if (entry is! Map ||
+        (entry['until'] as int? ?? 0) > DateTime.now().millisecondsSinceEpoch) {
+      return false;
+    }
+    all.remove(trayKey);
+    await _write(all);
+    return entry['title'] == title && entry['body'] == body;
   }
 
   Future<Map<String, Object?>> _read() async {

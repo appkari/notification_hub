@@ -214,8 +214,8 @@ void main() {
     expect(p.notifications, hasLength(1));
     expect(service.shadeSnoozed, isEmpty);
 
-    // New text is a new matter for the rule.
-    await p.debugReceive(post.copyWith(body: 'failed'));
+    // Posted again after that, it is snoozed like any other.
+    await p.debugReceive(post);
     expect(service.shadeSnoozed, ['k1']);
   });
 
