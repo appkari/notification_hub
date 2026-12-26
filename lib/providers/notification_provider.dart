@@ -442,7 +442,7 @@ class NotificationProvider with ChangeNotifier {
     cameBackFromShade: (n) async {
       final trayKey = n.key;
       return trayKey != null &&
-          await _shadeSnoozes.cameBack(trayKey, n.title, n.body);
+          await _shadeSnoozes.takeReturn(trayKey, n.title, n.body);
     },
     logBlocked: (n) => _rulesController.logBlockedByRule(n),
     deleteRow: _deleteRow,
