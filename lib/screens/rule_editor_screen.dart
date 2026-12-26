@@ -52,6 +52,10 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
   @override
   void initState() {
     super.initState();
+    // Typed words that are not yet chips count as unsaved changes.
+    for (final c in [_appText, _channelText, _anyText, _allText, _notText]) {
+      c.addListener(() => setState(() {}));
+    }
     _draft.snoozeMinutes ??= 30;
     if (_minutes.text.isEmpty) _minutes.text = '30';
     _initial;

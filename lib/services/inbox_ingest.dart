@@ -35,6 +35,7 @@ class InboxIngest {
     required String Function(AppNotification n) keyOf,
     required bool Function(AppNotification a, AppNotification b) sameRow,
     bool Function(String key)? keepsSnooze,
+    Future<bool> Function(AppNotification n)? cameBackFromShade,
     required NotificationsCompanion Function(AppNotification n) toActiveRow,
     required int Function() newRowId,
     required Future<void> Function() awaitStartup,
@@ -55,6 +56,7 @@ class InboxIngest {
     required DateTime Function() clock,
     DateTime Function()? wallClock,
   }) : _keepsSnoozeTest = keepsSnooze,
+       _cameBackFromShade = cameBackFromShade,
        _store = store,
        _ledger = ledger,
        _foldedTrayKeys = foldedTrayKeys,
@@ -121,6 +123,7 @@ class InboxIngest {
   final void Function() _onChanged;
   final bool Function() _isDisposed;
   final bool Function(String key)? _keepsSnoozeTest;
+  final Future<bool> Function(AppNotification n)? _cameBackFromShade;
   final DateTime Function() _clock;
   final DateTime Function() _wallClock;
 
@@ -280,10 +283,14 @@ class InboxIngest {
       final key = _keyOf(stored);
       final running = _ledger.snoozeDeadline(key);
       // A running snooze is not pushed back by each update of the same item.
-      if (decision.restartRunningSnooze ||
-          running == null ||
-          running <= decision.snoozeNowMs) {
+      if (decision.restartRunningSnooze) {
         _ledger.setSnooze(key, decision.snoozeUntilMs);
+      } else if (running == null || running <= decision.snoozeNowMs) {
+        // Android giving back what it held is the end of the snooze, not a
+        // reason for another.
+        if (!(await _cameBackFromShade?.call(stored) ?? false)) {
+          _ledger.setSnooze(key, decision.snoozeUntilMs);
+        }
       }
     }
     // Quiet hours: judged on every post, so an older hold for the same app and

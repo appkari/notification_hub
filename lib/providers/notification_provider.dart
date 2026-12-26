@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart'
     show ChangeNotifier, debugPrint, visibleForTesting;
 
 import '../models/notification_model.dart'
-    show AppNotification, NotificationChannelInfo;
+    show AppNotification, NotificationChannelInfo, TrayNotification;
 import '../services/notification_service.dart' show NotificationService;
 import '../services/backup_service.dart'
     show BackupContents, BackupImportResult;
@@ -30,6 +30,7 @@ import '../services/summary_sync.dart' show SummarySync;
 import '../utils/quiet_hours.dart' show DigestSummary, QuietHoursConfig;
 import '../services/retention_controller.dart' show RetentionController;
 import '../services/saved_messages.dart' show SavedMessages;
+import '../services/shade_snoozes.dart' show ShadeSnoozes;
 import '../services/snooze_reminders.dart' show SnoozeReminder, SnoozeReminders;
 import '../services/notification_mapper.dart'
     show
@@ -208,13 +209,79 @@ class NotificationProvider with ChangeNotifier {
       SnoozeReminder(key: key, rowId: rowId, appName: n.appName, until: until),
     );
     _ledger.setSnooze(key, until.millisecondsSinceEpoch);
-    await _notificationService.removeSavedFromSystemTray(n.key);
+    await _hideFromShade(n, key, until);
     _updatePersistentSummaryNotification();
     notifyListeners();
   });
 
+  /// The tray key of [n] and of the earlier posts folded into its row.
+  Set<String> _trayKeys(AppNotification n, String key) {
+    final own = n.key;
+    return {if (own != null) own, ...?_foldedTrayKeys[key]};
+  }
+
+  /// Takes [n], and the earlier posts folded into it, out of the shade. Android
+  /// lets no app cancel an ongoing or foreground-service notification, so ask it
+  /// to snooze the ones that could not be removed.
+  Future<void> _hideFromShade(
+    AppNotification n,
+    String key,
+    DateTime until,
+  ) async {
+    final left = <String>[];
+    for (final trayKey in _trayKeys(n, key)) {
+      if (!await _notificationService.removeSavedFromSystemTray(trayKey)) {
+        left.add(trayKey);
+      }
+    }
+    await _snoozeInShade(n, left, until);
+  }
+
+  final ShadeSnoozes _shadeSnoozes = ShadeSnoozes();
+
+  Future<void> _snoozeInShade(
+    AppNotification n,
+    List<String> trayKeys,
+    DateTime until,
+  ) async {
+    final duration = until.difference(DateTime.now());
+    if (trayKeys.isEmpty || duration <= Duration.zero) return;
+    final accepted = await _notificationService.snoozeActive(
+      trayKeys,
+      duration: duration,
+    );
+    for (final trayKey in accepted) {
+      await _shadeSnoozes.add(trayKey, n.title, n.body, until);
+    }
+  }
+
+  /// Removes a stored post from the shade. One a snooze rule hides and Android
+  /// will not let the app remove is snoozed there too.
+  Future<void> _removeSavedOrSnooze(String? trayKey) async {
+    if (await _notificationService.removeSavedFromSystemTray(trayKey)) return;
+    for (final n in _notifications) {
+      final until = snoozedUntil(n);
+      if (n.key != trayKey || trayKey == null || until == null) continue;
+      await _snoozeInShade(n, [trayKey], until);
+      return;
+    }
+  }
+
+  /// Asks Android to bring back what [_hideFromShade] had it snooze.
+  Future<void> _returnToShade(AppNotification n) async {
+    final keys = _trayKeys(n, _rows.snoozeKey(n));
+    if (keys.isEmpty) return;
+    final snoozed = (await _notificationService.getTraySnapshot()).snoozed;
+    for (final s in snoozed ?? const <TrayNotification>[]) {
+      if (!keys.contains(s.key)) continue;
+      await _shadeSnoozes.end(s.key);
+      await _notificationService.unsnooze(s.key);
+    }
+  }
+
   Future<void> unsnooze(AppNotification n) => _serial(() async {
     _removeSnooze(n);
+    await _returnToShade(n);
     _updatePersistentSummaryNotification();
     notifyListeners();
   });
@@ -297,6 +364,7 @@ class NotificationProvider with ChangeNotifier {
   /// Removing, clearing, excluding, archiving and restoring messages.
   late final InboxMutations _mutations = InboxMutations(
     store: _store,
+    isSnoozed: (n) => snoozedUntil(n)?.isAfter(DateTime.now()) ?? false,
     foldedTrayKeys: _foldedTrayKeys,
     active: () => _notifications,
     history: () => _notificationHistory,
@@ -307,7 +375,6 @@ class NotificationProvider with ChangeNotifier {
     toActiveRow: toDbNotification,
     newRowId: _rows.newRowId,
     removeFromSystemTray: _notificationService.removeNotificationFromSystemTray,
-    clearSystemTray: _notificationService.clearAllNotifications,
     excludeAppInService: _notificationService.excludeApp,
     dropSnoozes: _dropSnoozes,
     removeSnooze: _removeSnooze,
@@ -371,8 +438,12 @@ class NotificationProvider with ChangeNotifier {
         () => _notificationService.removeIfSourceAppRemoves,
     removeSystemTrayNotification:
         () => _notificationService.removeSystemTrayNotification,
-    removeSavedFromSystemTray:
-        (key) => _notificationService.removeSavedFromSystemTray(key),
+    removeSavedFromSystemTray: _removeSavedOrSnooze,
+    cameBackFromShade: (n) async {
+      final trayKey = n.key;
+      return trayKey != null &&
+          await _shadeSnoozes.takeReturn(trayKey, n.title, n.body);
+    },
     logBlocked: (n) => _rulesController.logBlockedByRule(n),
     deleteRow: _deleteRow,
     addToHistory: (n) => addToHistory(n),
@@ -419,6 +490,7 @@ class NotificationProvider with ChangeNotifier {
     onResumed: () {
       // A timer may not have run while the app was in the background.
       _ledger.expireHeld();
+      _ledger.expireSnoozed();
       // A hand-over of the rules to the Android side that failed is tried again.
       _rulesController.retryMirror();
       unawaited(_tracked(_capture.recheckPermissionOnResume));
@@ -673,6 +745,11 @@ class NotificationProvider with ChangeNotifier {
   // Make method public
   Future<void> loadNotifications() => _loadNotifications();
 
+  /// [loadNotifications] for the UI: waits its turn, so a post captured during
+  /// the read is not lost from the list. Code already in the queue must not
+  /// call this.
+  Future<void> refreshNotifications() => _serial(loadNotifications);
+
   /// With [merge], items already in memory (for example new ones from the
   /// listener) that are not in the database yet are kept.
   Future<void> _loadNotifications({bool merge = false}) =>
@@ -717,7 +794,7 @@ class NotificationProvider with ChangeNotifier {
 
   /// Retries both database reads, for the Retry button.
   Future<void> reloadAll() async {
-    await loadNotifications();
+    await refreshNotifications();
     await loadHistory();
   }
 
@@ -738,6 +815,11 @@ class NotificationProvider with ChangeNotifier {
   @visibleForTesting
   Future<void> debugIngest(AppNotification notification) =>
       _serial(() => _ingest.ingestSaved(notification, false));
+
+  /// One event as the listener delivers it, removal from the shade included.
+  @visibleForTesting
+  Future<void> debugReceive(AppNotification notification) =>
+      _serial(() => _ingest.handleEvent(notification));
 
   // Start listening to notification stream. Does nothing when already
   // subscribed or disposed, so a retry can call it again.

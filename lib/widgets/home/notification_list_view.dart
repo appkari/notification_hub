@@ -101,7 +101,7 @@ class NotificationListViewState extends State<NotificationListView> {
 
         return RefreshIndicator(
           onRefresh: () async {
-            await provider.loadNotifications();
+            await provider.refreshNotifications();
             await _bar.currentState?.refresh();
           },
           child: Column(
@@ -142,6 +142,15 @@ class NotificationListViewState extends State<NotificationListView> {
                           : appEntries.length + (appEntries.isEmpty ? 2 : 1)),
                   addAutomaticKeepAlives: false,
                   addRepaintBoundaries: true,
+                  // A card keeps its State (and an open sheet its context)
+                  // when a new post moves it.
+                  findChildIndexCallback: (key) {
+                    if (key is! ValueKey<String>) return null;
+                    final i = appEntries.indexWhere(
+                      (e) => 'in-${e.key}' == key.value,
+                    );
+                    return i < 0 ? null : i + lead;
+                  },
                   itemBuilder: (context, rawIndex) {
                     if (showDigest && rawIndex == 0) {
                       return DigestCard(

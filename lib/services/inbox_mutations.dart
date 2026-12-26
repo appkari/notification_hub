@@ -16,6 +16,7 @@ import 'notification_store.dart' show NotificationStore;
 class InboxMutations {
   InboxMutations({
     required NotificationStore store,
+    required bool Function(AppNotification n) isSnoozed,
     required Map<String, Set<String>> foldedTrayKeys,
     required List<AppNotification> Function() active,
     required List<AppNotification> Function() history,
@@ -27,7 +28,6 @@ class InboxMutations {
     required NotificationsCompanion Function(AppNotification n) toActiveRow,
     required int Function() newRowId,
     required Future<void> Function(String? key) removeFromSystemTray,
-    required Future<void> Function() clearSystemTray,
     required Future<void> Function(String packageName) excludeAppInService,
     required void Function(Iterable<AppNotification> items) dropSnoozes,
     required bool Function(AppNotification n) removeSnooze,
@@ -39,6 +39,7 @@ class InboxMutations {
     required Future<void> Function() loadHistory,
     required bool Function() isDisposed,
   }) : _store = store,
+       _isSnoozed = isSnoozed,
        _foldedTrayKeys = foldedTrayKeys,
        _active = active,
        _history = history,
@@ -49,7 +50,6 @@ class InboxMutations {
        _toActiveRow = toActiveRow,
        _newRowId = newRowId,
        _removeFromSystemTray = removeFromSystemTray,
-       _clearSystemTray = clearSystemTray,
        _excludeAppInService = excludeAppInService,
        _dropSnoozes = dropSnoozes,
        _removeSnooze = removeSnooze,
@@ -65,6 +65,7 @@ class InboxMutations {
 
   /// Tray keys of earlier posts folded into a row, by row key. Shared with the
   /// provider, which fills it while ingesting.
+  final bool Function(AppNotification n) _isSnoozed;
   final Map<String, Set<String>> _foldedTrayKeys;
   final List<AppNotification> Function() _active;
   final List<AppNotification> Function() _history;
@@ -75,7 +76,6 @@ class InboxMutations {
   final NotificationsCompanion Function(AppNotification n) _toActiveRow;
   final int Function() _newRowId;
   final Future<void> Function(String? key) _removeFromSystemTray;
-  final Future<void> Function() _clearSystemTray;
   final Future<void> Function(String packageName) _excludeAppInService;
   final void Function(Iterable<AppNotification> items) _dropSnoozes;
   final bool Function(AppNotification n) _removeSnooze;
@@ -110,18 +110,15 @@ class InboxMutations {
     debugPrint('NotificationProvider: Clearing all notifications...');
     final cleared = List<AppNotification>.from(_visible());
     final clearedKeys = {for (final n in cleared) _keyOf(n)};
-    clearedKeys.forEach(_foldedTrayKeys.remove);
-
     // Add the snapshot to history in the database
     await archive(cleared);
 
     // Delete only the snapshot rows, never the whole table
     for (final n in cleared) {
       await deleteRow(n);
+      // Only what was cleared leaves the shade: the rest there was not saved.
+      await removeFromTray(n);
     }
-
-    // Clear all notifications from the system tray
-    await _clearSystemTray();
     if (_isDisposed()) return cleared;
 
     // Remove only the snapshot items from the in-memory list
@@ -167,13 +164,16 @@ class InboxMutations {
     debugPrint(
       'NotificationProvider: Clearing notifications for app: $packageName...',
     );
-    // Find all notifications for this app
+    // Snoozed ones stay: the card does not show them, and they are due back.
     final appNotifications =
-        _active().where((n) => n.packageName == packageName).toList();
+        _active()
+            .where((n) => n.packageName == packageName && !_isSnoozed(n))
+            .toList();
+    final clearedKeys = {for (final n in appNotifications) _keyOf(n)};
 
     // Remove from in-memory list first to avoid intermediate rebuilds
     // while the dismissed Dismissible is still in the tree.
-    _active().removeWhere((n) => n.packageName == packageName);
+    _active().removeWhere((n) => clearedKeys.contains(_keyOf(n)));
     _updateSummary();
     _onChanged();
 

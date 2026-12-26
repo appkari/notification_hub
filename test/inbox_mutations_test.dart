@@ -82,6 +82,7 @@ class _Harness {
     store = _Store(env, this.active, this.history);
     mutations = InboxMutations(
       store: store,
+      isSnoozed: (_) => false,
       foldedTrayKeys: folded,
       active: () => this.active,
       history: () => this.history,
@@ -109,9 +110,6 @@ class _Harness {
           'tray.remove $key (active=${this.active.length} history=${this.history.length})',
         );
         if (key != null && key == failTrayKey) throw StateError('tray');
-      },
-      clearSystemTray: () async {
-        env.log.add('tray.clearAll (active=${this.active.length})');
       },
       excludeAppInService: (pkg) async {
         env.log.add('service.exclude $pkg (active=${this.active.length})');
@@ -279,7 +277,7 @@ void main() {
 
   group('clearAll', () {
     test(
-      'archives, deletes the snapshot, clears the tray, then edits memory',
+      'archives, deletes each row and its tray entry, then edits memory',
       () async {
         final a = _n('1', rowId: 1);
         final b = _n('2', rowId: 2);
@@ -297,8 +295,10 @@ void main() {
           'notify (active=3)',
           'loadHistoryIfStale',
           'store.delete 1 (active=3)',
+          'tray.remove null (active=3 history=2)',
+          'tray.remove k (active=3 history=2)',
           'store.delete 2 (active=3)',
-          'tray.clearAll (active=3)',
+          'tray.remove null (active=3 history=2)',
           'summary (active=1)',
           'notify (active=1)',
         ]);
