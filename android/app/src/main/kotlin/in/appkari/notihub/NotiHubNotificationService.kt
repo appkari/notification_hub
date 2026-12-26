@@ -319,6 +319,48 @@ class NotiHubNotificationService : NotificationListenerService() {
             )
         }
 
+        // Summaries the app asked to remove while their group still had members.
+        private val waitingSummaries: MutableSet<String> =
+            java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+        private fun groupEntry(sbn: StatusBarNotification) = GroupSummaryPolicy.Entry(
+            sbn.key,
+            sbn.groupKey,
+            (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0,
+        )
+
+        /** True when removing [sbn] would take other notifications with it. */
+        private fun holdsGroup(sbn: StatusBarNotification): Boolean {
+            val active = try {
+                instance?.activeNotifications?.map { groupEntry(it) }
+            } catch (e: Exception) {
+                null
+            } ?: return false
+            val waits = GroupSummaryPolicy.mustWait(groupEntry(sbn), active)
+            if (waits) waitingSummaries.add(sbn.key)
+            return waits
+        }
+
+        /** Removes waiting summaries whose last group member has now gone. */
+        private fun releaseWaitingSummaries(removed: StatusBarNotification) {
+            waitingSummaries.remove(removed.key)
+            if (waitingSummaries.isEmpty()) return
+            val active = try {
+                instance?.activeNotifications ?: return
+            } catch (e: Exception) {
+                return
+            }
+            for (sbn in active) {
+                if (sbn.groupKey != removed.groupKey || sbn.key == removed.key) continue
+                if (sbn.key !in waitingSummaries) continue
+                val others = active.filter { it.key != removed.key }.map { groupEntry(it) }
+                if (!GroupSummaryPolicy.mustWait(groupEntry(sbn), others)) {
+                    waitingSummaries.remove(sbn.key)
+                    removeSavedFromTray(sbn.key)
+                }
+            }
+        }
+
         /**
          * Tracks [key] as removed by us only when it is in the tray and Android lets a
          * listener remove it. Returns whether it was tracked; when false, do not cancel
@@ -354,6 +396,7 @@ class NotiHubNotificationService : NotificationListenerService() {
             if (queuedPostTime != null && !ClosedAppRemoval.isSamePost(queuedPostTime, sbn.postTime)) {
                 return false
             }
+            if (holdsGroup(sbn)) return false
             if (!markProgrammatic(key, sbn)) return false
             try {
                 service.cancelNotification(key)
@@ -367,6 +410,12 @@ class NotiHubNotificationService : NotificationListenerService() {
         fun removeNotificationByKey(key: String) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 // A notification Android will not let us remove stays, with its tap action.
+                val summary = try {
+                    instance?.activeNotifications?.firstOrNull { it.key == key }
+                } catch (e: Exception) {
+                    null
+                }
+                if (summary != null && holdsGroup(summary)) return
                 if (markProgrammatic(key)) {
                     pendingIntents.remove(key)
                     try {
@@ -378,32 +427,10 @@ class NotiHubNotificationService : NotificationListenerService() {
             }
         }
 
-        // Only clears notifications from the system tray, not the app's notification list
-        fun clearAllNotifications() {
-            instance?.applicationContext?.let { loadExclusions(it) }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                // Excluded apps keep their notifications in the tray, so cancel one by one.
-                // Ongoing ones cannot be removed: they are not tracked and not cancelled.
-                instance?.activeNotifications?.forEach {
-                    if (isExcluded(it)) return@forEach
-                    if (!markProgrammatic(it.key, it)) return@forEach
-                    pendingIntents.remove(it.key) // Clean up stored PendingIntents
-                    instance?.cancelNotification(it.key)
-                }
-            } else {
-                instance?.activeNotifications?.forEach {
-                    if (isExcluded(it)) return@forEach
-                    if (!markProgrammatic(it.key, it)) return@forEach
-                    pendingIntents.remove(it.key) // Clean up stored PendingIntents
-                    instance?.cancelNotification(it.key)
-                }
-            }
-        }
-
         // Execute the original notification's PendingIntent
         fun executeNotificationAction(key: String): Boolean {
             Log.d("NotiHubService", "Attempting to execute notification action for key: $key")
-            val pendingIntent = pendingIntents.remove(key)
+            val pendingIntent = pendingIntents[key]
             return if (pendingIntent != null) {
                 try {
                     Log.d("NotiHubService", "PendingIntent found, executing...")
@@ -423,6 +450,7 @@ class NotiHubNotificationService : NotificationListenerService() {
                     Log.d("NotiHubService", "PendingIntent executed successfully for key: $key")
                     true
                 } catch (e: Exception) {
+                    if (e is android.app.PendingIntent.CanceledException) pendingIntents.remove(key)
                     Log.e("NotiHubService", "Failed to execute notification action for key $key: ${e.message}")
                     Log.e("NotiHubService", "Exception details: ${e.stackTraceToString()}")
                     false
@@ -771,7 +799,7 @@ class NotiHubNotificationService : NotificationListenerService() {
                 Log.e("NotiHubService", "Could not queue ${sbn.key}")
                 continue
             }
-            if (cancel && markProgrammatic(sbn.key, sbn)) {
+            if (cancel && !holdsGroup(sbn) && markProgrammatic(sbn.key, sbn)) {
                 cancelNotification(sbn.key)
             }
             moved.add(sbn.key)
@@ -798,7 +826,16 @@ class NotiHubNotificationService : NotificationListenerService() {
     fun snooze(keys: List<String>, durationMs: Long): List<String> {
         val accepted = mutableListOf<String>()
         if (Build.VERSION.SDK_INT < VERSION_CODES.O) return accepted
+        val active = try {
+            activeNotifications?.associateBy { it.key } ?: emptyMap()
+        } catch (e: Exception) {
+            emptyMap<String, StatusBarNotification>()
+        }
         for (key in keys) {
+            // Nothing to snooze, and marking it would hide its next real removal.
+            val sbn = active[key] ?: continue
+            // A summary goes on its own once its members have.
+            if (holdsGroup(sbn)) continue
             // Snoozing is how ongoing notifications are hidden, so they count as
             // removable here; the entry expires if Android never reports it.
             programmaticRemovals.markIfRemovable(key, true)
@@ -964,6 +1001,7 @@ class NotiHubNotificationService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         try {
             handleNotificationRemoved(sbn)
+            releaseWaitingSummaries(sbn)
         } catch (e: Exception) {
             Log.e("NotiHubService", "Could not handle a removal: ${e.message}")
         }

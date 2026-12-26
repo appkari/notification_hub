@@ -289,10 +289,12 @@ class NotificationBarViewState extends State<NotificationBarView> {
             widget.part == NotificationBarPart.snoozed
                 ? <TrayNotification>[]
                 : active.where((n) => !n.canRemove && n.isOngoing).toList();
+        // One snoozed from the inbox is already listed under Waiting.
+        final inbox = {for (final n in provider.snoozedNotifications) n.key};
         final snoozed =
             widget.part == NotificationBarPart.live
                 ? <SnoozedNotification>[]
-                : _snoozed;
+                : _snoozed.where((n) => !inbox.contains(n.key)).toList();
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

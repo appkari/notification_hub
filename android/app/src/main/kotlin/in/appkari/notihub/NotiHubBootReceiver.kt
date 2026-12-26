@@ -14,6 +14,11 @@ class NotiHubBootReceiver : BroadcastReceiver() {
         ) {
             SnoozeReminders.rescheduleAll(context)
         }
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED &&
+            ListenerAccess.isEnabled(context)
+        ) {
+            startKeepaliveIfWanted(context)
+        }
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             Log.d("NotiHubBootReceiver", "BOOT_COMPLETED received")
             if (!ListenerAccess.isEnabled(context)) {
@@ -24,17 +29,18 @@ class NotiHubBootReceiver : BroadcastReceiver() {
                     showEnableNotificationListenerNotification(context)
                 }
             } else {
-                if (KeepalivePolicy.shouldRun(
-                        NotiHubKeepaliveService.wasListeningEnabled(context),
-                        NotiHubKeepaliveService.isKeepaliveEnabled(context),
-                    )
-                ) {
-                    Log.d("NotiHubBootReceiver", "Listening was active before reboot and the keepalive setting is on.")
-                    NotiHubKeepaliveService.start(context)
-                } else {
-                    Log.d("NotiHubBootReceiver", "Skipping keepalive start: listening was off or the keepalive setting is off.")
-                }
+                startKeepaliveIfWanted(context)
             }
+        }
+    }
+
+    private fun startKeepaliveIfWanted(context: Context) {
+        if (KeepalivePolicy.shouldRun(
+                NotiHubKeepaliveService.wasListeningEnabled(context),
+                NotiHubKeepaliveService.isKeepaliveEnabled(context),
+            )
+        ) {
+            NotiHubKeepaliveService.start(context)
         }
     }
 

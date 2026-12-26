@@ -2,12 +2,14 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:notihub/models/notification_model.dart';
+import 'package:notihub/models/rule_model.dart';
 import 'package:notihub/providers/notification_provider.dart';
 import 'package:notihub/providers/subscription_provider.dart';
 import 'package:notihub/screens/app_shell.dart';
 import 'package:notihub/screens/home_screen.dart';
 import 'package:notihub/services/new_apps_service.dart';
 import 'package:notihub/services/notification_service.dart';
+import 'package:notihub/services/shade_snoozes.dart';
 import 'package:notihub/widgets/snooze_sheet.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -25,9 +27,33 @@ class _Service extends FakeService {
 
   String? launchTab;
 
+  final shadeSnoozed = <String>[];
+  final shadeUnsnoozed = <String>[];
+
   @override
-  Future<TraySnapshot> getTraySnapshot() async =>
-      const TraySnapshot(items: [], connected: true);
+  Future<Set<String>> snoozeActive(
+    Iterable<String> keys, {
+    Duration duration = const Duration(days: 7),
+  }) async {
+    shadeSnoozed.addAll(keys);
+    return keys.toSet();
+  }
+
+  @override
+  Future<bool> unsnooze(String key) async {
+    shadeUnsnoozed.add(key);
+    return true;
+  }
+
+  @override
+  Future<TraySnapshot> getTraySnapshot() async => TraySnapshot(
+    items: const [],
+    connected: true,
+    snoozed: [
+      for (final key in shadeSnoozed)
+        TrayNotification.fromMap({'key': key, 'packageName': 'com.a'}),
+    ],
+  );
 
   @override
   Future<List<SnoozedNotification>> loadSnoozed() async => [];
@@ -110,6 +136,88 @@ void main() {
       expect(service.cancelled, [n.rowId]);
     },
   );
+
+  test('a snooze takes a removable notification out of the shade', () async {
+    final service = _Service();
+    final p = _provider(service);
+    addTearDown(p.dispose);
+    await p.debugIngest(note('1').copyWith(key: 'k1'));
+    service.savedTrayRemovals.clear();
+
+    await p.snooze(p.notifications.single, later());
+
+    expect(service.savedTrayRemovals, ['k1']);
+    expect(service.shadeSnoozed, isEmpty);
+  });
+
+  test('one that cannot be removed is snoozed in the shade instead', () async {
+    final service = _Service()..stuckKeys.add('k1');
+    final p = _provider(service);
+    addTearDown(p.dispose);
+    await p.debugIngest(note('1').copyWith(key: 'k1'));
+    final n = p.notifications.single;
+
+    await p.snooze(n, later());
+    expect(service.shadeSnoozed, ['k1']);
+
+    await p.unsnooze(n);
+    expect(service.shadeUnsnoozed, ['k1']);
+  });
+
+  test('clearing keeps snoozed rows and unsaved shade entries', () async {
+    for (final clear in [
+      (NotificationProvider p) => p.clearAppNotifications('com.a'),
+      (NotificationProvider p) => p.clearAllNotifications(),
+    ]) {
+      final service = _Service();
+      final p = _provider(service);
+      addTearDown(p.dispose);
+      await p.debugIngest(note('1').copyWith(key: 'k1'));
+      await p.debugIngest(note('2').copyWith(key: 'k2'));
+      await p.snooze(p.notifications.firstWhere((n) => n.id == '1'), later());
+      service.trayRemovals.clear();
+
+      await clear(p);
+
+      expect(p.snoozedNotifications.single.id, '1');
+      expect(service.trayRemovals, ['k2']);
+    }
+  });
+
+  test('a snooze rule also snoozes what cannot be removed, once', () async {
+    final gate = NotificationProvider.startupGateTimeout;
+    NotificationProvider.startupGateTimeout = Duration.zero;
+    addTearDown(() => NotificationProvider.startupGateTimeout = gate);
+    final service = _Service()..stuckKeys.add('k1');
+    final p = _provider(service);
+    addTearDown(p.dispose);
+    await p.addRule(
+      Rule.tryParse({
+        'id': 'r',
+        'name': 'r',
+        'action': 'snooze',
+        'snoozeMinutes': 60,
+        'anyWords': ['sync'],
+      })!,
+    );
+    final post = note('1', title: 'sync', body: 'running').copyWith(key: 'k1');
+
+    await p.debugReceive(post);
+    expect(service.shadeSnoozed, ['k1']);
+    expect(p.notifications, isEmpty);
+
+    // The time is up and Android posts it again.
+    await ShadeSnoozes().end('k1');
+    await p.unsnooze(p.snoozedNotifications.single);
+    service.shadeSnoozed.clear();
+    await p.debugReceive(post);
+    expect(p.notifications, hasLength(1));
+    expect(service.shadeSnoozed, isEmpty);
+
+    // New text is a new matter for the rule.
+    await p.debugReceive(post.copyWith(body: 'failed'));
+    expect(service.shadeSnoozed, ['k1']);
+  });
 
   test('an ended snooze is back, unread until the tab is seen', () async {
     final p = _provider(_Service());

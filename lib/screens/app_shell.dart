@@ -69,16 +69,6 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    // Opening the Snoozed tab, or a snooze ending while on it, clears the badge.
-    if (_index == _snoozed) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        Provider.of<NotificationProvider>(
-          context,
-          listen: false,
-        ).markSnoozesSeen();
-      });
-    }
     return PopScope(
       canPop: _index == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -94,40 +84,52 @@ class _AppShellState extends State<AppShell> {
         ),
         bottomNavigationBar: Selector<NotificationProvider, int>(
           selector: (_, provider) => provider.unreadSnoozeCount,
-          builder:
-              (context, unread, _) => NavigationBar(
-                selectedIndex: _index,
-                onDestinationSelected: _select,
-                destinations: [
-                  const NavigationDestination(
-                    icon: Icon(Icons.inbox_outlined),
-                    selectedIcon: Icon(Icons.inbox),
-                    label: 'Inbox',
+          builder: (context, unread, _) {
+            // Opening the Snoozed tab, or a snooze ending while on it, clears
+            // the badge.
+            if (_index == _snoozed && unread > 0) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!context.mounted) return;
+                Provider.of<NotificationProvider>(
+                  context,
+                  listen: false,
+                ).markSnoozesSeen();
+              });
+            }
+            return NavigationBar(
+              selectedIndex: _index,
+              onDestinationSelected: _select,
+              destinations: [
+                const NavigationDestination(
+                  icon: Icon(Icons.inbox_outlined),
+                  selectedIcon: Icon(Icons.inbox),
+                  label: 'Inbox',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.bookmark_border),
+                  selectedIcon: Icon(Icons.bookmark),
+                  label: 'Saved',
+                ),
+                NavigationDestination(
+                  icon: Badge.count(
+                    count: unread,
+                    isLabelVisible: unread > 0,
+                    child: const Icon(Icons.snooze),
                   ),
-                  const NavigationDestination(
-                    icon: Icon(Icons.bookmark_border),
-                    selectedIcon: Icon(Icons.bookmark),
-                    label: 'Saved',
-                  ),
-                  NavigationDestination(
-                    icon: Badge.count(
-                      count: unread,
-                      isLabelVisible: unread > 0,
-                      child: const Icon(Icons.snooze),
-                    ),
-                    label: 'Snoozed',
-                  ),
-                  const NavigationDestination(
-                    icon: Icon(Icons.history),
-                    label: 'History',
-                  ),
-                  const NavigationDestination(
-                    icon: Icon(Icons.settings_outlined),
-                    selectedIcon: Icon(Icons.settings),
-                    label: 'Settings',
-                  ),
-                ],
-              ),
+                  label: 'Snoozed',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.history),
+                  label: 'History',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings),
+                  label: 'Settings',
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

@@ -174,7 +174,7 @@ Behavior
 - Each card shows the app icon and name, its items, smart chips (6.12) and an OTP copy chip. Tap opens the source app (3-step fallback in `MainActivity.kt`: launcher intent, exported activity, app info page).
 - Swipe to dismiss moves an item (or a whole group) to history with an UNDO snackbar.
 - Long press or card menu: Exclude app, Notification settings, App info; per item: Exclude channel, channel settings.
-- A draggable round "Clear All" button (remembers its position, `clearButtonPosition`) clears everything after a confirmation. Snoozed and quiet-hours-held items are not cleared.
+- A draggable round "Clear All" button (remembers its position, `clearButtonPosition`) clears everything after a confirmation. Snoozed and quiet-hours-held items are not cleared. Swiping an app's card away also leaves its snoozed items. Only the cleared notifications leave the shade. Snoozing one takes it out of the shade; one Android does not let the app remove (by the button or by a snooze rule) is snoozed in Android until the same time, and a rule does not snooze it again when Android gives it back unchanged. A group summary leaves the shade only after its group's other notifications have.
 - Search field filters by title, text or app name (every word must match; the body is ignored while hidden by privacy, 6.14).
 - Digest card at the top when quiet hours hold items (6.7).
 - Below the saved notifications, an "Ongoing" section lists the notifications in the shade that the user cannot dismiss (6.3).

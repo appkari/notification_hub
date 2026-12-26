@@ -30,7 +30,8 @@ AppNotification fromDbNotification(Notification n) => AppNotification(
   rowId: n.rowId,
 );
 
-/// A history row as an [AppNotification]. History items carry no row id.
+/// A history row as an [AppNotification]. It keeps the row id, which is how an
+/// ended snooze finds its row again after it was dismissed.
 AppNotification fromDbNotificationHistory(NotificationHistoryData n) =>
     AppNotification(
       id: n.id,
@@ -46,6 +47,7 @@ AppNotification fromDbNotificationHistory(NotificationHistoryData n) =>
       channelId: n.channelId,
       channelName: n.channelName,
       saved: n.saved,
+      rowId: n.rowId,
     );
 
 /// The active row to write for [notification]. The row id is absent when the
