@@ -478,6 +478,7 @@ class NotiHubNotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+        NotiHubKeepaliveService.ensureRunning(applicationContext)
         // Access is on and working, so any "stopped" notice is out of date.
         cancelStoppedNotice()
         try {
@@ -530,6 +531,8 @@ class NotiHubNotificationService : NotificationListenerService() {
             Log.d("NotiHubService", "isListening is false, not forwarding notification to Flutter")
             return
         }
+        // Retries a start that was refused or a service stopped since the listener connected.
+        NotiHubKeepaliveService.ensureRunning(applicationContext)
         loadExclusions(applicationContext)
         if (isExcluded(sbn)) {
             // Excluded by the user: not saved, and not removed from the tray either.
