@@ -7,4 +7,8 @@ package `in`.appkari.notihub
 object KeepalivePolicy {
     fun shouldRun(listeningEnabled: Boolean, keepaliveEnabled: Boolean): Boolean =
         listeningEnabled && keepaliveEnabled
+
+    /** True when the service is wanted and not already up. */
+    fun shouldStart(running: Boolean, listeningEnabled: Boolean, keepaliveEnabled: Boolean): Boolean =
+        !running && shouldRun(listeningEnabled, keepaliveEnabled)
 }
