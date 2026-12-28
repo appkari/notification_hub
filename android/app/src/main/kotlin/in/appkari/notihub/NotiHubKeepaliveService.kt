@@ -28,6 +28,7 @@ import android.widget.RemoteViews
  * - Started when Flutter enables listening.
  * - Stopped when Flutter disables listening.
  * - Re-started after boot only if listening was enabled before reboot.
+ * - Re-started by the listener when it reconnects or gets a post and this service is down.
  */
 class NotiHubKeepaliveService : Service() {
 
@@ -240,6 +241,21 @@ class NotiHubKeepaliveService : Service() {
                 start(context)
             } else {
                 stop(context)
+            }
+        }
+
+        /**
+         * Starts the service again if it is wanted but not running. Android can kill the
+         * process and later reconnect only the listener, without the app being opened.
+         */
+        fun ensureRunning(context: Context) {
+            if (KeepalivePolicy.shouldStart(
+                    running,
+                    wasListeningEnabled(context),
+                    isKeepaliveEnabled(context),
+                )
+            ) {
+                start(context)
             }
         }
 
